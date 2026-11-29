@@ -30,10 +30,15 @@ public class LookupAccountHolderNameQueryHandler
                 "Invalid lookup parameters.");
         }
 
+        var apiKey = _configuration["BankLookup:ApiKey"];
+        var apiSecret = _configuration["BankLookup:ApiSecret"];
+        if (string.IsNullOrWhiteSpace(apiKey) || string.IsNullOrWhiteSpace(apiSecret))
+        {
+            return LookupUnavailable("BankLookup is not configured.");
+        }
+
         try
         {
-            var apiKey = _configuration["BankLookup:ApiKey"] ?? "a19523a7-d635-4874-afba-33f0c3a7bb20key";
-            var apiSecret = _configuration["BankLookup:ApiSecret"] ?? "aafb8ddc-db07-480f-903a-697108984f05secret";
             var baseUrl = _configuration["BankLookup:BaseUrl"] ?? "https://api.banklookup.net";
 
             using var httpRequest = new HttpRequestMessage(HttpMethod.Post, baseUrl);
@@ -71,9 +76,15 @@ public class LookupAccountHolderNameQueryHandler
             // Fallback gracefully if external API is unreachable or times out
         }
 
+        return LookupUnavailable(
+            "Unable to look up account holder name automatically. Please enter it manually.");
+    }
+
+    private static ApiResponse<LookupAccountHolderNameResult> LookupUnavailable(string message)
+    {
         return ApiResponse<LookupAccountHolderNameResult>.SuccessResponse(
             new LookupAccountHolderNameResult { Success = false, AccountName = string.Empty, IsVerified = false },
-            "Unable to look up account holder name automatically. Please enter it manually.");
+            message);
     }
 
     private class BankLookupResponse

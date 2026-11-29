@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using TicketShield.Application.Common.Interfaces;
 
 namespace TicketShield.Infrastructure.Services;
@@ -5,9 +6,11 @@ namespace TicketShield.Infrastructure.Services;
 public class EmailTemplateService : IEmailTemplateService
 {
     private readonly string _templateBasePath;
+    private readonly string _frontendBaseUrl;
 
-    public EmailTemplateService()
+    public EmailTemplateService(IConfiguration? configuration = null)
     {
+        _frontendBaseUrl = (configuration?["Frontend:BaseUrl"] ?? "https://ticketshield.id.vn").TrimEnd('/');
         var baseDir = AppContext.BaseDirectory;
         var potentialPaths = new[]
         {
@@ -99,7 +102,8 @@ public class EmailTemplateService : IEmailTemplateService
             .Replace("{{BankCode}}", bankCode)
             .Replace("{{AccountNumber}}", accountNumber)
             .Replace("{{AccountName}}", accountName)
-            .Replace("{{ProcessedAt}}", processedAt);
+            .Replace("{{ProcessedAt}}", processedAt)
+            .Replace("{{FrontendBaseUrl}}", _frontendBaseUrl);
     }
 
     private string LoadTemplate(string templateFileName)

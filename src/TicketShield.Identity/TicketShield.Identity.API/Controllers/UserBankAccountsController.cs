@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using TicketShield.Identity.Application.Common.Models;
 using TicketShield.Identity.Application.Features.UserBankAccounts.Commands.CreateUserBankAccount;
 using TicketShield.Identity.Application.Features.UserBankAccounts.Commands.DeleteUserBankAccount;
@@ -55,9 +56,11 @@ public class UserBankAccountsController : ApiControllerBase
     /// BE-CORE-3.1.5: Proxy lookup bank account holder name via BankLookup.net API (avoids browser CORS).
     /// GET /api/v1/user-bank-accounts/lookup-name?bin={bankBin}&amp;accountNumber={accountNumber}
     /// </summary>
-    [AllowAnonymous]
     [HttpGet("lookup-name")]
+    [EnableRateLimiting("BankLookup")]
     [ProducesResponseType(typeof(ApiResponse<LookupAccountHolderNameResult>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<IActionResult> LookupAccountHolderName([FromQuery] string bin, [FromQuery] string accountNumber)
     {
         var query = new LookupAccountHolderNameQuery(bin, accountNumber);

@@ -1,5 +1,8 @@
 using MassTransit;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Moq;
 using TicketShield.Contracts.Events;
 using TicketShield.Identity.Application.Common.Interfaces;
@@ -7,6 +10,8 @@ using TicketShield.Identity.Application.Features.UserBankAccounts.Commands.Creat
 using TicketShield.Identity.Application.Features.UserBankAccounts.Commands.DeleteUserBankAccount;
 using TicketShield.Identity.Application.Features.UserBankAccounts.Commands.SetDefaultUserBankAccount;
 using TicketShield.Identity.Application.Features.UserBankAccounts.Queries.GetUserBankAccounts;
+using TicketShield.Identity.Application.Features.UserBankAccounts.Queries.LookupAccountHolderName;
+using TicketShield.Identity.API.Controllers;
 using TicketShield.Identity.Domain.Entities;
 using TicketShield.Identity.Domain.Exceptions;
 using TicketShield.Identity.Infrastructure.Persistence;
@@ -16,6 +21,38 @@ namespace TicketShield.UnitTests.Features.UserBankAccounts;
 
 public class UserBankAccountsTests
 {
+    [Fact]
+    public async Task LookupAccountHolderName_WhenCredentialsAreMissing_FailsClosed()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var handler = new LookupAccountHolderNameQueryHandler(configuration);
+
+        var result = await handler.Handle(
+            new LookupAccountHolderNameQuery("970422", "123456789"),
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.False(result.Data.Success);
+        Assert.False(result.Data.IsVerified);
+        Assert.Empty(result.Data.AccountName);
+        Assert.Equal("BankLookup is not configured.", result.Message);
+    }
+
+    [Fact]
+    public void LookupAccountHolderName_RequiresAuthenticationAndRateLimiting()
+    {
+        var controllerType = typeof(UserBankAccountsController);
+        var method = controllerType.GetMethod(nameof(UserBankAccountsController.LookupAccountHolderName));
+
+        Assert.NotNull(controllerType.GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true).SingleOrDefault());
+        Assert.Empty(method!.GetCustomAttributes(typeof(AllowAnonymousAttribute), inherit: true));
+
+        var rateLimit = Assert.Single(
+            method.GetCustomAttributes(typeof(EnableRateLimitingAttribute), inherit: true)
+                .Cast<EnableRateLimitingAttribute>());
+        Assert.Equal("BankLookup", rateLimit.PolicyName);
+    }
+
     private static (IdentityDbContext dbContext, User testUser) CreateInMemoryIdentityDbContext()
     {
         var options = new DbContextOptionsBuilder<IdentityDbContext>()

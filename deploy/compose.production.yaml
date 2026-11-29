@@ -116,6 +116,8 @@ services:
       OrganizerResale__Enabled: "true"
       OrganizerResale__ApiKey: ${ORGANIZER_API_KEY:?Set ORGANIZER_API_KEY in deploy/.env}
       OrganizerResale__HmacKey: ${ORGANIZER_HMAC_KEY:?Set ORGANIZER_HMAC_KEY in deploy/.env}
+      AntiBotScoring__TurnstileSecretKey: ${TURNSTILE_SECRET_KEY:?Set TURNSTILE_SECRET_KEY in Doppler}
+      AntiBotScoring__RecaptchaSecretKey: ${RECAPTCHA_SECRET_KEY:?Set RECAPTCHA_SECRET_KEY in Doppler}
       OrganizerResale__Smtp__Host: ${SMTP_HOST:-}
       OrganizerResale__Smtp__Port: ${SMTP_PORT:-587}
       OrganizerResale__Smtp__EnableSsl: ${SMTP_ENABLE_SSL:-true}
@@ -206,6 +208,7 @@ services:
       Cloudinary__CloudName: ${CLOUDINARY_CLOUD_NAME:-}
       Cloudinary__ApiKey: ${CLOUDINARY_API_KEY:-}
       Cloudinary__ApiSecret: ${CLOUDINARY_API_SECRET:-}
+      Frontend__BaseUrl: ${FRONTEND_BASE_URL:?Set FRONTEND_BASE_URL in Doppler}
       AiAssistant__Gemini__ApiKey: ${GEMINI_API_KEY:-}
       VietQR__ApiKey: ${VIETQR_API_KEY:-}
       VietQR__WebhookSecret: ${VIETQR_WEBHOOK_SECRET:-}
@@ -289,6 +292,8 @@ services:
       Redis__InstanceName: "ts:gw:"
       SessionToken__SecretKey: ${ANTIBOT_SESSION_SECRET:?Set ANTIBOT_SESSION_SECRET in deploy/.env}
       AntiBotScoring__AdminApiKey: ${ANTIBOT_ADMIN_API_KEY:?Set ANTIBOT_ADMIN_API_KEY in deploy/.env}
+      AntiBotScoring__TurnstileSecretKey: ${TURNSTILE_SECRET_KEY:?Set TURNSTILE_SECRET_KEY in Doppler}
+      AntiBotScoring__RecaptchaSecretKey: ${RECAPTCHA_SECRET_KEY:?Set RECAPTCHA_SECRET_KEY in Doppler}
       ReverseProxy__Clusters__organizer-cluster__Destinations__destination1__Address: http://mock-organizer-api:5001
       Cors__AllowedOrigins: ${CORS_ALLOWED_ORIGINS:?Set CORS_ALLOWED_ORIGINS in deploy/.env}
     volumes:

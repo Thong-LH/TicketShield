@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using TicketShield.Infrastructure.Services;
 using Xunit;
 
@@ -63,7 +64,13 @@ public class EmailTemplateServiceTests
     public void GetSellerPayoutStatementEmailHtml_ShouldLoadTemplateAndReplaceTokens()
     {
         // Arrange
-        var service = new EmailTemplateService();
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Frontend:BaseUrl"] = "https://ticketshield.id.vn/"
+            })
+            .Build();
+        var service = new EmailTemplateService(configuration);
 
         // Act
         var html = service.GetSellerPayoutStatementEmailHtml(
@@ -97,5 +104,7 @@ public class EmailTemplateServiceTests
         Assert.Contains("MB", html);
         Assert.Contains("0329952127", html);
         Assert.Contains("TRAN DUC LINH", html);
+        Assert.Contains("https://ticketshield.id.vn/my-listings", html);
+        Assert.DoesNotContain("{{FrontendBaseUrl}}", html);
     }
 }
