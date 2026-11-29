@@ -155,6 +155,7 @@ services:
       JwtSettings__Issuer: ${JWT_ISSUER:-TicketShield}
       JwtSettings__Audience: ${JWT_AUDIENCE:-TicketShieldApp}
       GoogleAuth__ClientId: ${GOOGLE_CLIENT_ID:-}
+      GoogleAuth__AndroidClientId: ${GOOGLE_ANDROID_CLIENT_ID:-}
       Smtp__Host: ${SMTP_HOST:-}
       Smtp__Port: ${SMTP_PORT:-587}
       Smtp__EnableSsl: ${SMTP_ENABLE_SSL:-true}
