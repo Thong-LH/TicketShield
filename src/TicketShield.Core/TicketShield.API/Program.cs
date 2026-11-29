@@ -146,7 +146,12 @@ using (var scope = app.Services.CreateScope())
         // demo dates; Reset restores the demo data set like before.
         var keepExistingData = !string.Equals(app.Configuration["Startup:DataMode"], "Reset", StringComparison.OrdinalIgnoreCase);
         var storageService = services.GetService<IStorageService>();
-        await DatabaseSeeder.SeedTicketShieldAsync(dbContext, keepExistingData, storageService);
+        await DatabaseSeeder.SeedTicketShieldAsync(
+            dbContext,
+            keepExistingData,
+            storageService,
+            app.Configuration["Organizer:BaseUrl"],
+            app.Configuration["OrganizerGrpc:Address"]);
         logger.LogInformation("TicketShield database auto-migrated and verified successfully (startup data mode: {Mode}).",
             keepExistingData ? "Keep" : "Reset");
     }

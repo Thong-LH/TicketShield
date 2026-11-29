@@ -25,9 +25,14 @@ public class UpdateOrganizerConnectionCommandHandler(
             throw new NotFoundException($"Organizer not found with ID '{request.Id}'.");
         }
 
-        // If endpoint changed, invalidate old channel in resolver cache
-        if (!string.IsNullOrWhiteSpace(organizer.GrpcEndpoint) &&
-            !string.Equals(organizer.GrpcEndpoint, request.GrpcEndpoint?.Trim(), StringComparison.OrdinalIgnoreCase))
+        var requestedApiBaseUrl = request.ApiBaseUrl?.Trim();
+        var requestedGrpcEndpoint = request.GrpcEndpoint?.Trim();
+        var endpointChanged =
+            !string.Equals(organizer.ApiBaseUrl, requestedApiBaseUrl, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(organizer.GrpcEndpoint, requestedGrpcEndpoint, StringComparison.OrdinalIgnoreCase);
+
+        // If endpoint changed, invalidate old channel in resolver cache.
+        if (!string.IsNullOrWhiteSpace(organizer.GrpcEndpoint) && endpointChanged)
         {
             gatewayResolver.InvalidateChannel(organizer.GrpcEndpoint);
         }
@@ -36,11 +41,18 @@ public class UpdateOrganizerConnectionCommandHandler(
         organizer.ContactPhone = request.ContactPhone?.Trim();
         organizer.TaxCode = request.TaxCode?.Trim();
         organizer.ContactPerson = request.ContactPerson?.Trim();
-        organizer.ApiBaseUrl = request.ApiBaseUrl?.Trim();
-        organizer.GrpcEndpoint = request.GrpcEndpoint?.Trim();
+        organizer.ApiBaseUrl = requestedApiBaseUrl;
+        organizer.GrpcEndpoint = requestedGrpcEndpoint;
         organizer.WebhookUrl = request.WebhookUrl?.Trim();
         organizer.Status = request.Status;
-        organizer.ConnectionStatus = request.ConnectionStatus;
+        // Connection state is server-owned. Changing an endpoint requires a fresh Ping/Sync;
+        // otherwise retain the last verified state instead of trusting a client-supplied value.
+        if (endpointChanged)
+        {
+            organizer.ConnectionStatus = "PENDING";
+            organizer.LastPingAt = null;
+            organizer.LastPingLatencyMs = null;
+        }
         organizer.UpdatedAt = DateTimeOffset.UtcNow;
 
         if (!string.IsNullOrWhiteSpace(request.WebhookSecretKey))

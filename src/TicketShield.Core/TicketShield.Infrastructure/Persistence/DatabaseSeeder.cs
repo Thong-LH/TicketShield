@@ -13,8 +13,14 @@ public static class DatabaseSeeder
     public static async Task SeedTicketShieldAsync(
         TicketShieldDbContext context,
         bool keepExistingData = false,
-        IStorageService? storageService = null)
+        IStorageService? storageService = null,
+        string? organizerApiBaseUrl = null,
+        string? organizerGrpcEndpoint = null)
     {
+        organizerApiBaseUrl = NormalizeEndpoint(organizerApiBaseUrl, "http://localhost:5001");
+        organizerGrpcEndpoint = NormalizeEndpoint(organizerGrpcEndpoint, "http://localhost:5004");
+        var organizerWebhookUrl = $"{organizerApiBaseUrl}/api/v1/webhook";
+
         // 1. Auto-apply any pending migrations
         await context.Database.MigrateAsync();
 
@@ -93,15 +99,15 @@ public static class DatabaseSeeder
         organizer.OfficialEmail = "contact@vieon.vn";
         organizer.ContactPhone = "19001234";
         organizer.ApiKeyHash = "mock_api_key_hash_123456";
-        organizer.WebhookUrl = "http://localhost:5001/api/v1/webhook";
-        organizer.ApiBaseUrl = "http://localhost:5001";
-        organizer.GrpcEndpoint = "http://localhost:5004";
+        organizer.WebhookUrl = organizerWebhookUrl;
+        organizer.ApiBaseUrl = organizerApiBaseUrl;
+        organizer.GrpcEndpoint = organizerGrpcEndpoint;
         organizer.TaxCode = "0312345678";
         organizer.ContactPerson = "Nguyễn Văn Đại Diện";
-        organizer.LastPingAt = DateTimeOffset.UtcNow;
-        organizer.LastPingLatencyMs = 12;
-        organizer.LastCatalogSyncedAt = DateTimeOffset.UtcNow;
-        organizer.ConnectionStatus = "CONNECTED";
+        organizer.LastPingAt = null;
+        organizer.LastPingLatencyMs = null;
+        organizer.LastCatalogSyncedAt = null;
+        organizer.ConnectionStatus = "PENDING";
         organizer.Status = "ACTIVE";
 
         // Organizer 2 (Yêu cầu Review 5: Giả lập 2 nhà tổ chức để kiểm tra QR)
@@ -118,14 +124,14 @@ public static class DatabaseSeeder
         organizer2.TaxCode = "0398765432";
         organizer2.ContactPerson = "Trần Thị Đối Tác";
         organizer2.ApiKeyHash = "mock_api_key_hash_ticketbox_2026";
-        organizer2.WebhookUrl = "http://localhost:5001/api/v1/webhook";
-        organizer2.ApiBaseUrl = "http://localhost:5001";
-        organizer2.GrpcEndpoint = "http://localhost:5004";
+        organizer2.WebhookUrl = organizerWebhookUrl;
+        organizer2.ApiBaseUrl = organizerApiBaseUrl;
+        organizer2.GrpcEndpoint = organizerGrpcEndpoint;
         organizer2.WebhookSecretKey = "whsec_mock_organizer_ticketbox_2026";
-        organizer2.LastPingAt = DateTimeOffset.UtcNow;
-        organizer2.LastPingLatencyMs = 18;
-        organizer2.LastCatalogSyncedAt = DateTimeOffset.UtcNow;
-        organizer2.ConnectionStatus = "CONNECTED";
+        organizer2.LastPingAt = null;
+        organizer2.LastPingLatencyMs = null;
+        organizer2.LastCatalogSyncedAt = null;
+        organizer2.ConnectionStatus = "PENDING";
         organizer2.Status = "ACTIVE";
 
         // Event 1 (Tomorrow / Resale Marketplace): Anh Trai Say Hi Concert 2026 - Ngày mai 22:00
@@ -727,6 +733,70 @@ public static class DatabaseSeeder
         }
 
         await SaveSeedAsync(context, keepExistingData);
+
+        // Keep mode deliberately preserves existing rows. Repair only the legacy demo loopback
+        // endpoints after all seed saves so production containers use Docker DNS without
+        // overwriting endpoints that an administrator configured explicitly.
+        await RepairLegacyOrganizerEndpointsAsync(
+            context,
+            [organizerId, organizer2Id],
+            organizerApiBaseUrl,
+            organizerGrpcEndpoint,
+            organizerWebhookUrl);
+    }
+
+    private static string NormalizeEndpoint(string? value, string fallback) =>
+        (string.IsNullOrWhiteSpace(value) ? fallback : value).Trim().TrimEnd('/');
+
+    private static async Task RepairLegacyOrganizerEndpointsAsync(
+        TicketShieldDbContext context,
+        Guid[] organizerIds,
+        string apiBaseUrl,
+        string grpcEndpoint,
+        string webhookUrl)
+    {
+        var organizers = await context.Organizers
+            .Where(o => organizerIds.Contains(o.Id))
+            .ToListAsync();
+
+        foreach (var organizer in organizers)
+        {
+            var repaired = false;
+
+            if (IsLegacyLoopbackEndpoint(organizer.ApiBaseUrl, 5001))
+            {
+                organizer.ApiBaseUrl = apiBaseUrl;
+                repaired = true;
+            }
+
+            if (IsLegacyLoopbackEndpoint(organizer.GrpcEndpoint, 5004))
+            {
+                organizer.GrpcEndpoint = grpcEndpoint;
+                repaired = true;
+            }
+
+            if (IsLegacyLoopbackEndpoint(organizer.WebhookUrl, 5001))
+            {
+                organizer.WebhookUrl = webhookUrl;
+                repaired = true;
+            }
+
+            if (!repaired) continue;
+
+            organizer.ConnectionStatus = "PENDING";
+            organizer.LastPingAt = null;
+            organizer.LastPingLatencyMs = null;
+            organizer.UpdatedAt = DateTimeOffset.UtcNow;
+        }
+
+        await context.SaveChangesAsync();
+    }
+
+    private static bool IsLegacyLoopbackEndpoint(string? value, int expectedPort)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)) return false;
+        return uri.Port == expectedPort &&
+               (uri.IsLoopback || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase));
     }
 
     // The seed blocks write every demo field. In Keep mode, undo those writes (and the clean-up

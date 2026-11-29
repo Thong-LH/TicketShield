@@ -25,9 +25,11 @@ public class TestOrganizerConnectionCommandHandler(
             throw new NotFoundException($"Organizer not found with ID '{request.Id}'.");
         }
 
-        var endpoint = !string.IsNullOrWhiteSpace(organizer.GrpcEndpoint)
-            ? organizer.GrpcEndpoint
-            : organizer.ApiBaseUrl;
+        // This probe is an HTTP GET, so prefer the REST endpoint. A gRPC-only HTTP/2
+        // endpoint is not a reliable target for a generic HttpClient GET request.
+        var endpoint = !string.IsNullOrWhiteSpace(organizer.ApiBaseUrl)
+            ? organizer.ApiBaseUrl
+            : organizer.GrpcEndpoint;
 
         if (string.IsNullOrWhiteSpace(endpoint))
         {

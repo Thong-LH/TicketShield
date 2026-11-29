@@ -40,9 +40,9 @@ public class CreateOrganizerCommandHandler(ITicketShieldDbContext dbContext)
             WebhookSecretKey = !string.IsNullOrWhiteSpace(request.WebhookSecretKey)
                 ? request.WebhookSecretKey.Trim()
                 : "whsec_" + Guid.NewGuid().ToString("N")[..16],
-            ConnectionStatus = !string.IsNullOrWhiteSpace(request.GrpcEndpoint) || !string.IsNullOrWhiteSpace(request.ApiBaseUrl)
-                ? "CONNECTED"
-                : "PENDING"
+            // Supplying an endpoint does not prove it is reachable. Only Ping/Sync may
+            // transition an organizer to CONNECTED.
+            ConnectionStatus = "PENDING"
         };
 
         await dbContext.Organizers.AddAsync(organizer, ct);
