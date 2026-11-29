@@ -96,6 +96,9 @@ services:
 
   mock-organizer-api:
     <<: *app-defaults
+    networks:
+      - backend
+      - egress
     build:
       context: ..
       dockerfile: src/MockOrganizer/MockOrganizer.API/Dockerfile
@@ -133,6 +136,9 @@ services:
 
   identity-api:
     <<: *app-defaults
+    networks:
+      - backend
+      - egress
     build:
       context: ..
       dockerfile: src/TicketShield.Identity/TicketShield.Identity.API/Dockerfile
@@ -170,6 +176,9 @@ services:
 
   core-api:
     <<: *app-defaults
+    networks:
+      - backend
+      - egress
     build:
       context: ..
       dockerfile: src/TicketShield.Core/TicketShield.API/Dockerfile
@@ -265,6 +274,9 @@ services:
 
   anti-bot-gateway:
     <<: *app-defaults
+    networks:
+      - backend
+      - egress
     build:
       context: ..
       dockerfile: src/TicketShield.AntiBot.Gateway/Dockerfile
@@ -293,6 +305,7 @@ networks:
   edge:
   backend:
     internal: true
+  egress:
 
 volumes:
   postgres_data:
