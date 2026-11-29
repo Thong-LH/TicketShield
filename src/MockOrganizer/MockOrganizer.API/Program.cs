@@ -49,6 +49,7 @@ builder.Services.AddSingleton<IAntiBotAnalyticsCollector, AntiBotAnalyticsCollec
 builder.Services.AddSingleton<IAntiBotScoringService, AntiBotScoringService>();
 
 builder.Services.AddSingleton<MockOrganizer.API.Services.ISessionTokenService, MockOrganizer.API.Services.SessionTokenService>();
+builder.Services.AddSingleton<MockOrganizer.API.Services.IEventMediaStore, MockOrganizer.API.Services.EventMediaStore>();
 
 // BE-PIPE-8.2.2 (SCRUM-252): Redis Sliding Window Counter cho burst_rate_10s và device_account_overlap
 var redisConnectionString = builder.Configuration.GetValue<string>("Redis:ConnectionString") ?? "localhost:6379";

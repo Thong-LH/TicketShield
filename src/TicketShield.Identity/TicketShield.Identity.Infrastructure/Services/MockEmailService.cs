@@ -38,7 +38,8 @@ public class MockEmailService : IEmailService
                 if (!string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(password))
                 {
                     client.UseDefaultCredentials = false;
-                    client.Credentials = new NetworkCredential(username, password);
+                    var sanitizedPassword = password.Replace(" ", "");
+                    client.Credentials = new NetworkCredential(username, sanitizedPassword);
                 }
 
                 using var mailMessage = new MailMessage
