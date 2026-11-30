@@ -192,13 +192,12 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
                 });
             }
 
-            // Vé đầu tiên của gói làm vé chính để các màn hình đơn lẻ vẫn hiển thị đúng.
-            var primaryPassCode = bundleItems.Count > 0 && bundleItems[0].TicketCode.Length > 0
-                ? bundleItems[0].TicketCode
-                : passCode;
-            var primaryQrPayload = bundleItems.Count > 0 && bundleItems[0].QrCodeData.Length > 0
-                ? bundleItems[0].QrCodeData
-                : qrPayload;
+            // Vé đầu tiên CHƯA quét cổng làm vé chính, để quét một vé không khóa luôn các vé còn lại của gói.
+            // Quét hết thì mới lấy vé đầu tiên, khi đó cả gói là USED.
+            var primaryItem = bundleItems.FirstOrDefault(item => item.TicketCode.Length > 0 && item.Status != "USED")
+                ?? bundleItems.FirstOrDefault();
+            var primaryPassCode = primaryItem is { TicketCode.Length: > 0 } ? primaryItem.TicketCode : passCode;
+            var primaryQrPayload = primaryItem is { QrCodeData.Length: > 0 } ? primaryItem.QrCodeData : qrPayload;
             var primaryStatus = !string.IsNullOrWhiteSpace(primaryPassCode) && usedTicketCodes.Contains(primaryPassCode)
                 ? "USED"
                 : status;
@@ -213,7 +212,7 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
                 EventBannerUrl = e.Listing?.Event?.BannerUrl,
                 EventStartAt = eventStart,
                 TierName = tierName,
-                SeatZone = bundleItems.Count > 0 ? bundleItems[0].SeatZone : rawSeatZone,
+                SeatZone = primaryItem?.SeatZone ?? rawSeatZone,
                 TicketPassCode = primaryPassCode,
                 TotalAmountPaid = e.TotalBuyerPaid,
                 Status = primaryStatus,
