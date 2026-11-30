@@ -114,6 +114,8 @@ services:
       Redis__InstanceName: "ts:"
       CoreWebhook__BaseUrl: http://core-api:5003
       OrganizerResale__Enabled: "true"
+      # Port 5004 is only exposed to the private Docker backend network. Core uses h2c internally.
+      OrganizerResale__AllowUnencryptedHttp2: "true"
       OrganizerResale__ApiKey: ${ORGANIZER_API_KEY:?Set ORGANIZER_API_KEY in deploy/.env}
       OrganizerResale__HmacKey: ${ORGANIZER_HMAC_KEY:?Set ORGANIZER_HMAC_KEY in deploy/.env}
       AntiBotScoring__TurnstileSecretKey: ${TURNSTILE_SECRET_KEY:?Set TURNSTILE_SECRET_KEY in Doppler}

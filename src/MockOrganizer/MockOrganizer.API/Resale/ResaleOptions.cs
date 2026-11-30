@@ -6,6 +6,7 @@ namespace MockOrganizer.API.Resale;
 public sealed class ResaleOptions
 {
     public bool Enabled { get; set; }
+    public bool AllowUnencryptedHttp2 { get; set; }
     public string ApiKey { get; set; } = "";
     public string HmacKey { get; set; } = "";
     public string OrganizerId { get; set; } = "";
@@ -20,6 +21,9 @@ public sealed class ResaleOptions
     public int FailuresPerRequesterPerHour { get; set; } = 20;
     public Dictionary<string, TicketMapping> TicketMappings { get; set; } = new(StringComparer.Ordinal);
     public SmtpOptions Smtp { get; set; } = new();
+
+    public bool RequiresTls(bool isHttps, bool isDevelopment) =>
+        !isHttps && !isDevelopment && !AllowUnencryptedHttp2;
 }
 public sealed class TicketMapping { public string EventId { get; set; } = ""; public string TierId { get; set; } = ""; }
 public sealed class SmtpOptions

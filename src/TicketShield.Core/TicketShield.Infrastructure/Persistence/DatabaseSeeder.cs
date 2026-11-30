@@ -20,6 +20,11 @@ public static class DatabaseSeeder
         organizerApiBaseUrl = NormalizeEndpoint(organizerApiBaseUrl, "http://localhost:5001");
         organizerGrpcEndpoint = NormalizeEndpoint(organizerGrpcEndpoint, "http://localhost:5004");
         var organizerWebhookUrl = $"{organizerApiBaseUrl}/api/v1/webhook";
+        const decimal singleTicketPrice = 120_000m;
+        const decimal comboFirstTicketPrice = 100_000m;
+        const decimal comboSecondTicketPrice = 150_000m;
+        const decimal buyerFeeRate = 0.05m;
+        const decimal sellerFeeRate = 0.10m;
 
         // 1. Auto-apply any pending migrations
         await context.Database.MigrateAsync();
@@ -171,7 +176,7 @@ public static class DatabaseSeeder
         }
         tierVipToday.EventId = eventTodayId;
         tierVipToday.TierName = "VIP Zone A";
-        tierVipToday.OriginalPrice = 60000m;
+        tierVipToday.OriginalPrice = singleTicketPrice;
         tierVipToday.Description = "Khu vực VIP sát sân khấu, tặng kèm lightstick";
 
         // Event Tomorrow (Sàn giao dịch vé): Anh Trai Say Hi Concert 2026 - Ngày mai 22:00
@@ -204,7 +209,7 @@ public static class DatabaseSeeder
         }
         tierVip.EventId = eventId;
         tierVip.TierName = "VIP Zone A";
-        tierVip.OriginalPrice = 60000m; // TEST PRICE (prod: 2500000m)
+        tierVip.OriginalPrice = singleTicketPrice;
         tierVip.Description = "Khu vực VIP sát sân khấu, tặng kèm lightstick";
 
         var tierGa = await context.TicketTiers.FirstOrDefaultAsync(t => t.Id == tierGaId);
@@ -215,7 +220,7 @@ public static class DatabaseSeeder
         }
         tierGa.EventId = eventId;
         tierGa.TierName = "GA Standing";
-        tierGa.OriginalPrice = 60000m; // TEST PRICE (prod: 1200000m)
+        tierGa.OriginalPrice = singleTicketPrice;
         tierGa.Description = "Khu vực đứng tự do";
 
         // Event 2: My Tam Live Concert (Hanoi)
@@ -405,7 +410,7 @@ public static class DatabaseSeeder
         sampleTicket.CurrentOwnerId = sellerId;
         sampleTicket.TicketCode = "ATSH-GA-999";
         sampleTicket.SeatZone = "GA Standing Zone 2";
-        sampleTicket.OriginalPrice = 60000m;
+        sampleTicket.OriginalPrice = singleTicketPrice;
         sampleTicket.Status = TicketStatus.LockedForResale;
 
         var splTicket1 = await context.Tickets.FirstOrDefaultAsync(t => t.Id == sellerPlaceholderTicket1Id);
@@ -421,7 +426,7 @@ public static class DatabaseSeeder
         splTicket1.CurrentOwnerId = sellerId;
         splTicket1.TicketCode = "ATSH-VIP-888";
         splTicket1.SeatZone = "VIP Zone A - Row 1 Seat 12";
-        splTicket1.OriginalPrice = 60000m;
+        splTicket1.OriginalPrice = singleTicketPrice;
         splTicket1.Status = TicketStatus.Valid;
 
         var splTicket2 = await context.Tickets.FirstOrDefaultAsync(t => t.Id == sellerPlaceholderTicket2Id);
@@ -435,7 +440,7 @@ public static class DatabaseSeeder
         splTicket2.CurrentOwnerId = sellerId;
         splTicket2.TicketCode = "ATSH-VIP-887";
         splTicket2.SeatZone = "VIP Zone A - Row 2 Seat 08";
-        splTicket2.OriginalPrice = 60000m;
+        splTicket2.OriginalPrice = comboFirstTicketPrice;
         splTicket2.Status = TicketStatus.Valid;
 
         var splTicket3 = await context.Tickets.FirstOrDefaultAsync(t => t.Id == sellerPlaceholderTicket3Id);
@@ -449,7 +454,7 @@ public static class DatabaseSeeder
         splTicket3.CurrentOwnerId = sellerId;
         splTicket3.TicketCode = "ATSH-VIP-886";
         splTicket3.SeatZone = "VIP Zone A - Row 2 Seat 09";
-        splTicket3.OriginalPrice = 60000m;
+        splTicket3.OriginalPrice = comboSecondTicketPrice;
         splTicket3.Status = TicketStatus.Valid;
 
         // Tickets cho Cặp 2 vé bán lẻ trên sàn
@@ -464,7 +469,7 @@ public static class DatabaseSeeder
         pairTicket1.CurrentOwnerId = sellerId;
         pairTicket1.TicketCode = "ATSH-GA-001";
         pairTicket1.SeatZone = "GA Standing Zone 1 - No. 01";
-        pairTicket1.OriginalPrice = 60000m;
+        pairTicket1.OriginalPrice = comboFirstTicketPrice;
         pairTicket1.Status = TicketStatus.LockedForResale;
 
         var pairTicket2 = await context.Tickets.FirstOrDefaultAsync(t => t.Id == pairTicket2Id);
@@ -478,7 +483,7 @@ public static class DatabaseSeeder
         pairTicket2.CurrentOwnerId = sellerId;
         pairTicket2.TicketCode = "ATSH-GA-002";
         pairTicket2.SeatZone = "GA Standing Zone 1 - No. 02";
-        pairTicket2.OriginalPrice = 60000m;
+        pairTicket2.OriginalPrice = comboSecondTicketPrice;
         pairTicket2.Status = TicketStatus.LockedForResale;
 
         await SaveSeedAsync(context, keepExistingData);
@@ -495,14 +500,17 @@ public static class DatabaseSeeder
         sampleListing.TierId = tierGaId;
         sampleListing.SellerId = sellerId;
         sampleListing.OriginalTicketCode = "ATSH-GA-999";
-        sampleListing.OriginalPrice = 60000m;
-        sampleListing.ResalePrice = 60000m;
+        sampleListing.OriginalPrice = singleTicketPrice;
+        sampleListing.ResalePrice = singleTicketPrice;
         sampleListing.AppliedMarkupPercentage = 0m;
         sampleListing.IsPrivate = false;
         sampleListing.PrivateAccessToken = null;
         sampleListing.VerificationStatus = VerificationStatus.Verified;
         sampleListing.ListingStatus = ListingStatus.Verified;
         sampleListing.SeatZone = "GA Standing Zone 2";
+        sampleListing.OrganizerVerificationId = "d1000000-0000-0000-0000-000000000001";
+        sampleListing.OrganizerLockId = "d2000000-0000-0000-0000-000000000001";
+        sampleListing.OrganizerLockGeneration = 1;
 
         // 5.1.2 Seed Sample Pair Bundle (2 vé bán lẻ IsBundleAllOrNothing = false)
         var pairListing1 = await context.ResaleListings.FirstOrDefaultAsync(l => l.Id == pairListing1Id);
@@ -516,8 +524,8 @@ public static class DatabaseSeeder
         pairListing1.TierId = tierGaId;
         pairListing1.SellerId = sellerId;
         pairListing1.OriginalTicketCode = "ATSH-GA-001";
-        pairListing1.OriginalPrice = 60000m;
-        pairListing1.ResalePrice = 60000m;
+        pairListing1.OriginalPrice = comboFirstTicketPrice;
+        pairListing1.ResalePrice = comboFirstTicketPrice;
         pairListing1.AppliedMarkupPercentage = 0m;
         pairListing1.IsPrivate = false;
         pairListing1.PrivateAccessToken = null;
@@ -527,6 +535,9 @@ public static class DatabaseSeeder
         pairListing1.BundleId = bundlePairId;
         pairListing1.BundleTotalTickets = 2;
         pairListing1.IsBundleAllOrNothing = false;
+        pairListing1.OrganizerVerificationId = "d1000000-0000-0000-0000-000000000002";
+        pairListing1.OrganizerLockId = "d2000000-0000-0000-0000-000000000002";
+        pairListing1.OrganizerLockGeneration = 1;
 
         var pairListing2 = await context.ResaleListings.FirstOrDefaultAsync(l => l.Id == pairListing2Id);
         if (pairListing2 == null)
@@ -539,8 +550,8 @@ public static class DatabaseSeeder
         pairListing2.TierId = tierGaId;
         pairListing2.SellerId = sellerId;
         pairListing2.OriginalTicketCode = "ATSH-GA-002";
-        pairListing2.OriginalPrice = 60000m;
-        pairListing2.ResalePrice = 60000m;
+        pairListing2.OriginalPrice = comboSecondTicketPrice;
+        pairListing2.ResalePrice = comboSecondTicketPrice;
         pairListing2.AppliedMarkupPercentage = 0m;
         pairListing2.IsPrivate = false;
         pairListing2.PrivateAccessToken = null;
@@ -550,6 +561,9 @@ public static class DatabaseSeeder
         pairListing2.BundleId = bundlePairId;
         pairListing2.BundleTotalTickets = 2;
         pairListing2.IsBundleAllOrNothing = false;
+        pairListing2.OrganizerVerificationId = "d1000000-0000-0000-0000-000000000003";
+        pairListing2.OrganizerLockId = "d2000000-0000-0000-0000-000000000003";
+        pairListing2.OrganizerLockGeneration = 1;
 
         await SaveSeedAsync(context, keepExistingData);
 
@@ -569,8 +583,8 @@ public static class DatabaseSeeder
         spl1.TierId = tierVipTodayId;
         spl1.SellerId = buyerId;
         spl1.OriginalTicketCode = "ATSH-VIP-888";
-        spl1.OriginalPrice = 60000m;
-        spl1.ResalePrice = 60000m;
+        spl1.OriginalPrice = singleTicketPrice;
+        spl1.ResalePrice = singleTicketPrice;
         spl1.AppliedMarkupPercentage = 0m;
         spl1.VerificationStatus = VerificationStatus.Verified;
         spl1.ListingStatus = ListingStatus.Cancelled;
@@ -587,8 +601,8 @@ public static class DatabaseSeeder
         spl2.TierId = tierVipTodayId;
         spl2.SellerId = buyerId;
         spl2.OriginalTicketCode = "ATSH-VIP-887";
-        spl2.OriginalPrice = 60000m;
-        spl2.ResalePrice = 60000m;
+        spl2.OriginalPrice = comboFirstTicketPrice;
+        spl2.ResalePrice = comboFirstTicketPrice;
         spl2.AppliedMarkupPercentage = 0m;
         spl2.VerificationStatus = VerificationStatus.Verified;
         spl2.ListingStatus = ListingStatus.Cancelled;
@@ -605,8 +619,8 @@ public static class DatabaseSeeder
         spl3.TierId = tierVipTodayId;
         spl3.SellerId = buyerId;
         spl3.OriginalTicketCode = "ATSH-VIP-886";
-        spl3.OriginalPrice = 60000m;
-        spl3.ResalePrice = 60000m;
+        spl3.OriginalPrice = comboSecondTicketPrice;
+        spl3.ResalePrice = comboSecondTicketPrice;
         spl3.AppliedMarkupPercentage = 0m;
         spl3.VerificationStatus = VerificationStatus.Verified;
         spl3.ListingStatus = ListingStatus.Cancelled;
@@ -623,11 +637,11 @@ public static class DatabaseSeeder
         seedEscrow1.ListingId = sellerPlaceholderListing1Id;
         seedEscrow1.BuyerId = sellerId;
         seedEscrow1.SellerId = buyerId;
-        seedEscrow1.OriginalTicketPrice = 60000m;
-        seedEscrow1.BuyerFee = 3000m;
-        seedEscrow1.SellerFee = 6000m;
-        seedEscrow1.TotalBuyerPaid = 63000m;
-        seedEscrow1.NetSellerPayout = 54000m;
+        seedEscrow1.OriginalTicketPrice = singleTicketPrice;
+        seedEscrow1.BuyerFee = singleTicketPrice * buyerFeeRate;
+        seedEscrow1.SellerFee = singleTicketPrice * sellerFeeRate;
+        seedEscrow1.TotalBuyerPaid = singleTicketPrice + seedEscrow1.BuyerFee;
+        seedEscrow1.NetSellerPayout = singleTicketPrice - seedEscrow1.SellerFee;
         seedEscrow1.Status = EscrowStatus.Released;
         seedEscrow1.NewTicketCode = "ATSH-VIP-888";
         seedEscrow1.QrCodeData = "ATSH-VIP-888";
@@ -644,11 +658,11 @@ public static class DatabaseSeeder
         seedEscrow2.ListingId = sellerPlaceholderListing2Id;
         seedEscrow2.BuyerId = sellerId;
         seedEscrow2.SellerId = buyerId;
-        seedEscrow2.OriginalTicketPrice = 60000m;
-        seedEscrow2.BuyerFee = 3000m;
-        seedEscrow2.SellerFee = 6000m;
-        seedEscrow2.TotalBuyerPaid = 63000m;
-        seedEscrow2.NetSellerPayout = 54000m;
+        seedEscrow2.OriginalTicketPrice = comboFirstTicketPrice;
+        seedEscrow2.BuyerFee = comboFirstTicketPrice * buyerFeeRate;
+        seedEscrow2.SellerFee = comboFirstTicketPrice * sellerFeeRate;
+        seedEscrow2.TotalBuyerPaid = comboFirstTicketPrice + seedEscrow2.BuyerFee;
+        seedEscrow2.NetSellerPayout = comboFirstTicketPrice - seedEscrow2.SellerFee;
         seedEscrow2.Status = EscrowStatus.Released;
         seedEscrow2.NewTicketCode = "ATSH-VIP-887";
         seedEscrow2.QrCodeData = "ATSH-VIP-887";
@@ -665,11 +679,11 @@ public static class DatabaseSeeder
         seedEscrow3.ListingId = sellerPlaceholderListing3Id;
         seedEscrow3.BuyerId = sellerId;
         seedEscrow3.SellerId = buyerId;
-        seedEscrow3.OriginalTicketPrice = 60000m;
-        seedEscrow3.BuyerFee = 3000m;
-        seedEscrow3.SellerFee = 6000m;
-        seedEscrow3.TotalBuyerPaid = 63000m;
-        seedEscrow3.NetSellerPayout = 54000m;
+        seedEscrow3.OriginalTicketPrice = comboSecondTicketPrice;
+        seedEscrow3.BuyerFee = comboSecondTicketPrice * buyerFeeRate;
+        seedEscrow3.SellerFee = comboSecondTicketPrice * sellerFeeRate;
+        seedEscrow3.TotalBuyerPaid = comboSecondTicketPrice + seedEscrow3.BuyerFee;
+        seedEscrow3.NetSellerPayout = comboSecondTicketPrice - seedEscrow3.SellerFee;
         seedEscrow3.Status = EscrowStatus.Released;
         seedEscrow3.NewTicketCode = "ATSH-VIP-886";
         seedEscrow3.QrCodeData = "ATSH-VIP-886";

@@ -106,75 +106,19 @@ public static class IdentityDatabaseSeeder
         moderator.Role = UserRole.Moderator;
         moderator.IsActive = true;
 
-        // 5. Organizer
-        var organizerId = Guid.Parse("e0000000-0000-0000-0000-000000000001");
-        var organizer = await context.Users.Include(u => u.BankAccounts).FirstOrDefaultAsync(u => u.Id == organizerId);
-        if (organizer == null)
+        // Remove the three legacy showcase accounts. This cleanup is applied
+        // even in Keep mode; registered users outside these fixed IDs are not
+        // touched. Initial data now contains only seller, buyer, admin and moderator.
+        var legacyShowcaseIds = new[]
         {
-            organizer = new User { Id = organizerId };
-            await context.Users.AddAsync(organizer);
-        }
-        organizer.Email = "organizer@skymusic.vn";
-        organizer.FullName = "SkyMusic Entertainment BTC";
-        organizer.PhoneNumber = "0912345678";
-        organizer.IdCardNumber = "079099887766";
-        organizer.PasswordHash = defaultPasswordHash;
-        organizer.Role = UserRole.Organizer;
-        organizer.IsActive = true;
-        if (!organizer.BankAccounts.Any() && (!keepExistingData || context.Entry(organizer).State == EntityState.Added))
-        {
-            await context.UserBankAccounts.AddAsync(new UserBankAccount
-            {
-                UserId = organizer.Id,
-                BankCode = "VCB",
-                BankAccountNumber = "9988776655",
-                AccountHolderName = "CONG TY CP SKYMUSIC ENT",
-                IsDefault = true
-            });
-        }
-
-        // 6. Trader
-        var traderId = Guid.Parse("44444444-4444-4444-4444-444444444444");
-        var trader = await context.Users.Include(u => u.BankAccounts).FirstOrDefaultAsync(u => u.Id == traderId);
-        if (trader == null)
-        {
-            trader = new User { Id = traderId };
-            await context.Users.AddAsync(trader);
-        }
-        trader.Email = "hoangnam.trader@gmail.com";
-        trader.FullName = "Hoang Van Nam (Trader)";
-        trader.PhoneNumber = "0933221100";
-        trader.IdCardNumber = "079199223344";
-        trader.PasswordHash = defaultPasswordHash;
-        trader.Role = UserRole.User;
-        trader.IsActive = true;
-        if (!trader.BankAccounts.Any() && (!keepExistingData || context.Entry(trader).State == EntityState.Added))
-        {
-            await context.UserBankAccounts.AddAsync(new UserBankAccount
-            {
-                UserId = trader.Id,
-                BankCode = "TCB",
-                BankAccountNumber = "19034567890123",
-                AccountHolderName = "HOANG VAN NAM",
-                IsDefault = true
-            });
-        }
-
-        // 7. Suspended User
-        var suspendedId = Guid.Parse("55555555-5555-5555-5555-555555555555");
-        var suspended = await context.Users.FirstOrDefaultAsync(u => u.Id == suspendedId);
-        if (suspended == null)
-        {
-            suspended = new User { Id = suspendedId };
-            await context.Users.AddAsync(suspended);
-        }
-        suspended.Email = "minhanh.music@yahoo.com";
-        suspended.FullName = "Pham Minh Anh";
-        suspended.PhoneNumber = "0977665544";
-        suspended.PasswordHash = defaultPasswordHash;
-        suspended.Role = UserRole.User;
-        suspended.IsActive = false;
-        suspended.TrustScore = 0;
+            Guid.Parse("e0000000-0000-0000-0000-000000000001"), // SkyMusic organizer account
+            Guid.Parse("44444444-4444-4444-4444-444444444444"), // demo trader
+            Guid.Parse("55555555-5555-5555-5555-555555555555")  // suspended demo user
+        };
+        var legacyShowcaseUsers = await context.Users
+            .Where(user => legacyShowcaseIds.Contains(user.Id))
+            .ToListAsync();
+        context.Users.RemoveRange(legacyShowcaseUsers);
 
         if (keepExistingData)
         {

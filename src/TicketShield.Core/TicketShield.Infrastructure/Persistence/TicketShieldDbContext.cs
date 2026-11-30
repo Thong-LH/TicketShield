@@ -124,6 +124,8 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
             entity.Property(e => e.AppliedMarkupPercentage).HasPrecision(5, 2);
             entity.Property(e => e.VerificationStatus).HasConversion<string>();
             entity.Property(e => e.ListingStatus).HasConversion<string>();
+            entity.Property(e => e.OrganizerVerificationId).HasMaxLength(36);
+            entity.Property(e => e.OrganizerLockId).HasMaxLength(36);
 
             entity.HasOne(e => e.Ticket)
                 .WithMany(t => t.ResaleListings)

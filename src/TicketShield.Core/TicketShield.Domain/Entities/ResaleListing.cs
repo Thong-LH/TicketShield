@@ -37,6 +37,13 @@ public class ResaleListing : BaseEntity
     public bool IsBundleAllOrNothing { get; set; } = false;
     public int BundleTotalTickets { get; set; } = 0;
 
+    // Durable Organizer transfer binding. These values are copied from the
+    // verified resale receipt when the listing is published. Payment transfer
+    // must not depend on an ephemeral workflow/session cache being available.
+    public string? OrganizerVerificationId { get; set; }
+    public string? OrganizerLockId { get; set; }
+    public long? OrganizerLockGeneration { get; set; }
+
     // Ticket reference (US-12.3 Decoupling Hardening: Bắt buộc 1 Listing phải gắn với 1 Physical Ticket)
     public Guid TicketId { get; set; }
 
