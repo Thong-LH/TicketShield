@@ -96,7 +96,8 @@ public sealed class OrganizerResaleGrpcService(
         if (q.Count >= max) throw Fail("OTP_RATE_LIMITED", StatusCode.ResourceExhausted);
         if (increment) { q.Count++; await db.Put(key, q, ct); }
     }
-    private async Task<T> Mutate<T>(IMessage request, OperationContext op, OperationKind kind, ServerCallContext context, Func<Task<T>> action)
+    private async Task<T> Mutate<T>(IMessage request, OperationContext op, OperationKind kind, ServerCallContext context, Func<Task<T>> action,
+        bool rollbackOnFailure = false)
         where T : class, IMessage<T>, new()
     {
         Authenticate(context); Validate(op);
@@ -117,6 +118,9 @@ public sealed class OrganizerResaleGrpcService(
         RpcException? failure = null;
         try { result = await action(); }
         catch (RpcException ex) { failure = ex; }
+        // A rejected transfer must leave no trace: no half-moved ticket, and no stored error that would
+        // block the caller from retrying the same operation after the cause is fixed.
+        if (failure is not null && rollbackOnFailure) throw failure; // Disposing tx rolls everything back.
         await db.Put(key, new OperationRecord {
             Fingerprint = fingerprint, SessionId = op.VerificationId ?? string.Empty, Requester = op.RequesterRef ?? string.Empty,
             ResponseJson = result is null ? "" : JsonFormatter.Default.Format(result),
@@ -403,6 +407,9 @@ public sealed class OrganizerResaleGrpcService(
             if (currentLock?.Id != l.Id || oldTicket.Status != "LOCKED_FOR_RESALE" || Owner(oldTicket) != l.OwnerRevision)
                 throw Fail("TICKET_CHANGED");
 
+            // Everything that can still reject the transfer runs before the ownership change below.
+            var mapping = await GetTicketMapping(oldTicket, ct);
+
             oldTicket.Status = "TRANSFERRED";
             oldTicket.UpdatedAt = Now;
             l.ReleasedAt = Now;
@@ -428,7 +435,6 @@ public sealed class OrganizerResaleGrpcService(
 
             db.Tickets.Add(newTicket);
 
-            var mapping = await GetTicketMapping(oldTicket, ct);
             options.TicketMappings[newTicketCode] = mapping;
 
             await db.Put(LockKey(l.Id), l, ct);
@@ -455,7 +461,7 @@ public sealed class OrganizerResaleGrpcService(
                 OldTicket = new TicketReference { OrganizerId = oldTicket.OrganizerId.ToString("D"), TicketCode = oldTicket.TicketCode },
                 TransferredAt = Timestamp.FromDateTimeOffset(Now)
             };
-        });
+        }, rollbackOnFailure: true);
     public override Task<VerificationView> CloseVerification(CloseVerificationRequest request, ServerCallContext context) =>
         Mutate(request, request.Operation, OperationKind.CloseVerification, context, async () => {
             var ct = context.CancellationToken;
