@@ -125,6 +125,12 @@ using (var scope = app.Services.CreateScope())
         // demo dates; Reset restores the demo data set like before.
         var keepExistingData = !string.Equals(app.Configuration["Startup:DataMode"], "Reset", StringComparison.OrdinalIgnoreCase);
         await OrganizerDatabaseSeeder.SeedOrganizerAsync(dbContext, keepExistingData: keepExistingData);
+        if (resaleEnabled)
+        {
+            await DemoResaleBindingSeeder.SeedAsync(
+                services.GetRequiredService<ResaleStore>(),
+                services.GetRequiredService<ResaleOptions>());
+        }
         logger.LogInformation("Organizer database auto-migrated and verified successfully (startup data mode: {Mode}).",
             keepExistingData ? "Keep" : "Reset");
     }

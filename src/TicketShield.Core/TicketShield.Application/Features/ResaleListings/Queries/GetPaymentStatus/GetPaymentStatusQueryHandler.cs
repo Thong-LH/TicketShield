@@ -2,6 +2,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
+using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
 
 namespace TicketShield.Application.Features.ResaleListings.Queries.GetPaymentStatus;
@@ -50,7 +51,16 @@ public sealed class GetPaymentStatusQueryHandler : IRequestHandler<GetPaymentSta
                 EscrowStatus = e.Status.ToString(),
                 PaymentReference = e.PaymentReference,
                 UnlockAt = e.UnlockAt,
-                InSettlementBuffer = e.InSettlementBuffer
+                InSettlementBuffer = e.InSettlementBuffer,
+                PaymentReceived = e.BankTransactionReference != null,
+                RefundRequired = e.Status == EscrowStatus.RefundQueued,
+                StatusMessage = e.Status == EscrowStatus.RefundQueued
+                    ? "Payment received — refund required. Ticket ownership could not be transferred; the full payment is queued for refund."
+                    : e.Status == EscrowStatus.TransferNeedsReview
+                        ? "Payment received — transfer requires manual review. Funds remain protected in escrow."
+                        : e.Status == EscrowStatus.Locked
+                            ? "Payment confirmed. Ticket ownership was transferred successfully."
+                            : "Waiting for bank transfer confirmation."
             })
             .FirstOrDefaultAsync(cancellationToken);
 

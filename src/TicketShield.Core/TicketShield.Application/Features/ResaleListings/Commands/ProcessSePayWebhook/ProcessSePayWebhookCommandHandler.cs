@@ -211,7 +211,10 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
                         escrowId = escrow.Id,
                         paymentReference = escrow.PaymentReference ?? paymentReference,
                         escrowStatus = nameof(EscrowStatus.RefundQueued),
-                        listingStatus = newStatus.ToString()
+                        listingStatus = newStatus.ToString(),
+                        paymentReceived = true,
+                        refundRequired = true,
+                        statusMessage = "Payment received — refund required. The reservation expired before confirmation; the full payment is queued for refund."
                     }, cancellationToken);
                 }
             }
@@ -315,6 +318,24 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
                 // Các vé còn lại giữ nguyên Transacting để bảo toàn trạng thái chờ đối soát.
                 await _dbContext.SaveChangesAsync(cancellationToken);
 
+                if (_paymentNotifier != null)
+                {
+                    foreach (var listing in listingsToTransfer)
+                    {
+                        await _paymentNotifier.NotifyHoldExpiredAsync(listing.Id, new
+                        {
+                            listingId = listing.Id,
+                            escrowId = escrow.Id,
+                            paymentReference = escrow.PaymentReference ?? paymentReference,
+                            escrowStatus = nameof(EscrowStatus.TransferNeedsReview),
+                            listingStatus = listing.ListingStatus.ToString(),
+                            paymentReceived = true,
+                            refundRequired = false,
+                            statusMessage = "Payment received — transfer requires manual review. Funds remain protected in escrow."
+                        }, cancellationToken);
+                    }
+                }
+
                 return ApiResponse<ProcessSePayWebhookResponse>.SuccessResponse(
                     new ProcessSePayWebhookResponse
                     {
@@ -358,6 +379,24 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
                 escrow.UnlockAt = null;
 
                 await _dbContext.SaveChangesAsync(cancellationToken);
+
+                if (_paymentNotifier != null)
+                {
+                    foreach (var listing in listingsToTransfer)
+                    {
+                        await _paymentNotifier.NotifyHoldExpiredAsync(listing.Id, new
+                        {
+                            listingId = listing.Id,
+                            escrowId = escrow.Id,
+                            paymentReference = escrow.PaymentReference ?? paymentReference,
+                            escrowStatus = nameof(EscrowStatus.RefundQueued),
+                            listingStatus = ListingStatus.Verified.ToString(),
+                            paymentReceived = true,
+                            refundRequired = true,
+                            statusMessage = "Payment received — refund required. Ticket ownership could not be transferred; the full payment is queued for refund."
+                        }, cancellationToken);
+                    }
+                }
 
                 return ApiResponse<ProcessSePayWebhookResponse>.SuccessResponse(
                     new ProcessSePayWebhookResponse

@@ -503,6 +503,9 @@ public static class DatabaseSeeder
         sampleListing.VerificationStatus = VerificationStatus.Verified;
         sampleListing.ListingStatus = ListingStatus.Verified;
         sampleListing.SeatZone = "GA Standing Zone 2";
+        sampleListing.OrganizerVerificationId = "d1000000-0000-0000-0000-000000000001";
+        sampleListing.OrganizerLockId = "d2000000-0000-0000-0000-000000000001";
+        sampleListing.OrganizerLockGeneration = 1;
 
         // 5.1.2 Seed Sample Pair Bundle (2 vé bán lẻ IsBundleAllOrNothing = false)
         var pairListing1 = await context.ResaleListings.FirstOrDefaultAsync(l => l.Id == pairListing1Id);
@@ -527,6 +530,9 @@ public static class DatabaseSeeder
         pairListing1.BundleId = bundlePairId;
         pairListing1.BundleTotalTickets = 2;
         pairListing1.IsBundleAllOrNothing = false;
+        pairListing1.OrganizerVerificationId = "d1000000-0000-0000-0000-000000000002";
+        pairListing1.OrganizerLockId = "d2000000-0000-0000-0000-000000000002";
+        pairListing1.OrganizerLockGeneration = 1;
 
         var pairListing2 = await context.ResaleListings.FirstOrDefaultAsync(l => l.Id == pairListing2Id);
         if (pairListing2 == null)
@@ -550,6 +556,9 @@ public static class DatabaseSeeder
         pairListing2.BundleId = bundlePairId;
         pairListing2.BundleTotalTickets = 2;
         pairListing2.IsBundleAllOrNothing = false;
+        pairListing2.OrganizerVerificationId = "d1000000-0000-0000-0000-000000000003";
+        pairListing2.OrganizerLockId = "d2000000-0000-0000-0000-000000000003";
+        pairListing2.OrganizerLockGeneration = 1;
 
         await SaveSeedAsync(context, keepExistingData);
 

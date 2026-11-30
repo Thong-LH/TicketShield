@@ -908,6 +908,9 @@ public class TicketVerificationService : ITicketVerificationService
                     IsBundleAllOrNothing = isBundleAllOrNothing,
                     BundleTotalTickets = bundleTotalTickets > 0 ? bundleTotalTickets : 1,
                     SeatZone = receipt.Ticket?.SeatZone,
+                    OrganizerVerificationId = fresh.Id,
+                    OrganizerLockId = receipt.ResaleLock.LockId,
+                    OrganizerLockGeneration = checked((long)receipt.ResaleLock.Generation),
                     CreatedAt = now,
                     UpdatedAt = now
                 };
@@ -1210,13 +1213,59 @@ public class TicketVerificationService : ITicketVerificationService
     public async Task CancelByListingId(string seller, Guid listingId, string key, CancellationToken ct)
     {
         var index = await Read<ListingIndex>(ListingIndexKey(listingId), ct);
-        if (index == null || index.Seller != seller)
+        if (index is not null && index.Seller == seller)
         {
-            // No gRPC session found for this listing (e.g. seeded data) - skip gRPC unlock gracefully
+            await Cancel(seller, index.VerificationId, key, ct);
             return;
         }
 
-        await Cancel(seller, index.VerificationId, key, ct);
+        // Seeded/legacy listings may not have the Core workflow index. Release
+        // through the durable binding stored with the listing so cancelling a
+        // listing always re-enables the seller's original Organizer ticket.
+        var binding = await _db.ResaleListings
+            .AsNoTracking()
+            .Where(l => l.Id == listingId)
+            .Select(l => new
+            {
+                l.SellerId,
+                l.OrganizerVerificationId,
+                l.OrganizerLockId,
+                l.OrganizerLockGeneration
+            })
+            .SingleOrDefaultAsync(ct);
+
+        if (binding is null ||
+            !string.Equals(binding.SellerId.ToString("D"), seller, StringComparison.OrdinalIgnoreCase))
+        {
+            throw Error("LISTING_NOT_FOUND", 404);
+        }
+
+        if (string.IsNullOrWhiteSpace(binding.OrganizerVerificationId) ||
+            string.IsNullOrWhiteSpace(binding.OrganizerLockId) ||
+            !binding.OrganizerLockGeneration.HasValue ||
+            binding.OrganizerLockGeneration.Value <= 0)
+        {
+            throw Error("ORGANIZER_BINDING_NOT_FOUND", 409);
+        }
+
+        var released = await _gateway.Release(new ReleaseResaleLockRequest
+        {
+            Operation = new OperationContext
+            {
+                OperationId = key,
+                VerificationId = binding.OrganizerVerificationId,
+                RequesterRef = seller
+            },
+            LockId = binding.OrganizerLockId,
+            ExpectedLockGeneration = checked((ulong)binding.OrganizerLockGeneration.Value),
+            Reason = ReleaseReason.ListingCancelled
+        }, ct);
+
+        if (released.Outcome is not (ReleaseOutcome.Released or ReleaseOutcome.AlreadyReleased) ||
+            released.ResaleLock?.State != LockState.Released)
+        {
+            throw Error("ORGANIZER_UNLOCK_FAILED", 502);
+        }
     }
 
     /// <summary>
@@ -1230,34 +1279,70 @@ public class TicketVerificationService : ITicketVerificationService
         string? buyerPhone,
         CancellationToken ct)
     {
-        var index = await Read<ListingIndex>(ListingIndexKey(listingId), ct);
-        if (index == null)
+        var binding = await _db.ResaleListings
+            .AsNoTracking()
+            .Where(l => l.Id == listingId)
+            .Select(l => new
+            {
+                l.SellerId,
+                l.OrganizerVerificationId,
+                l.OrganizerLockId,
+                l.OrganizerLockGeneration
+            })
+            .SingleOrDefaultAsync(ct);
+
+        if (binding == null ||
+            string.IsNullOrWhiteSpace(binding.OrganizerVerificationId) ||
+            string.IsNullOrWhiteSpace(binding.OrganizerLockId) ||
+            !binding.OrganizerLockGeneration.HasValue ||
+            binding.OrganizerLockGeneration.Value <= 0)
         {
-            // Seeded marketplace listings (e.g. ATSH-GA-999) have no OTP verification session.
-            // Payment still locks escrow; BTC transfer applies only to listings published via verify/lock.
+            // A listing without a durable Organizer binding cannot be safely
+            // transferred. The webhook handler will compensate and queue a
+            // refund instead of issuing the seller's old QR to the buyer.
             return new TransferOwnershipResponse();
         }
 
         try
         {
-            var session = await Owned(index.Seller, index.VerificationId, ct);
-            var receipt = Receipt(session);
+            // Organizer is the source of truth and provides its own durable
+            // idempotency record. Calling it directly avoids requiring the
+            // original Core workflow session to still exist.
+            var request = new TransferOwnershipRequest
+            {
+                Operation = new OperationContext
+                {
+                    // Stable across webhook/reconciliation retries so the
+                    // Organizer returns the original transfer result instead
+                    // of attempting a second ownership mutation.
+                    OperationId = DeterministicTransferOperationId(listingId, buyerId),
+                    VerificationId = binding.OrganizerVerificationId,
+                    RequesterRef = binding.SellerId.ToString("D")
+                },
+                LockId = binding.OrganizerLockId,
+                ExpectedLockGeneration = checked((ulong)binding.OrganizerLockGeneration.Value),
+                NewOwnerRef = buyerId.ToString("D"),
+                NewOwnerEmail = buyerEmail,
+                NewOwnerName = buyerName,
+                NewOwnerPhone = buyerPhone ?? string.Empty
+            };
 
-            return await TransferOwnership(
-                index.Seller,
-                index.VerificationId,
-                receipt.ResaleLock.LockId,
-                receipt.ResaleLock.Generation,
-                buyerId.ToString("D"),
-                buyerEmail,
-                buyerName,
-                buyerPhone,
-                ct);
+            return await _gateway.TransferOwnership(request, ct);
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.NotFound)
         {
             return new TransferOwnershipResponse();
         }
+    }
+
+    private static string DeterministicTransferOperationId(Guid listingId, Guid buyerId)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes($"ticketshield-transfer:{listingId:D}:{buyerId:D}"));
+        Span<byte> guidBytes = stackalloc byte[16];
+        bytes.AsSpan(0, 16).CopyTo(guidBytes);
+        guidBytes[7] = (byte)((guidBytes[7] & 0x0F) | 0x50);
+        guidBytes[8] = (byte)((guidBytes[8] & 0x3F) | 0x80);
+        return new Guid(guidBytes).ToString("D");
     }
 
     /// <summary>
