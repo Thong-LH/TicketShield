@@ -1,6 +1,7 @@
 using System.Text.Json;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using TicketShield.Application.Common.Helpers;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
@@ -14,11 +15,19 @@ public class CreateDisputeCommandHandler : IRequestHandler<CreateDisputeCommand,
 {
     private readonly ITicketShieldDbContext _db;
     private readonly ICurrentUserService? _currentUser;
+    private readonly IEscrowPayoutSettler? _settler;
+    private readonly ILogger<CreateDisputeCommandHandler>? _logger;
 
-    public CreateDisputeCommandHandler(ITicketShieldDbContext db, ICurrentUserService? currentUser = null)
+    public CreateDisputeCommandHandler(
+        ITicketShieldDbContext db,
+        ICurrentUserService? currentUser = null,
+        IEscrowPayoutSettler? settler = null,
+        ILogger<CreateDisputeCommandHandler>? logger = null)
     {
         _db = db;
         _currentUser = currentUser;
+        _settler = settler;
+        _logger = logger;
     }
 
     public async Task<ApiResponse<CreateDisputeResponse>> Handle(CreateDisputeCommand request, CancellationToken cancellationToken)
@@ -50,9 +59,23 @@ public class CreateDisputeCommandHandler : IRequestHandler<CreateDisputeCommand,
 
         // BE-11.3.1 (SCRUM-343 / SCRUM-344): Enforce Dispute Prevention on Used Gate Tickets
         // Kiểm tra nếu vé liên kết với giao dịch đã qua cổng soát vé (TicketStatus.Used) thì từ chối khiếu nại
-        var ticketTokens = (escrow.NewTicketCode ?? "")
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        var orderCodes = ComboOrderSplitter.SplitCodes(escrow.NewTicketCode);
+        var requestedCodes = (request.TicketCodes ?? [])
+            .Where(code => !string.IsNullOrWhiteSpace(code))
+            .Select(code => code.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+        var foreignCode = requestedCodes.FirstOrDefault(code => !orderCodes.Contains(code, StringComparer.OrdinalIgnoreCase));
+        if (foreignCode != null)
+        {
+            throw new BusinessRuleViolationException($"Ticket [{foreignCode}] does not belong to this order.");
+        }
+
+        // Chỉ khiếu nại một phần combo: vé đã quét của phần còn lại không cản, và phần đó vẫn giải ngân như thường.
+        var isPartial = requestedCodes.Count > 0 && requestedCodes.Count < orderCodes.Count;
+        var ticketTokens = isPartial
+            ? orderCodes.Where(code => requestedCodes.Contains(code, StringComparer.OrdinalIgnoreCase)).ToList()
+            : orderCodes.ToList();
 
         if (ticketTokens.Count == 0 && escrow.Listing != null && !string.IsNullOrWhiteSpace(escrow.Listing.OriginalTicketCode))
         {
@@ -62,7 +85,7 @@ public class CreateDisputeCommandHandler : IRequestHandler<CreateDisputeCommand,
         var isTicketUsed = false;
         string? usedCode = null;
 
-        if (escrow.Listing != null && escrow.Listing.TicketId != Guid.Empty)
+        if (!isPartial && escrow.Listing != null && escrow.Listing.TicketId != Guid.Empty)
         {
             var listingTicket = await _db.Tickets
                 .AsNoTracking()
@@ -111,10 +134,20 @@ public class CreateDisputeCommandHandler : IRequestHandler<CreateDisputeCommand,
 
         var now = DateTimeOffset.UtcNow;
         var disputeId = Guid.NewGuid();
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        Guid? frozenEscrowId = isPartial
+            ? (await ComboOrderSplitter.TrySplitAsync(_db, escrow, ticketTokens, now, cancellationToken))?.Id
+            : await TryFreezeOrderAsync(escrow.Id, now, cancellationToken) ? escrow.Id : null;
+        if (frozenEscrowId is not { } disputedEscrowId)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw new DisputeDeadlineExpiredException();
+        }
+
         var dispute = new Dispute
         {
             Id = disputeId,
-            EscrowId = escrow.Id,
+            EscrowId = disputedEscrowId,
             BuyerId = buyerId,
             DisputeCode = $"DP-{disputeId.ToString("N")[..8].ToUpperInvariant()}",
             ReasonCode = request.ReasonCode,
@@ -123,22 +156,6 @@ public class CreateDisputeCommandHandler : IRequestHandler<CreateDisputeCommand,
             CreatedAt = now,
             UpdatedAt = now
         };
-
-        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
-        var updated = await _db.EscrowTransactions
-            .Where(row => row.Id == escrow.Id && row.Status == EscrowStatus.Locked && !row.DisputeWaived)
-            .ExecuteUpdateAsync(
-                setters => setters
-                    .SetProperty(row => row.Status, EscrowStatus.Disputed)
-                    .SetProperty(row => row.InSettlementBuffer, false)
-                    .SetProperty(row => row.UpdatedAt, now),
-                cancellationToken);
-
-        if (updated != 1)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            throw new DisputeDeadlineExpiredException();
-        }
 
         _db.Disputes.Add(dispute);
         _db.OutboxMessages.Add(new OutboxMessage
@@ -160,6 +177,11 @@ public class CreateDisputeCommandHandler : IRequestHandler<CreateDisputeCommand,
             throw;
         }
 
+        if (isPartial)
+        {
+            await TrySettleScannedRestAsync(escrow, ticketTokens, cancellationToken);
+        }
+
         return ApiResponse<CreateDisputeResponse>.SuccessResponse(
             new CreateDisputeResponse
             {
@@ -168,5 +190,48 @@ public class CreateDisputeCommandHandler : IRequestHandler<CreateDisputeCommand,
                 CreatedAt = dispute.CreatedAt
             },
             "Dispute has been recorded successfully.");
+    }
+
+    private async Task<bool> TryFreezeOrderAsync(Guid escrowId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var updated = await _db.EscrowTransactions
+            .Where(row => row.Id == escrowId && row.Status == EscrowStatus.Locked && !row.DisputeWaived)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(row => row.Status, EscrowStatus.Disputed)
+                    .SetProperty(row => row.InSettlementBuffer, false)
+                    .SetProperty(row => row.UpdatedAt, now),
+                cancellationToken);
+        return updated == 1;
+    }
+
+    /// <summary>
+    /// Phần còn lại của combo giải ngân như vé đơn: đã quét hết thì trả ngay, chưa thì vẫn chờ quét hoặc hết 24h.
+    /// Trả lỗi thì worker giải ngân tự làm lại khi hết 24h, khiếu nại vừa ghi vẫn giữ nguyên.
+    /// </summary>
+    private async Task TrySettleScannedRestAsync(
+        EscrowTransaction order, IReadOnlyCollection<string> disputedCodes, CancellationToken cancellationToken)
+    {
+        if (_settler == null)
+        {
+            return;
+        }
+
+        try
+        {
+            var restCodes = ComboOrderSplitter.SplitCodes(order.NewTicketCode)
+                .Where(code => !disputedCodes.Contains(code, StringComparer.OrdinalIgnoreCase))
+                .ToList();
+            var scanned = await _db.Tickets.AsNoTracking()
+                .CountAsync(t => restCodes.Contains(t.TicketCode) && t.Status == TicketStatus.Used, cancellationToken);
+            if (scanned == restCodes.Count)
+            {
+                await _settler.TrySettleAsync(order.Id, cancellationToken);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Could not release the scanned part of order {EscrowId} after a per-ticket dispute.", order.Id);
+        }
     }
 }

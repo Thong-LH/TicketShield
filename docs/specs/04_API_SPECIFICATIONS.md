@@ -234,10 +234,12 @@ Chuyên trách điều phối vòng đời xác thực chính chủ và khóa v�
 {
   "escrowId": "f1b80123-1111-490e-bf65-16e734079475",
   "reason": "Máy quét tại Cổng A không nhận diện được mã vé mới",
-  "reasonCode": 0
+  "reasonCode": 0,
+  "ticketCodes": ["ATSH-GA-004-TR-17AD5C42"]
 }
 ```
 *(reasonCode: 0: TicketInvalid, 1: DuplicateEntry)*
+- `ticketCodes` (không bắt buộc): các vé lỗi của đơn combo. Chọn một phần thì tách đơn theo **BR-D08**; bỏ trống là khiếu nại cả đơn. Trả `422` nếu vé không thuộc đơn hoặc đã quét cổng.
 - Ngay khi tạo thành công: Lệnh Escrow lập tức chuyển sang `DISPUTED` (đóng băng giải ngân tự động), Core sinh Outbox Message `DisputeHarvestRequested`.
 
 #### B. Tải Lên Tệp Bằng Chứng (`POST /api/v1/disputes/{id}/evidence`)
