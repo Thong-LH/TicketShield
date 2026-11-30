@@ -163,6 +163,71 @@ public class TicketCopilotToolCallingTests : IDisposable
         Assert.Equal("Khán đài A", t.SeatZone);
     }
 
+    [Theory]
+    [InlineData("tìm vé concert rẻ nhất", true)]
+    [InlineData("tim ve gia re", true)]
+    [InlineData("Find tickets for concert", false)]
+    [InlineData("Show me cheap VIP tickets", false)]
+    [InlineData("Check price cap for VIP", false)]
+    public void IsVietnameseInput_CorrectlyClassifiesLanguage(string input, bool expectedIsVietnamese)
+    {
+        var result = TicketCopilotService.IsVietnameseInput(input);
+        Assert.Equal(expectedIsVietnamese, result);
+    }
+
+    [Fact]
+    public async Task ChatAsync_EnglishSearchQuery_ReturnsEnglishResponse()
+    {
+        var request = new TicketShield.Application.Common.Models.Copilot.CopilotChatRequest
+        {
+            Message = "Find cheap tickets"
+        };
+
+        var response = await _service.ChatAsync(request);
+
+        Assert.NotNull(response.Reply);
+        // Kiểm tra output là tiếng Anh, không chứa tiếng Việt
+        Assert.Contains("ticket", response.Reply.ToLowerInvariant());
+        Assert.DoesNotContain("hiện sàn đang có", response.Reply.ToLowerInvariant());
+        Assert.DoesNotContain("chào bạn", response.Reply.ToLowerInvariant());
+    }
+
+    [Fact]
+    public async Task ChatAsync_VietnameseSearchQuery_ReturnsVietnameseResponse()
+    {
+        var request = new TicketShield.Application.Common.Models.Copilot.CopilotChatRequest
+        {
+            Message = "tìm vé rẻ nhất"
+        };
+
+        var response = await _service.ChatAsync(request);
+
+        Assert.NotNull(response.Reply);
+        // Kiểm tra output là tiếng Việt
+        Assert.Contains("vé", response.Reply.ToLowerInvariant());
+        Assert.Contains("mức giá", response.Reply.ToLowerInvariant());
+    }
+
+    [Fact]
+    public async Task CheckPriceCap_English_ReturnsEnglishMessage()
+    {
+        var result = await _service.CheckPriceCapForLanguageAsync("VIP A", 2300000m, null, isEnglish: true);
+
+        Assert.True(result.IsWithinCeiling);
+        Assert.Contains("valid and within the allowed price ceiling", result.Message);
+        Assert.Contains("VND", result.Message);
+    }
+
+    [Fact]
+    public async Task CheckPriceCap_Vietnamese_ReturnsVietnameseMessage()
+    {
+        var result = await _service.CheckPriceCapForLanguageAsync("VIP A", 2300000m, null, isEnglish: false);
+
+        Assert.True(result.IsWithinCeiling);
+        Assert.Contains("hợp lệ", result.Message);
+        Assert.Contains("đ", result.Message);
+    }
+
     public void Dispose()
     {
         _dbContext.Dispose();

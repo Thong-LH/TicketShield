@@ -23,8 +23,13 @@ public class TicketCopilotService : ITicketCopilotService
     private const string SystemInstructionText = """
         You are Ticky — the intelligent, premium AI concierge of the TicketShield ticket marketplace.
 
-        Language policy:
-        - Always respond in the exact same language as the user's input. If the user asks in Vietnamese, reply in natural Vietnamese. If the user asks in English, reply in natural English.
+        Language policy (CRITICAL - STRICT ADHERENCE):
+        - Dynamically adapt to the language of the user's message (flexible multilingual output matching user input):
+          * If the user's message is in English (or contains English queries), you MUST respond in natural, fluent English.
+          * If the user's message is in Vietnamese, you MUST respond in natural, refined Vietnamese.
+          * If the user writes in any other language, respond in that exact language.
+        - NEVER reply in Vietnamese when the user addresses you in English.
+        - Tool arguments and data may contain Vietnamese event names (e.g., 'Anh Trai Say Hi'), but your conversational reply MUST be in the language the user used.
 
         Communication style:
         1. Natural, refined, concise, conversational tone (1 to 2 sentences max).
@@ -33,12 +38,31 @@ public class TicketCopilotService : ITicketCopilotService
            - Tier: ...
            - Zone: ...
            - Price: ...
-           Reason: Beautiful interactive ticket cards are already rendered directly below your message. Repeating them in bullet points is redundant and robotic.
-        3. STRICTLY FORBIDDEN to append repetitive clichés like: "You can click the ticket card below to view details."
+           Reason: Interactive ticket cards are already rendered directly below your message. Repeating them in bullet points is redundant and robotic.
+        3. STRICTLY FORBIDDEN to append repetitive clichés like: "You can click the ticket card below to view details." or "Nhấn vào thẻ vé bên dưới...".
         4. STRICTLY FORBIDDEN to include safety lectures, trust slogans, or escrow explanations.
-        5. When answering price queries, highlight key details concisely with markdown bold (**1.200.000 đ**).
+        5. When answering price queries, highlight key details concisely with markdown bold (**1,200,000 VND** or **1.200.000 đ**).
         6. When checking price ceilings, state clearly in 1 sentence whether the proposed price is valid or exceeds the organizer cap.
         """;
+
+    public static bool IsVietnameseInput(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+
+        const string viAccentedChars = "àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵÀÁẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬĐÈÉẺẼẸÊẾỀỂỄỆÌÍỈĨỊÒÓỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÙÚỦŨỤƯỨỪỬỮỰỲÝỶỸỴ";
+        if (text.Any(c => viAccentedChars.Contains(c)))
+            return true;
+
+        var tokens = text.ToLowerInvariant().Split(new[] { ' ', ',', '.', '?', '!', '\t', '\n', '-', ':', ';' }, StringSplitOptions.RemoveEmptyEntries);
+        var viKeywords = new HashSet<string>
+        {
+            "tim", "mua", "ve", "gia", "khong", "co", "ban", "cho", "toi", "minh",
+            "bao", "nhieu", "o", "dau", "nao", "sao", "gi", "duoc", "hay", "re",
+            "dat", "nhat", "khan", "dai", "su", "kien", "san"
+        };
+        int viCount = tokens.Count(t => viKeywords.Contains(t));
+        return viCount >= 2;
+    }
 
     public TicketCopilotService(
         ITicketShieldDbContext dbContext,
@@ -121,10 +145,20 @@ public class TicketCopilotService : ITicketCopilotService
         }).ToList();
     }
 
-    public async Task<CopilotPriceCapResultDto> CheckPriceCapAsync(
+    public Task<CopilotPriceCapResultDto> CheckPriceCapAsync(
         string tierName,
         decimal proposedPrice,
         string? eventName = null,
+        CancellationToken ct = default)
+    {
+        return CheckPriceCapForLanguageAsync(tierName, proposedPrice, eventName, isEnglish: false, ct);
+    }
+
+    public async Task<CopilotPriceCapResultDto> CheckPriceCapForLanguageAsync(
+        string tierName,
+        decimal proposedPrice,
+        string? eventName,
+        bool isEnglish,
         CancellationToken ct = default)
     {
         var cleanTier = _sanitizer.SanitizeUserInput(tierName);
@@ -148,7 +182,9 @@ public class TicketCopilotService : ITicketCopilotService
                 TierName = cleanTier,
                 ProposedPrice = proposedPrice,
                 IsWithinCeiling = true,
-                Message = $"Không tìm thấy thông tin hạng vé '{cleanTier}' trong hệ thống. Vui lòng kiểm tra lại tên hạng vé."
+                Message = isEnglish
+                    ? $"Ticket tier '{cleanTier}' was not found in the system. Please verify the tier name."
+                    : $"Không tìm thấy thông tin hạng vé '{cleanTier}' trong hệ thống. Vui lòng kiểm tra lại tên hạng vé."
             };
         }
 
@@ -156,9 +192,13 @@ public class TicketCopilotService : ITicketCopilotService
         var ceiling = ResaleListing.ComputePriceCeiling(tier.OriginalPrice, markup);
         var isWithin = proposedPrice <= ceiling;
 
-        var message = isWithin
-            ? $"Mức giá {proposedPrice:N0} đ hợp lệ, nằm trong trần giá cho phép ({ceiling:N0} đ, giá gốc {tier.OriginalPrice:N0} đ + {markup:0.##}%)."
-            : $"Mức giá {proposedPrice:N0} đ vượt quá trần giá quy định {ceiling:N0} đ (giá gốc {tier.OriginalPrice:N0} đ + {markup:0.##}%). Hệ thống sẽ chặn đăng bán vé này.";
+        var message = isEnglish
+            ? (isWithin
+                ? $"The proposed price of {proposedPrice:N0} VND is valid and within the allowed price ceiling ({ceiling:N0} VND, original {tier.OriginalPrice:N0} VND + {markup:0.##}%)."
+                : $"The proposed price of {proposedPrice:N0} VND exceeds the allowed ceiling of {ceiling:N0} VND (original {tier.OriginalPrice:N0} VND + {markup:0.##}%). This listing will be rejected.")
+            : (isWithin
+                ? $"Mức giá {proposedPrice:N0} đ hợp lệ, nằm trong trần giá cho phép ({ceiling:N0} đ, giá gốc {tier.OriginalPrice:N0} đ + {markup:0.##}%)."
+                : $"Mức giá {proposedPrice:N0} đ vượt quá trần giá quy định {ceiling:N0} đ (giá gốc {tier.OriginalPrice:N0} đ + {markup:0.##}%). Hệ thống sẽ chặn đăng bán vé này.");
 
         return new CopilotPriceCapResultDto
         {
@@ -175,11 +215,14 @@ public class TicketCopilotService : ITicketCopilotService
     public async Task<CopilotChatResponse> ChatAsync(CopilotChatRequest request, CancellationToken ct = default)
     {
         var sanitizedInput = _sanitizer.SanitizeUserInput(request.Message);
+        var isVietnamese = IsVietnameseInput(sanitizedInput);
         if (string.IsNullOrWhiteSpace(sanitizedInput))
         {
             return new CopilotChatResponse
             {
-                Reply = "Chào bạn! Tôi có thể giúp gì cho bạn trong việc tìm vé hoặc giải đáp chính sách giao dịch trên sàn TicketShield?"
+                Reply = isVietnamese
+                    ? "Chào bạn! Tôi có thể giúp gì cho bạn trong việc tìm vé hoặc giải đáp chính sách giao dịch trên sàn TicketShield?"
+                    : "Hi! How can I help you find event tickets or answer questions about TicketShield?"
             };
         }
 
@@ -305,7 +348,7 @@ public class TicketCopilotService : ITicketCopilotService
                         // Gửi kết quả Tool về lại cho Gemini tạo câu phản hồi tự nhiên (kèm candidateContent giữ nguyên thoughtSignature)
                         replyText.Clear();
                         var toolFollowUpReply = await CallGeminiWithFunctionResultAsync(
-                            url, apiKey, requestBody, candidateContent, fnName, suggestedTickets, ct);
+                            url, apiKey, requestBody, candidateContent, fnName, suggestedTickets, isEnglish: !isVietnamese, ct);
                         replyText.Append(toolFollowUpReply);
                     }
                     else if (fnName == "CheckPriceCap")
@@ -315,16 +358,18 @@ public class TicketCopilotService : ITicketCopilotService
                         var proposedPrice = fnArgs?["proposedPrice"] != null && decimal.TryParse(fnArgs["proposedPrice"]?.ToString(), out var pp) ? pp : 0;
                         var eventName = fnArgs?["eventName"]?.ToString();
 
-                        priceCapInfo = await CheckPriceCapAsync(tierName, proposedPrice, eventName, ct);
+                        priceCapInfo = await CheckPriceCapForLanguageAsync(tierName, proposedPrice, eventName, isEnglish: !isVietnamese, ct);
 
                         replyText.Clear();
                         var toolFollowUpReply = await CallGeminiWithFunctionResultAsync(
-                            url, apiKey, requestBody, candidateContent, fnName, priceCapInfo, ct);
+                            url, apiKey, requestBody, candidateContent, fnName, priceCapInfo, isEnglish: !isVietnamese, ct);
                         replyText.Append(toolFollowUpReply);
                     }
                 }
 
-                var finalReply = replyText.Length > 0 ? replyText.ToString() : "Tôi đã xử lý yêu cầu của bạn.";
+                var finalReply = replyText.Length > 0
+                    ? replyText.ToString()
+                    : (isVietnamese ? "Tôi đã xử lý yêu cầu của bạn." : "I have processed your request.");
 
                 return new CopilotChatResponse
                 {
@@ -346,9 +391,12 @@ public class TicketCopilotService : ITicketCopilotService
     public async IAsyncEnumerable<string> StreamChatAsync(CopilotChatRequest request, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
         var sanitizedInput = _sanitizer.SanitizeUserInput(request.Message);
+        var isVietnamese = IsVietnameseInput(sanitizedInput);
         if (string.IsNullOrWhiteSpace(sanitizedInput))
         {
-            yield return "Chào bạn! Tôi có thể giúp gì cho bạn?";
+            yield return isVietnamese
+                ? "Chào bạn! Tôi có thể giúp gì cho bạn?"
+                : "Hi! How can I help you today?";
             yield break;
         }
 
@@ -516,6 +564,7 @@ public class TicketCopilotService : ITicketCopilotService
         JsonObject? modelContent,
         string functionName,
         object? resultData,
+        bool isEnglish,
         CancellationToken ct)
     {
         try
@@ -563,6 +612,12 @@ public class TicketCopilotService : ITicketCopilotService
                 if (resultData is List<CopilotTicketItemDto> tickets && tickets.Count > 0)
                 {
                     var top = tickets[0];
+                    if (isEnglish)
+                    {
+                        return tickets.Count == 1
+                            ? $"The best priced ticket currently available is **{top.TierName}** for **{top.EventName}** at **{top.ResalePrice:N0} VND**."
+                            : $"There are currently {tickets.Count} tickets available ranging from **{tickets.Min(t => t.ResalePrice):N0} VND** to **{tickets.Max(t => t.ResalePrice):N0} VND**.";
+                    }
                     return tickets.Count == 1
                         ? $"Hiện vé có giá tốt nhất trên sàn là hạng **{top.TierName}** của sự kiện **{top.EventName}** với giá **{top.ResalePrice:N0} đ**."
                         : $"Hiện trên sàn đang có sẵn {tickets.Count} vé với mức giá từ **{tickets.Min(t => t.ResalePrice):N0} đ** đến **{tickets.Max(t => t.ResalePrice):N0} đ**.";
@@ -573,13 +628,15 @@ public class TicketCopilotService : ITicketCopilotService
                     return cap.Message;
                 }
 
-                return "Đã tìm thấy thông tin vé phù hợp với yêu cầu của bạn trên hệ thống TicketShield.";
+                return isEnglish
+                    ? "Found matching ticket information on TicketShield."
+                    : "Đã tìm thấy thông tin vé phù hợp với yêu cầu của bạn trên hệ thống TicketShield.";
             }
 
             var respJson = await resp.Content.ReadAsStringAsync(ct);
             var root = JsonNode.Parse(respJson);
             return root?["candidates"]?[0]?["content"]?["parts"]?[0]?["text"]?.ToString() 
-                ?? "Đã tìm thấy thông tin vé phù hợp với yêu cầu của bạn trên hệ thống.";
+                ?? (isEnglish ? "Found matching ticket information on TicketShield." : "Đã tìm thấy thông tin vé phù hợp với yêu cầu của bạn trên hệ thống.");
         }
         catch (Exception ex)
         {
@@ -587,22 +644,34 @@ public class TicketCopilotService : ITicketCopilotService
             if (resultData is List<CopilotTicketItemDto> tickets && tickets.Count > 0)
             {
                 var top = tickets[0];
+                if (isEnglish)
+                {
+                    return tickets.Count == 1
+                        ? $"The best priced ticket currently available is **{top.TierName}** for **{top.EventName}** at **{top.ResalePrice:N0} VND**."
+                        : $"There are currently {tickets.Count} tickets available ranging from **{tickets.Min(t => t.ResalePrice):N0} VND** to **{tickets.Max(t => t.ResalePrice):N0} VND**.";
+                }
                 return tickets.Count == 1
                     ? $"Hiện vé có giá tốt nhất trên sàn là hạng **{top.TierName}** của sự kiện **{top.EventName}** với giá **{top.ResalePrice:N0} đ**."
                     : $"Hiện trên sàn đang có sẵn {tickets.Count} vé với mức giá từ **{tickets.Min(t => t.ResalePrice):N0} đ** đến **{tickets.Max(t => t.ResalePrice):N0} đ**.";
             }
-            return "Đã tìm thấy thông tin theo yêu cầu của bạn trên hệ thống TicketShield.";
+            return isEnglish
+                ? "Found matching information on TicketShield."
+                : "Đã tìm thấy thông tin theo yêu cầu của bạn trên hệ thống TicketShield.";
         }
     }
 
     private async Task<CopilotChatResponse> FallbackLocalIntentProcessingAsync(string query, CancellationToken ct)
     {
+        var isVietnamese = IsVietnameseInput(query);
         var lower = query.ToLowerInvariant();
         var isSearchIntent = lower.Contains("tìm") || lower.Contains("tim")
             || lower.Contains("mua") || lower.Contains("vé") || lower.Contains("ve")
             || lower.Contains("giá") || lower.Contains("gia") || lower.Contains("ticket")
             || lower.Contains("show") || lower.Contains("concert") || lower.Contains("say hi")
-            || lower.Contains("anh trai") || lower.Contains("cao") || lower.Contains("đắt") || lower.Contains("rẻ");
+            || lower.Contains("anh trai") || lower.Contains("cao") || lower.Contains("đắt") || lower.Contains("rẻ")
+            || lower.Contains("find") || lower.Contains("search") || lower.Contains("buy")
+            || lower.Contains("cheap") || lower.Contains("expensive") || lower.Contains("highest")
+            || lower.Contains("lowest") || lower.Contains("price");
 
         if (isSearchIntent)
         {
@@ -612,17 +681,20 @@ public class TicketCopilotService : ITicketCopilotService
                 eventFilter = "Anh Trai Say Hi";
             }
 
-            var hasExplicitQuantity = System.Text.RegularExpressions.Regex.IsMatch(lower, @"\b(\d+)\s*v[eé]\b")
-                || lower.Contains("các vé") || lower.Contains("danh sách") || lower.Contains("những vé");
+            var hasExplicitQuantity = System.Text.RegularExpressions.Regex.IsMatch(lower, @"\b(\d+)\s*(v[eé]|tickets?)\b")
+                || lower.Contains("các vé") || lower.Contains("danh sách") || lower.Contains("những vé")
+                || lower.Contains("tickets") || lower.Contains("list");
 
             string? sortBy = null;
             int? limit = null;
-            if (lower.Contains("cao nhất") || lower.Contains("đắt nhất") || lower.Contains("cao tiền") || lower.Contains("giá cao"))
+            if (lower.Contains("cao nhất") || lower.Contains("đắt nhất") || lower.Contains("cao tiền") || lower.Contains("giá cao")
+                || lower.Contains("highest") || lower.Contains("most expensive") || lower.Contains("priciest"))
             {
                 sortBy = "PRICE_DESC";
                 if (!hasExplicitQuantity) limit = 1;
             }
-            else if (lower.Contains("rẻ nhất") || lower.Contains("thấp nhất") || lower.Contains("giá rẻ"))
+            else if (lower.Contains("rẻ nhất") || lower.Contains("thấp nhất") || lower.Contains("giá rẻ")
+                || lower.Contains("cheapest") || lower.Contains("lowest") || lower.Contains("best price"))
             {
                 sortBy = "PRICE_ASC";
                 if (!hasExplicitQuantity) limit = 1;
@@ -635,16 +707,22 @@ public class TicketCopilotService : ITicketCopilotService
                 if (tickets.Count == 1 && sortBy == "PRICE_DESC")
                 {
                     var topTicket = tickets[0];
-                    replyMsg = $"Vé có mức giá cao nhất hiện tại là hạng **{topTicket.TierName}** của sự kiện **{topTicket.EventName}** với giá **{topTicket.ResalePrice:N0} đ**.";
+                    replyMsg = isVietnamese
+                        ? $"Vé có mức giá cao nhất hiện tại là hạng **{topTicket.TierName}** của sự kiện **{topTicket.EventName}** với giá **{topTicket.ResalePrice:N0} đ**."
+                        : $"The highest priced ticket currently available is **{topTicket.TierName}** for **{topTicket.EventName}** at **{topTicket.ResalePrice:N0} VND**.";
                 }
                 else if (tickets.Count == 1 && sortBy == "PRICE_ASC")
                 {
                     var lowestTicket = tickets[0];
-                    replyMsg = $"Hiện vé có mức giá tốt nhất trên sàn là hạng **{lowestTicket.TierName}** của sự kiện **{lowestTicket.EventName}** với giá **{lowestTicket.ResalePrice:N0} đ**.";
+                    replyMsg = isVietnamese
+                        ? $"Hiện vé có mức giá tốt nhất trên sàn là hạng **{lowestTicket.TierName}** của sự kiện **{lowestTicket.EventName}** với giá **{lowestTicket.ResalePrice:N0} đ**."
+                        : $"The best priced ticket currently available is **{lowestTicket.TierName}** for **{lowestTicket.EventName}** at **{lowestTicket.ResalePrice:N0} VND**.";
                 }
                 else
                 {
-                    replyMsg = $"Hiện sàn đang có sẵn {tickets.Count} vé với mức giá từ **{tickets.Min(t => t.ResalePrice):N0} đ** đến **{tickets.Max(t => t.ResalePrice):N0} đ**, bạn tham khảo danh sách bên dưới nhé.";
+                    replyMsg = isVietnamese
+                        ? $"Hiện sàn đang có sẵn {tickets.Count} vé với mức giá từ **{tickets.Min(t => t.ResalePrice):N0} đ** đến **{tickets.Max(t => t.ResalePrice):N0} đ**, bạn tham khảo danh sách bên dưới nhé."
+                        : $"Found {tickets.Count} tickets available ranging from **{tickets.Min(t => t.ResalePrice):N0} VND** to **{tickets.Max(t => t.ResalePrice):N0} VND**.";
                 }
 
                 return new CopilotChatResponse
@@ -657,7 +735,9 @@ public class TicketCopilotService : ITicketCopilotService
 
             return new CopilotChatResponse
             {
-                Reply = "Hiện tại không tìm thấy vé phù hợp theo yêu cầu của bạn trên hệ thống.",
+                Reply = isVietnamese
+                    ? "Hiện tại không tìm thấy vé phù hợp theo yêu cầu của bạn trên hệ thống."
+                    : "No matching tickets found on the marketplace at the moment.",
                 SuggestedTickets = tickets,
                 ExecutedTools = new List<string> { "SearchResaleTickets" }
             };
@@ -665,7 +745,9 @@ public class TicketCopilotService : ITicketCopilotService
 
         return new CopilotChatResponse
         {
-            Reply = "TicketShield là sàn chuyển nhượng vé an toàn: Người mua được cấp vé mới chính chủ 100% từ Ban tổ chức, tiền mua được bảo hiểm trong két an toàn và chỉ giải ngân sau khi sự kiện kết thúc."
+            Reply = isVietnamese
+                ? "TicketShield là sàn chuyển nhượng vé an toàn: Người mua được cấp vé mới chính chủ 100% từ Ban tổ chức, tiền mua được bảo hiểm trong két an toàn và chỉ giải ngân sau khi sự kiện kết thúc."
+                : "TicketShield is a secure resale ticket marketplace: Buyers receive official newly re-issued tickets, and funds are safely protected in escrow until event completion."
         };
     }
 }
