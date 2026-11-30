@@ -41,6 +41,9 @@ public static class OrganizerDatabaseSeeder
         var atshEventStart = new DateTimeOffset(vietnamNow.Date.AddDays(1).AddHours(22), vietnamNow.Offset).ToUniversalTime();
         var spaceSpeakersEventStart = now.AddDays(45);
         var westlifeEventStart = now.AddDays(60);
+        const decimal singleTicketPrice = 120_000m;
+        const decimal comboFirstTicketPrice = 100_000m;
+        const decimal comboSecondTicketPrice = 150_000m;
 
         // 2. Seed & Deterministic Reset of Mock Tickets
         // --- VieON ticket IDs ---
@@ -96,7 +99,7 @@ public static class OrganizerDatabaseSeeder
         ticket1.EventName = "Anh Trai Say Hi Concert 2026";
         ticket1.EventStartAt = gateDemoEventStart;
         ticket1.SeatZone = "VIP Zone A - Row 1 Seat 12";
-        ticket1.OriginalPrice = 60000;
+        ticket1.OriginalPrice = singleTicketPrice;
         ticket1.OwnerEmail = "linhtranlatao2004@gmail.com";
         ticket1.OwnerPhone = "0901234567";
         ticket1.OwnerName = "Nguyen Van Seller";
@@ -113,7 +116,7 @@ public static class OrganizerDatabaseSeeder
         ticket2.EventName = "Anh Trai Say Hi Concert 2026";
         ticket2.EventStartAt = atshEventStart;
         ticket2.SeatZone = "GA Standing Zone 2";
-        ticket2.OriginalPrice = 60000;
+        ticket2.OriginalPrice = singleTicketPrice;
         ticket2.OwnerEmail = "linhtranlatao2004@gmail.com";
         ticket2.OwnerPhone = "0901234567";
         ticket2.OwnerName = "Nguyen Van Seller";
@@ -130,7 +133,7 @@ public static class OrganizerDatabaseSeeder
         ticket3.EventName = "Anh Trai Say Hi Concert 2026";
         ticket3.EventStartAt = atshEventStart;
         ticket3.SeatZone = "Standard Zone C";
-        ticket3.OriginalPrice = 60000;
+        ticket3.OriginalPrice = singleTicketPrice;
         ticket3.OwnerEmail = "linhtranlatao2004@gmail.com";
         ticket3.OwnerPhone = "0901234567";
         ticket3.OwnerName = "Nguyen Van Seller";
@@ -147,7 +150,7 @@ public static class OrganizerDatabaseSeeder
         ticket4.EventName = "Anh Trai Say Hi Concert 2026";
         ticket4.EventStartAt = gateDemoEventStart;
         ticket4.SeatZone = "VIP Zone A - Row 2 Seat 08";
-        ticket4.OriginalPrice = 60000;
+        ticket4.OriginalPrice = comboFirstTicketPrice;
         ticket4.OwnerEmail = "linhtranlatao2004@gmail.com";
         ticket4.OwnerPhone = "0901234567";
         ticket4.OwnerName = "Nguyen Van Seller";
@@ -164,7 +167,7 @@ public static class OrganizerDatabaseSeeder
         ticket5.EventName = "Anh Trai Say Hi Concert 2026";
         ticket5.EventStartAt = gateDemoEventStart;
         ticket5.SeatZone = "VIP Zone A - Row 2 Seat 09";
-        ticket5.OriginalPrice = 60000;
+        ticket5.OriginalPrice = comboSecondTicketPrice;
         ticket5.OwnerEmail = "linhtranlatao2004@gmail.com";
         ticket5.OwnerPhone = "0901234567";
         ticket5.OwnerName = "Nguyen Van Seller";
@@ -182,7 +185,7 @@ public static class OrganizerDatabaseSeeder
         ticketPair1.EventName = "Anh Trai Say Hi Concert 2026";
         ticketPair1.EventStartAt = atshEventStart;
         ticketPair1.SeatZone = "GA Standing Zone 1 - No. 01";
-        ticketPair1.OriginalPrice = 60000;
+        ticketPair1.OriginalPrice = comboFirstTicketPrice;
         ticketPair1.OwnerEmail = "linhtranlatao2004@gmail.com";
         ticketPair1.OwnerPhone = "0901234567";
         ticketPair1.OwnerName = "Nguyen Van Seller";
@@ -199,7 +202,7 @@ public static class OrganizerDatabaseSeeder
         ticketPair2.EventName = "Anh Trai Say Hi Concert 2026";
         ticketPair2.EventStartAt = atshEventStart;
         ticketPair2.SeatZone = "GA Standing Zone 1 - No. 02";
-        ticketPair2.OriginalPrice = 60000;
+        ticketPair2.OriginalPrice = comboSecondTicketPrice;
         ticketPair2.OwnerEmail = "linhtranlatao2004@gmail.com";
         ticketPair2.OwnerPhone = "0901234567";
         ticketPair2.OwnerName = "Nguyen Van Seller";
@@ -353,12 +356,12 @@ public static class OrganizerDatabaseSeeder
             // ── VieON: Anh Trai Say Hi Concert 2026 ──────────────────────
             new { Id = Guid.Parse("c0000000-0000-0000-0000-000000000001"),
                   EventId = "atsh-2026",
-                  TierName = "VIP Zone A", Price = 60_000m,
+                  TierName = "VIP Zone A", Price = 120_000m,
                   Total = 100, Available = 47 },
 
             new { Id = Guid.Parse("c0000000-0000-0000-0000-000000000002"),
                   EventId = "atsh-2026",
-                  TierName = "GA Standing", Price = 60_000m,
+                  TierName = "GA Standing", Price = 120_000m,
                   Total = 500, Available = 312 },
 
             // ── SpaceSpeakers: Mixtape Hanoi 2026 ────────────────────────

@@ -11,6 +11,48 @@ namespace TicketShield.UnitTests.Persistence;
 public class IdentitySeederStartupModeTests
 {
     private static readonly Guid DemoSeller = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    private static readonly Guid LegacyOrganizer = Guid.Parse("e0000000-0000-0000-0000-000000000001");
+    private static readonly Guid LegacyTrader = Guid.Parse("44444444-4444-4444-4444-444444444444");
+    private static readonly Guid LegacySuspendedUser = Guid.Parse("55555555-5555-5555-5555-555555555555");
+
+    [Fact]
+    public async Task Fresh_seed_contains_only_the_four_required_accounts()
+    {
+        await using var db = CreateDb(Guid.NewGuid().ToString());
+
+        await IdentityDatabaseSeeder.SeedAsync(db);
+
+        var accounts = await db.Users.OrderBy(user => user.Email).ToListAsync();
+        Assert.Equal(4, accounts.Count);
+        Assert.Equal(
+            new[]
+            {
+                "admin@ticketshield.vn",
+                "buyer@ticketshield.vn",
+                "linhtranlatao2004@gmail.com",
+                "moderator@ticketshield.vn"
+            },
+            accounts.Select(user => user.Email).ToArray());
+    }
+
+    [Fact]
+    public async Task Keep_mode_removes_only_the_three_legacy_showcase_accounts()
+    {
+        await using var db = CreateDb(Guid.NewGuid().ToString());
+        db.Users.AddRange(
+            CreateLegacyUser(LegacyOrganizer, "organizer@skymusic.vn"),
+            CreateLegacyUser(LegacyTrader, "hoangnam.trader@gmail.com"),
+            CreateLegacyUser(LegacySuspendedUser, "minhanh.music@yahoo.com"));
+        await db.SaveChangesAsync();
+
+        await IdentityDatabaseSeeder.SeedAsync(db, keepExistingData: true);
+
+        Assert.Equal(4, await db.Users.CountAsync());
+        Assert.False(await db.Users.AnyAsync(user =>
+            user.Id == LegacyOrganizer ||
+            user.Id == LegacyTrader ||
+            user.Id == LegacySuspendedUser));
+    }
 
     [Fact]
     public async Task Keep_mode_does_not_unlock_reset_or_refill_an_existing_demo_account()
@@ -84,4 +126,13 @@ public class IdentitySeederStartupModeTests
 
     private static IdentityDbContext CreateDb(string databaseName) =>
         new(new DbContextOptionsBuilder<IdentityDbContext>().UseInMemoryDatabase(databaseName).Options);
+
+    private static TicketShield.Identity.Domain.Entities.User CreateLegacyUser(Guid id, string email) =>
+        new()
+        {
+            Id = id,
+            Email = email,
+            FullName = "Legacy showcase account",
+            PasswordHash = "not-used"
+        };
 }
