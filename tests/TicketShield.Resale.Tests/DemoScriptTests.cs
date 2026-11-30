@@ -28,7 +28,7 @@ public sealed class DemoScriptTests(ResaleFixture f) : IClassFixture<ResaleFixtu
         Assert.NotNull(order.UnlockAt);
 
         Assert.Equal(GateScanResults.Success, await Scan(order.NewTicketCode!));
-        Assert.Equal("Releasing|108000.00", await PayoutOf(order.Id));
+        Assert.Equal("Releasing|108000.00|" + GateDemoCombo.SellerAccount, await PayoutOf(order.Id));
     }
 
     [Fact]
@@ -59,7 +59,7 @@ public sealed class DemoScriptTests(ResaleFixture f) : IClassFixture<ResaleFixtu
             new { escrowId = order.Id, reason = "Gate rejected this ticket", reasonCode = 0, ticketCodes = new[] { reported } },
             seller: ResaleFixture.OtherSeller);
         Assert.True(report.Status == HttpStatusCode.OK, report.Body.ToString());
-        Assert.Equal("Releasing|90000.00", await PayoutOf(order.Id));
+        Assert.Equal("Releasing|90000.00|" + GateDemoCombo.SellerAccount, await PayoutOf(order.Id));
 
         // The moderator rejects the report: the rest of the money goes to the seller too.
         using (var scope = f.Core.Services.CreateScope())
@@ -67,7 +67,7 @@ public sealed class DemoScriptTests(ResaleFixture f) : IClassFixture<ResaleFixtu
                 new ResolveDisputeCommand { DisputeId = report.Body.GetProperty("data").GetProperty("disputeId").GetGuid(), Decision = DisputeDecision.Reject, Reason = "Gate log is clean" },
                 CancellationToken.None);
         var part = (Guid)(await f.Sql(f.Database.CoreConnection, "SELECT id FROM escrow_transactions WHERE payment_reference=@r", ("r", order.PaymentReference + "-1")))!;
-        Assert.Equal("Releasing|135000.00", await PayoutOf(part));
+        Assert.Equal("Releasing|135000.00|" + GateDemoCombo.SellerAccount, await PayoutOf(part));
 
         // Seller revenue shows each ticket of the combo with its own amount.
         var mine = await f.Get("api/v1/resale-listings/my-listings?size=50");
@@ -99,9 +99,7 @@ public sealed class DemoScriptTests(ResaleFixture f) : IClassFixture<ResaleFixtu
         await GateDemoCombo.StartLikeProduction(f, keepExistingData: false);
         // Production passes its own endpoint to the seeder; the fixture listens on a random port.
         await f.Sql(f.Database.CoreConnection, "UPDATE organizers SET grpc_endpoint=@e WHERE id=@o", ("e", endpoint), ("o", Guid.Parse(ResaleFixture.Organizer)));
-        await f.Sql(f.Database.CoreConnection,
-            "UPDATE shadow_users SET payout_bank_code='VCB', payout_account_number='123456789', payout_account_name='TEST' WHERE id IN (@a, @b)",
-            ("a", Guid.Parse(ResaleFixture.Seller)), ("b", Guid.Parse(ResaleFixture.OtherSeller)));
+        await GateDemoCombo.LinkBanksInIdentityOnly(f);
     }
 
     private async Task<string> Verify(string ticketCode)
@@ -116,7 +114,7 @@ public sealed class DemoScriptTests(ResaleFixture f) : IClassFixture<ResaleFixtu
         "SELECT id FROM resale_listings WHERE original_ticket_code=@c AND listing_status='Verified'", ("c", ticketCode)))!;
 
     private async Task<string?> PayoutOf(Guid escrowId) => (string?)await f.Sql(f.Database.CoreConnection,
-        "SELECT e.status || '|' || p.amount FROM escrow_transactions e JOIN payout_transactions p ON p.escrow_id=e.id WHERE e.id=@id", ("id", escrowId));
+        "SELECT e.status || '|' || p.amount || '|' || p.recipient_account_number FROM escrow_transactions e JOIN payout_transactions p ON p.escrow_id=e.id WHERE e.id=@id", ("id", escrowId));
 
     private async Task<string> Scan(string code)
     {

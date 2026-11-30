@@ -36,6 +36,7 @@ public sealed class PostgresCluster : IAsyncDisposable
     private bool started;
     public string CoreConnection { get; private set; } = "";
     public string MockConnection { get; private set; } = "";
+    public string IdentityConnection { get; private set; } = "";
     public static int FreePort()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
@@ -82,9 +83,11 @@ public sealed class PostgresCluster : IAsyncDisposable
             cmd.CommandText = $"ALTER ROLE test_app PASSWORD '{verifier}'"; await cmd.ExecuteNonQueryAsync();
             cmd.CommandText = "CREATE DATABASE core_test OWNER test_app"; await cmd.ExecuteNonQueryAsync();
             cmd.CommandText = "CREATE DATABASE organizer_test OWNER test_app"; await cmd.ExecuteNonQueryAsync();
+            cmd.CommandText = "CREATE DATABASE identity_db OWNER test_app"; await cmd.ExecuteNonQueryAsync();
         }
         admin.Username = "test_app"; admin.Database = "core_test"; CoreConnection = admin.ConnectionString;
         admin.Database = "organizer_test"; MockConnection = admin.ConnectionString;
+        admin.Database = "identity_db"; IdentityConnection = admin.ConnectionString;
     }
     public async ValueTask DisposeAsync()
     {

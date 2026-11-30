@@ -15,9 +15,7 @@ public sealed class ComboTicketDisputeFlowTests(ResaleFixture f) : IClassFixture
     public async Task After_scanning_one_ticket_the_buyer_can_report_the_other_and_the_seller_is_paid_for_the_scanned_one()
     {
         await GateDemoCombo.StartLikeProduction(f, keepExistingData: false);
-        await f.Sql(f.Database.CoreConnection,
-            "UPDATE shadow_users SET payout_bank_code='VCB', payout_account_number='123456789', payout_account_name='TEST' WHERE id IN (@a, @b)",
-            ("a", Guid.Parse(ResaleFixture.Seller)), ("b", Guid.Parse(ResaleFixture.OtherSeller)));
+        await GateDemoCombo.LinkBanksInIdentityOnly(f);
         var order = await GateDemoCombo.Buy(f);
         Assert.Equal(EscrowStatus.Locked, order.Status);
         var codes = order.NewTicketCode!.Split(',');
@@ -31,8 +29,8 @@ public sealed class ComboTicketDisputeFlowTests(ResaleFixture f) : IClassFixture
         Assert.True(report.Status == HttpStatusCode.OK, report.Body.ToString());
 
         Assert.Equal("Releasing", await StatusOf(order.Id));
-        Assert.Equal(90_000m, await f.Sql(f.Database.CoreConnection,
-            "SELECT amount FROM payout_transactions WHERE escrow_id=@id", ("id", order.Id)));
+        Assert.Equal("90000.00|" + GateDemoCombo.SellerAccount, await f.Sql(f.Database.CoreConnection,
+            "SELECT amount || '|' || recipient_account_number FROM payout_transactions WHERE escrow_id=@id", ("id", order.Id)));
         Assert.Equal("Disputed|157500.00|135000.00|" + codes[1], await f.Sql(f.Database.CoreConnection,
             "SELECT e.status || '|' || e.total_buyer_paid || '|' || e.net_seller_payout || '|' || e.new_ticket_code FROM disputes d JOIN escrow_transactions e ON e.id=d.escrow_id WHERE e.payment_reference=@r",
             ("r", order.PaymentReference + "-1")));

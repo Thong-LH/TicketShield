@@ -17,6 +17,8 @@ namespace TicketShield.Resale.Tests;
 /// <summary>Seeds and buys the gate demo combo (ATSH-GA-003/004) the way production does.</summary>
 internal static class GateDemoCombo
 {
+    /// <summary>Exists only in this test database, so a payout to it proves where Core read the account from.</summary>
+    public const string SellerAccount = "9990001112223";
     public static readonly Guid Bundle = Guid.Parse("bb222222-2222-2222-2222-222222222222");
 
     public static async Task StartLikeProduction(ResaleFixture f, bool keepExistingData)
@@ -70,6 +72,23 @@ internal static class GateDemoCombo
         using (var scope = f.Core.Services.CreateScope())
             return await scope.ServiceProvider.GetRequiredService<TicketShieldDbContext>()
                 .EscrowTransactions.AsNoTracking().SingleAsync(e => e.PaymentReference == reference);
+    }
+
+    /// <summary>
+    /// Right after a reset the demo accounts have a bank account in Identity only: Core learns it
+    /// when it first needs it, over the same database server.
+    /// </summary>
+    public static async Task LinkBanksInIdentityOnly(ResaleFixture f)
+    {
+        await f.Sql(f.Database.IdentityConnection, """
+            CREATE TABLE IF NOT EXISTS user_bank_accounts ("UserId" uuid, "BankCode" text, "BankAccountNumber" text,
+                "AccountHolderName" text, "IsDefault" boolean, "CreatedAt" timestamptz);
+            DELETE FROM user_bank_accounts;
+            INSERT INTO user_bank_accounts VALUES
+                (@seller, 'MB', @account, 'SELLER', true, now()), (@buyer, 'VCB', '0071009876543', 'BUYER', true, now());
+            """, ("seller", Guid.Parse(ResaleFixture.Seller)), ("buyer", Guid.Parse(ResaleFixture.OtherSeller)), ("account", SellerAccount));
+        await f.Sql(f.Database.CoreConnection,
+            "UPDATE shadow_users SET payout_bank_code='', payout_account_number='', payout_account_name=''");
     }
 
     // The VPS image deletes appsettings.Development.json, so only this file counts there.
