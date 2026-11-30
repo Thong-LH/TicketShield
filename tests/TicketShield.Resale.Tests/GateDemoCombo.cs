@@ -44,9 +44,14 @@ internal static class GateDemoCombo
         var listingId = (Guid?)await f.Sql(f.Database.CoreConnection,
             "SELECT id FROM resale_listings WHERE bundle_id=@b AND listing_status='Verified' ORDER BY id LIMIT 1", ("b", Bundle));
         Assert.NotNull(listingId);
+        return await Buy(f, listingId.Value, buyAsBundle: true);
+    }
 
+    /// <summary>Holds a listing as the buyer and delivers the SePay credit.</summary>
+    public static async Task<EscrowTransaction> Buy(ResaleFixture f, Guid listingId, bool buyAsBundle)
+    {
         var hold = await f.Post($"api/v1/resale-listings/{listingId}/hold",
-            new { recipientName = "Buyer", recipientEmail = "buyer@example.invalid", buyAsBundle = true }, seller: ResaleFixture.OtherSeller);
+            new { recipientName = "Buyer", recipientEmail = "buyer@example.invalid", buyAsBundle }, seller: ResaleFixture.OtherSeller);
         Assert.True(hold.Status == HttpStatusCode.OK, hold.Body.ToString());
         var data = hold.Body.GetProperty("data");
         var reference = data.GetProperty("paymentReference").GetString()!;
