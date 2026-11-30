@@ -36,6 +36,12 @@ public class EscrowSettlementCas : IEscrowSettlementCas
             return false;
         }
 
+        // Đọc lại sau khi đã giữ được dòng: khiếu nại từng vé có thể vừa tách đơn và đổi số tiền.
+        escrow = await _db.EscrowTransactions
+            .AsNoTracking()
+            .Include(row => row.Seller)
+            .SingleAsync(row => row.Id == escrowId, cancellationToken);
+
         var now = DateTimeOffset.UtcNow;
         var payoutRequested = PayoutReleaseLetter.Create(escrow, escrow.Seller);
         _db.OutboxMessages.Add(new OutboxMessage

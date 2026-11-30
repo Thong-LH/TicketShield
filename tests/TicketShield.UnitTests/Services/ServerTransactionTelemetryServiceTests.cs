@@ -89,8 +89,8 @@ public sealed class ServerTransactionTelemetryServiceTests : IDisposable
     public void ValidateSessionToken_WhenInFutureBeyondTolerance_ReturnsInvalid()
     {
         var tierId = Guid.NewGuid();
-        // Token ở tương lai quá 10 giây (vượt qua dung sai 5 giây)
-        var futureIssuedAt = DateTimeOffset.UtcNow.AddSeconds(10);
+        // Token ở tương lai quá 20 giây (vượt qua dung sai hardening 15 giây)
+        var futureIssuedAt = DateTimeOffset.UtcNow.AddSeconds(20);
         var token = _sessionTokenService.GenerateSessionToken(tierId, futureIssuedAt);
 
         var (isValid, _, _) = _sessionTokenService.ValidateSessionToken(token);

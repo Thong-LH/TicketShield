@@ -196,16 +196,17 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
                 });
             }
 
-            // Vé đầu tiên của gói làm vé chính để các màn hình đơn lẻ vẫn hiển thị đúng.
-            var primaryPass = partialRefund
-                ? bundleItems.FirstOrDefault(item => item.Status == "VALID")
-                    ?? bundleItems.FirstOrDefault(item => item.Status == "USED")
-                : bundleItems.FirstOrDefault();
-            var primaryPassCode = primaryPass?.TicketCode is { Length: > 0 } primaryCode ? primaryCode : passCode;
-            var primaryQrPayload = primaryPass?.QrCodeData is { Length: > 0 } primaryQr ? primaryQr : qrPayload;
-            var primaryStatus = partialRefund && primaryPass != null
-                ? primaryPass.Status
-                : usedTicketCodes.Contains(primaryPassCode) ? "USED" : status;
+            // Vé đầu tiên CHƯA quét cổng làm vé chính, để quét một vé không khóa luôn các vé còn lại của gói.
+            // Vé đã hoàn tiền không còn mã, nên cũng không thể được chọn làm vé chính.
+            var primaryItem = bundleItems.FirstOrDefault(item => item.TicketCode.Length > 0 && item.Status != "USED")
+                ?? bundleItems.FirstOrDefault(item => item.TicketCode.Length > 0)
+                ?? bundleItems.FirstOrDefault();
+            var primaryPassCode = primaryItem is { TicketCode.Length: > 0 } ? primaryItem.TicketCode : passCode;
+            var primaryQrPayload = primaryItem is { QrCodeData.Length: > 0 } ? primaryItem.QrCodeData : qrPayload;
+            var primaryStatus = primaryItem?.Status
+                ?? (!string.IsNullOrWhiteSpace(primaryPassCode) && usedTicketCodes.Contains(primaryPassCode)
+                    ? "USED"
+                    : status);
 
             dtos.Add(new PurchasedTicketDto
             {
@@ -217,7 +218,7 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
                 EventBannerUrl = e.Listing?.Event?.BannerUrl,
                 EventStartAt = eventStart,
                 TierName = tierName,
-                SeatZone = primaryPass?.SeatZone ?? rawSeatZone,
+                SeatZone = primaryItem?.SeatZone ?? rawSeatZone,
                 TicketPassCode = primaryPassCode,
                 TotalAmountPaid = e.TotalBuyerPaid,
                 Status = primaryStatus,

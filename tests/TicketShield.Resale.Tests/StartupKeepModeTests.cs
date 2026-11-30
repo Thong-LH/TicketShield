@@ -14,7 +14,7 @@ namespace TicketShield.Resale.Tests;
 public sealed class StartupKeepModeTests(ResaleFixture f) : IClassFixture<ResaleFixture>
 {
     private static readonly Guid GaStandingTier = Guid.Parse("c0000000-0000-0000-0000-000000000002");
-    private static readonly Guid GateDemoSeedTicket = Guid.Parse("a0000000-0000-0000-0000-000000000001"); // ATSH-VIP-888
+    private static readonly Guid DatedSeedTicket = Guid.Parse("a0000000-0000-0000-0000-00000000000c"); // ATSH-GA-001
     private static readonly Guid MarketplaceEvent = Guid.Parse("e1111111-1111-1111-1111-111111111111");
     private static readonly Guid DemoModerator = Guid.Parse("33333333-3333-3333-3333-333333333333"); // not used by the fixture flows
     private static readonly Guid TemplateListing = Guid.Parse("cc111111-1111-1111-1111-111111111111");
@@ -29,7 +29,7 @@ public sealed class StartupKeepModeTests(ResaleFixture f) : IClassFixture<Resale
             ("id", Guid.NewGuid()), ("code", extraCode));
         await f.Sql(f.Database.MockConnection,
             "UPDATE mock_tickets SET status = 'USED', event_start_at = now() - interval '30 days' WHERE id = @id",
-            ("id", GateDemoSeedTicket));
+            ("id", DatedSeedTicket));
         await f.Sql(f.Database.MockConnection,
             "UPDATE ticket_tiers SET available_quantity = 5 WHERE id = @id", ("id", GaStandingTier));
         var resaleRecords = (long)(await f.Sql(f.Database.MockConnection, "SELECT count(*) FROM organizer_resale_records"))!;
@@ -53,9 +53,9 @@ public sealed class StartupKeepModeTests(ResaleFixture f) : IClassFixture<Resale
 
         // The demo ticket keeps its state but its event date moves back to the demo slot.
         Assert.Equal("USED", await f.Sql(f.Database.MockConnection,
-            "SELECT status FROM mock_tickets WHERE id = @id", ("id", GateDemoSeedTicket)));
+            "SELECT status FROM mock_tickets WHERE id = @id", ("id", DatedSeedTicket)));
         Assert.Equal(true, await f.Sql(f.Database.MockConnection,
-            "SELECT event_start_at > now() - interval '1 day' FROM mock_tickets WHERE id = @id", ("id", GateDemoSeedTicket)));
+            "SELECT event_start_at > now() - interval '1 day' FROM mock_tickets WHERE id = @id", ("id", DatedSeedTicket)));
     }
 
     [Fact]

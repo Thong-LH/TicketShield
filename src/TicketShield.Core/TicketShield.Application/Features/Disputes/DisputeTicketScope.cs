@@ -56,7 +56,8 @@ public static class DisputeTicketScope
         if (listings.Count != issued.Length || issued.Distinct(StringComparer.Ordinal).Count() != issued.Length)
             return null;
 
-        var position = Array.IndexOf(issued, issuedCode);
+        var position = Array.FindIndex(issued, code =>
+            string.Equals(code, issuedCode, StringComparison.OrdinalIgnoreCase));
         if (position < 0) return null;
         var byPosition = listings.OrderBy(listing => listing.CreatedAt).ThenBy(listing => listing.Id).ElementAt(position);
         return predecessors.Any(pair => pair.Value == byPosition.TicketId) ? null : byPosition;
@@ -66,19 +67,21 @@ public static class DisputeTicketScope
         string? requestedCode, Guid? requestedListingId, string[] issued,
         IReadOnlyList<ResaleListing> listings, IReadOnlyDictionary<string, Guid> predecessors)
     {
-        var direct = issued.SingleOrDefault(code => string.Equals(code, requestedCode, StringComparison.Ordinal));
+        var direct = issued.SingleOrDefault(code =>
+            string.Equals(code, requestedCode, StringComparison.OrdinalIgnoreCase));
         if (direct != null && requestedListingId == null) return direct;
 
         var legacyListing = requestedCode == null || direct != null
             ? null
             : listings.SingleOrDefault(listing => string.Equals(
-                listing.OriginalTicketCode, requestedCode, StringComparison.Ordinal));
+                listing.OriginalTicketCode, requestedCode, StringComparison.OrdinalIgnoreCase));
         if (requestedCode != null && direct == null && legacyListing == null) return null;
         if (requestedListingId.HasValue && legacyListing != null && legacyListing.Id != requestedListingId.Value)
             return null;
 
         var listingId = requestedListingId ?? legacyListing?.Id;
-        return issued.SingleOrDefault(code => (direct == null || code == direct) &&
+        return issued.SingleOrDefault(code =>
+            (direct == null || string.Equals(code, direct, StringComparison.OrdinalIgnoreCase)) &&
             FindListing(code, issued, listings, predecessors)?.Id == listingId);
     }
 }

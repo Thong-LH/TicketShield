@@ -337,6 +337,19 @@ public static class DatabaseSeeder
         var pairListing1Id = Guid.Parse("bb111111-1111-1111-1111-222222222201");
         var pairListing2Id = Guid.Parse("bb111111-1111-1111-1111-222222222202");
 
+        // Combo demo quét cổng: mua xong quét được ngay (vé bên Organizer không gắn ngày diễn)
+        var gateBundleId = Guid.Parse("bb222222-2222-2222-2222-222222222222");
+        var gateCombo = new[]
+        {
+            (ListingId: Guid.Parse("bb222222-2222-2222-2222-222222222201"), TicketId: Guid.Parse("77777777-7777-7777-7777-777777777703"),
+             Code: "ATSH-GA-003", Seat: "GA Standing Zone 1 - No. 03", Price: comboFirstTicketPrice,
+             VerificationId: "d1000000-0000-0000-0000-000000000004", LockId: "d2000000-0000-0000-0000-000000000004"),
+            (ListingId: Guid.Parse("bb222222-2222-2222-2222-222222222202"), TicketId: Guid.Parse("77777777-7777-7777-7777-777777777704"),
+             Code: "ATSH-GA-004", Seat: "GA Standing Zone 1 - No. 04", Price: comboSecondTicketPrice,
+             VerificationId: "d1000000-0000-0000-0000-000000000005", LockId: "d2000000-0000-0000-0000-000000000005")
+        };
+        var gateListingIds = gateCombo.Select(g => g.ListingId).ToArray();
+
         var sampleTicketId = Guid.Parse("77777777-7777-7777-7777-777777777777");
         var sellerPlaceholderTicket1Id = Guid.Parse("cc111111-1111-1111-1111-888888888888");
         var sellerPlaceholderTicket2Id = Guid.Parse("cc222222-2222-2222-2222-888888888888");
@@ -350,7 +363,7 @@ public static class DatabaseSeeder
         // Tin nào đã có lịch sử tiền (payout hoặc khiếu nại) thì giữ lại: xoá đi sẽ mất dấu vết
         // tiền và vướng khoá ngoại, làm cả lượt seed hỏng giữa chừng.
         // Ở chế độ Keep, SaveSeedAsync hoàn tác các lệnh xoá dưới đây.
-        var seedCodes = new[] { "ATSH-VIP-888", "ATSH-VIP-887", "ATSH-VIP-886", "ATSH-GA-999", "ATSH-GA-001", "ATSH-GA-002" };
+        var seedCodes = new[] { "ATSH-VIP-888", "ATSH-VIP-887", "ATSH-VIP-886", "ATSH-GA-999", "ATSH-GA-001", "ATSH-GA-002", "ATSH-GA-003", "ATSH-GA-004" };
         var staleListings = await context.ResaleListings
             .Where(l => l.Id != sampleListingId &&
                         l.Id != sellerPlaceholderListing1Id &&
@@ -358,6 +371,7 @@ public static class DatabaseSeeder
                         l.Id != sellerPlaceholderListing3Id &&
                         l.Id != pairListing1Id &&
                         l.Id != pairListing2Id &&
+                        !gateListingIds.Contains(l.Id) &&
                         seedCodes.Contains(l.OriginalTicketCode) &&
                         !context.EscrowTransactions.Any(e => e.ListingId == l.Id &&
                             (context.PayoutTransactions.Any(p => p.EscrowId == e.Id) ||
@@ -385,7 +399,8 @@ public static class DatabaseSeeder
                          e.ListingId == sellerPlaceholderListing2Id ||
                          e.ListingId == sellerPlaceholderListing3Id ||
                          e.ListingId == pairListing1Id ||
-                         e.ListingId == pairListing2Id) &&
+                         e.ListingId == pairListing2Id ||
+                         gateListingIds.Contains(e.ListingId)) &&
                         e.Status == EscrowStatus.Pending)
             .ToListAsync();
         if (danglingHolds.Any())
@@ -486,6 +501,23 @@ public static class DatabaseSeeder
         pairTicket2.OriginalPrice = comboSecondTicketPrice;
         pairTicket2.Status = TicketStatus.LockedForResale;
 
+        foreach (var item in gateCombo)
+        {
+            var ticket = await context.Tickets.FirstOrDefaultAsync(t => t.Id == item.TicketId);
+            if (ticket == null)
+            {
+                ticket = new Ticket { Id = item.TicketId };
+                await context.Tickets.AddAsync(ticket);
+            }
+            ticket.EventId = eventId;
+            ticket.TierId = tierGaId;
+            ticket.CurrentOwnerId = sellerId;
+            ticket.TicketCode = item.Code;
+            ticket.SeatZone = item.Seat;
+            ticket.OriginalPrice = item.Price;
+            ticket.Status = TicketStatus.LockedForResale;
+        }
+
         await SaveSeedAsync(context, keepExistingData);
 
         // 5.1 Seed Sample Single Resale Listing (ATSH-GA-999) for marketplace demo
@@ -564,6 +596,36 @@ public static class DatabaseSeeder
         pairListing2.OrganizerVerificationId = "d1000000-0000-0000-0000-000000000003";
         pairListing2.OrganizerLockId = "d2000000-0000-0000-0000-000000000003";
         pairListing2.OrganizerLockGeneration = 1;
+
+        // 5.1.3 Combo demo quét cổng
+        foreach (var item in gateCombo)
+        {
+            var listing = await context.ResaleListings.FirstOrDefaultAsync(l => l.Id == item.ListingId);
+            if (listing == null)
+            {
+                listing = new ResaleListing { Id = item.ListingId };
+                await context.ResaleListings.AddAsync(listing);
+            }
+            listing.TicketId = item.TicketId;
+            listing.EventId = eventId;
+            listing.TierId = tierGaId;
+            listing.SellerId = sellerId;
+            listing.OriginalTicketCode = item.Code;
+            listing.OriginalPrice = item.Price;
+            listing.ResalePrice = item.Price;
+            listing.AppliedMarkupPercentage = 0m;
+            listing.IsPrivate = false;
+            listing.PrivateAccessToken = null;
+            listing.VerificationStatus = VerificationStatus.Verified;
+            listing.ListingStatus = ListingStatus.Verified;
+            listing.SeatZone = item.Seat;
+            listing.BundleId = gateBundleId;
+            listing.BundleTotalTickets = 2;
+            listing.IsBundleAllOrNothing = false;
+            listing.OrganizerVerificationId = item.VerificationId;
+            listing.OrganizerLockId = item.LockId;
+            listing.OrganizerLockGeneration = 1;
+        }
 
         await SaveSeedAsync(context, keepExistingData);
 

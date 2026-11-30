@@ -386,6 +386,69 @@ public class GetMyPurchasedTicketsQueryHandlerTests
     }
 
     [Theory]
+    [InlineData(1, "IN_ESCROW", "BTC-REAL-PASS-2")]
+    [InlineData(2, "IN_ESCROW", "BTC-REAL-PASS-1")]
+    [InlineData(3, "USED", "BTC-REAL-PASS-1")]
+    public async Task Handle_WhenOnlyPartOfComboWasScanned_ShouldKeepTheComboUsable(int scannedMask, string expectedStatus, string expectedPass)
+    {
+        var (context, buyerId, buyerEmail) = CreateTestFixture();
+        var escrow = context.EscrowTransactions.Single();
+        var first = context.ResaleListings.Single();
+        first.BundleId = Guid.NewGuid();
+        first.BundleTotalTickets = 2;
+        first.SeatZone = "Seat 1";
+        first.CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+        context.ResaleListings.Add(new ResaleListing
+        {
+            Id = Guid.NewGuid(),
+            EventId = first.EventId,
+            TierId = first.TierId,
+            SellerId = first.SellerId,
+            OriginalTicketCode = "OLD-SELLER-TICKET-002",
+            ResalePrice = 1_500_000m,
+            ListingStatus = ListingStatus.Sold,
+            BundleId = first.BundleId,
+            BundleTotalTickets = 2,
+            SeatZone = "Seat 2",
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+        });
+        escrow.BundleId = first.BundleId;
+        escrow.NewTicketCode = "BTC-REAL-PASS-1,BTC-REAL-PASS-2";
+        escrow.QrCodeData = "qr-1,qr-2";
+        for (var i = 1; i <= 2; i++)
+        {
+            var scanned = (scannedMask & i) != 0;
+            context.Tickets.Add(new Ticket
+            {
+                Id = Guid.NewGuid(),
+                EventId = first.EventId,
+                TierId = first.TierId,
+                CurrentOwnerId = buyerId,
+                TicketCode = $"BTC-REAL-PASS-{i}",
+                SeatZone = $"Seat {i}",
+                Status = scanned ? TicketStatus.Used : TicketStatus.Valid
+            });
+        }
+        context.SaveChanges();
+
+        var currentUserService = new Mock<ICurrentUserService>();
+        currentUserService.Setup(u => u.UserId).Returns(buyerId);
+        currentUserService.Setup(u => u.Email).Returns(buyerEmail);
+
+        var handler = new GetMyPurchasedTicketsQueryHandler(context, currentUserService.Object);
+        var result = await handler.Handle(new GetMyPurchasedTicketsQuery(), CancellationToken.None);
+
+        var ticket = Assert.Single(result.Data!);
+        Assert.Equal(expectedStatus, ticket.Status);
+        Assert.Equal(expectedPass, ticket.TicketPassCode);
+        Assert.Equal(expectedPass.Replace("BTC-REAL-PASS-", "qr-"), ticket.QrCodeData);
+        Assert.Equal(expectedPass.Replace("BTC-REAL-PASS-", "Seat "), ticket.SeatZone);
+        Assert.Equal(
+            new[] { (scannedMask & 1) != 0 ? "USED" : "IN_ESCROW", (scannedMask & 2) != 0 ? "USED" : "IN_ESCROW" },
+            ticket.BundleItems!.Select(i => i.Status));
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(3)]

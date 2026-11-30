@@ -1,5 +1,7 @@
+using System.Data.Common;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Infrastructure.Persistence;
@@ -58,12 +60,44 @@ public class EscrowSettlementCasTests
         Assert.Equal(EscrowStatus.Releasing, await CurrentStatusAsync(db, escrowId));
     }
 
-    private static TicketShieldDbContext CreateDb()
+    [Fact]
+    public async Task TryBeginRelease_WhenTheAmountChangesJustBeforeItWins_PaysTheNewAmount()
+    {
+        // A per-ticket dispute splits the order and commits between the read and the status change.
+        await using var db = CreateDb(new ShrinkPayoutBeforeStatusUpdate());
+        var escrowId = await SeedEscrowAsync(db, EscrowStatus.Locked);
+
+        Assert.True(await new EscrowSettlementCas(db).TryBeginReleaseAsync(escrowId));
+
+        Assert.Equal(1_234m, (await db.PayoutTransactions.AsNoTracking().SingleAsync()).Amount);
+    }
+
+    private sealed class ShrinkPayoutBeforeStatusUpdate : DbCommandInterceptor
+    {
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.StartsWith("UPDATE \"EscrowTransactions\"", StringComparison.OrdinalIgnoreCase) ||
+                command.CommandText.StartsWith("UPDATE \"escrow_transactions\"", StringComparison.OrdinalIgnoreCase))
+            {
+                await using var split = command.Connection!.CreateCommand();
+                split.Transaction = command.Transaction;
+                split.CommandText = command.CommandText.Contains("escrow_transactions")
+                    ? "UPDATE escrow_transactions SET net_seller_payout = '1234.0'"
+                    : "UPDATE \"EscrowTransactions\" SET \"NetSellerPayout\" = '1234.0'";
+                await split.ExecuteNonQueryAsync(cancellationToken);
+            }
+            return await base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private static TicketShieldDbContext CreateDb(params IInterceptor[] interceptors)
     {
         var connection = new SqliteConnection("Data Source=:memory:");
         connection.Open();
         var options = new DbContextOptionsBuilder<TicketShieldDbContext>()
             .UseSqlite(connection)
+            .AddInterceptors(interceptors)
             .Options;
         var db = new TicketShieldDbContext(options);
         db.Database.EnsureCreated();

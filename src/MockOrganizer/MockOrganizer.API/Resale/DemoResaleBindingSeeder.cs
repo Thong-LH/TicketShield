@@ -20,7 +20,9 @@ public static class DemoResaleBindingSeeder
     [
         new("ATSH-GA-999", Guid.Parse("d1000000-0000-0000-0000-000000000001"), Guid.Parse("d2000000-0000-0000-0000-000000000001")),
         new("ATSH-GA-001", Guid.Parse("d1000000-0000-0000-0000-000000000002"), Guid.Parse("d2000000-0000-0000-0000-000000000002")),
-        new("ATSH-GA-002", Guid.Parse("d1000000-0000-0000-0000-000000000003"), Guid.Parse("d2000000-0000-0000-0000-000000000003"))
+        new("ATSH-GA-002", Guid.Parse("d1000000-0000-0000-0000-000000000003"), Guid.Parse("d2000000-0000-0000-0000-000000000003")),
+        new("ATSH-GA-003", Guid.Parse("d1000000-0000-0000-0000-000000000004"), Guid.Parse("d2000000-0000-0000-0000-000000000004")),
+        new("ATSH-GA-004", Guid.Parse("d1000000-0000-0000-0000-000000000005"), Guid.Parse("d2000000-0000-0000-0000-000000000005"))
     ];
 
     public static async Task SeedAsync(ResaleStore store, ResaleOptions options, CancellationToken ct = default)
