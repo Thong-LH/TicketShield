@@ -55,6 +55,12 @@ public static class OrganizerDatabaseSeeder
         // VieON Cặp 2 vé bán lẻ trên sàn
         var ticketPair1Id = Guid.Parse("a0000000-0000-0000-0000-00000000000c");
         var ticketPair2Id = Guid.Parse("a0000000-0000-0000-0000-00000000000d");
+        // VieON combo demo quét cổng
+        var gateComboTickets = new[]
+        {
+            (Id: Guid.Parse("a0000000-0000-0000-0000-00000000000e"), Code: "ATSH-GA-003", Seat: "GA Standing Zone 1 - No. 03", Price: comboFirstTicketPrice),
+            (Id: Guid.Parse("a0000000-0000-0000-0000-00000000000f"), Code: "ATSH-GA-004", Seat: "GA Standing Zone 1 - No. 04", Price: comboSecondTicketPrice)
+        };
         // --- SpaceSpeakers ticket IDs ---
         var ticket6Id  = Guid.Parse("a0000000-0000-0000-0000-000000000006");
         var ticket7Id  = Guid.Parse("a0000000-0000-0000-0000-000000000007");
@@ -68,6 +74,7 @@ public static class OrganizerDatabaseSeeder
         {
             ticket1Id, ticket2Id, ticket3Id, ticket4Id, ticket5Id,  // VieON (Single + Combo 3)
             ticketPair1Id, ticketPair2Id,                            // VieON (Cặp 2 vé bán lẻ)
+            gateComboTickets[0].Id, gateComboTickets[1].Id,          // VieON (combo demo quét cổng)
             ticket6Id, ticket7Id, ticket8Id,                         // SpaceSpeakers
             ticket9Id, ticket10Id, ticket11Id                        // Live Nation VN
         };
@@ -207,6 +214,28 @@ public static class OrganizerDatabaseSeeder
         ticketPair2.OwnerPhone = "0901234567";
         ticketPair2.OwnerName = "Nguyen Van Seller";
         ticketPair2.Status = "VALID";
+
+        // Combo demo quét cổng: không gắn ngày diễn (EventStartAt = null) nên cổng không chặn sai ngày,
+        // còn tin bán bên Core vẫn thuộc sự kiện ngày mai để không vướng hạn chót 2 giờ.
+        foreach (var item in gateComboTickets)
+        {
+            var ticket = await context.MockTickets.FirstOrDefaultAsync(t => t.Id == item.Id);
+            if (ticket == null)
+            {
+                ticket = new MockTicket { Id = item.Id };
+                await context.MockTickets.AddAsync(ticket);
+            }
+            ticket.OrganizerId = vieOnId;
+            ticket.TicketCode = item.Code;
+            ticket.EventName = "Anh Trai Say Hi Concert 2026";
+            ticket.EventStartAt = null;
+            ticket.SeatZone = item.Seat;
+            ticket.OriginalPrice = item.Price;
+            ticket.OwnerEmail = "linhtranlatao2004@gmail.com";
+            ticket.OwnerPhone = "0901234567";
+            ticket.OwnerName = "Nguyen Van Seller";
+            ticket.Status = "VALID";
+        }
 
         // =====================================================================
         // BTC 2: SpaceSpeakers — Mixtape Hanoi 2026
