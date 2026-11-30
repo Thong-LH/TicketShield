@@ -112,6 +112,8 @@ services:
       Redis__ConnectionString: redis:6379,password=${REDIS_PASSWORD},abortConnect=false
       Redis__Enabled: "true"
       Redis__InstanceName: "ts:"
+      # Same key as anti-bot-gateway: the gateway signs checkout sessions, the organizer reads them.
+      SessionToken__SecretKey: ${ANTIBOT_SESSION_SECRET:?Set ANTIBOT_SESSION_SECRET in deploy/.env}
       CoreWebhook__BaseUrl: http://core-api:5003
       OrganizerResale__Enabled: "true"
       # Port 5004 is only exposed to the private Docker backend network. Core uses h2c internally.

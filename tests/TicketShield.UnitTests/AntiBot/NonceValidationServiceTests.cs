@@ -1,3 +1,6 @@
+using System.Text.RegularExpressions;
+using Moq;
+using StackExchange.Redis;
 using TicketShield.AntiBot.Gateway.Models;
 using TicketShield.AntiBot.Gateway.Services;
 using Xunit;
@@ -104,5 +107,38 @@ public class NonceValidationServiceTests
         // Assert
         Assert.False(result.IsSuccess);
         Assert.True(result.IsExpired);
+    }
+
+    // Redis giả ở các test khác viết lại phần Lua bằng C#, nên không thấy đoạn lệnh thật nhận được gì.
+    // Ở đây đoạn lệnh thật đi qua thư viện Redis, chỉ chặn ở bước gửi lên máy chủ.
+    [Fact]
+    public async Task ValidateAndConsume_SendsTheKeyAndArgumentsItsRedisScriptReads()
+    {
+        // Arrange
+        string script = "";
+        RedisKey[] keys = [];
+        RedisValue[] args = [];
+        var db = new Mock<IDatabase>();
+        db.Setup(d => d.ScriptEvaluateAsync(It.IsAny<LuaScript>(), It.IsAny<object>(), It.IsAny<CommandFlags>()))
+            .Returns((LuaScript prepared, object parameters, CommandFlags flags) => prepared.EvaluateAsync(db.Object, parameters, null, flags));
+        db.Setup(d => d.ScriptEvaluateAsync(It.IsAny<string>(), It.IsAny<RedisKey[]>(), It.IsAny<RedisValue[]>(), It.IsAny<CommandFlags>()))
+            .Callback((string sent, RedisKey[]? sentKeys, RedisValue[]? sentArgs, CommandFlags _) => (script, keys, args) = (sent, sentKeys ?? [], sentArgs ?? []))
+            .ReturnsAsync(RedisResult.Create(3));
+        var redis = new Mock<IConnectionMultiplexer>();
+        redis.Setup(r => r.IsConnected).Returns(true);
+        redis.Setup(r => r.GetDatabase(It.IsAny<int>(), It.IsAny<object>())).Returns(db.Object);
+        var tierId = Guid.NewGuid();
+
+        // Act
+        await new NonceValidationService(redis.Object).ValidateAndConsumeNonceAsync("abc", tierId);
+
+        // Assert
+        Assert.Contains((RedisKey)"ts:nonce:abc", keys);
+        Assert.Contains((RedisValue)tierId.ToString(), args);
+        foreach (System.Text.RegularExpressions.Match read in Regex.Matches(script, @"(KEYS|ARGV)\[(\d+)\]"))
+        {
+            var sent = read.Groups[1].Value == "KEYS" ? keys.Length : args.Length;
+            Assert.True(int.Parse(read.Groups[2].Value) <= sent, $"The script reads {read.Value} but only {sent} value(s) are sent.");
+        }
     }
 }

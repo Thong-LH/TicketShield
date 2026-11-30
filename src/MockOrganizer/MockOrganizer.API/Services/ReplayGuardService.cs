@@ -17,10 +17,11 @@ public sealed class ReplayGuardService : IReplayGuardService
     private const int MaxNonceLength = 64;
     private static readonly TimeSpan NonceTtl = TimeSpan.FromMinutes(10);
 
-    private const string MultiClaimLuaScript = @"
+    // Gateway ghi sẵn 'issued:{tier}' vào chính khoá này lúc cấp phiên, nên 'issued' nghĩa là chưa dùng.
+    private const string ClaimLuaScript = @"
 for i = 1, #KEYS do
     local val = redis.call('GET', KEYS[i])
-    if val then
+    if val and string.sub(val, 1, 6) ~= 'issued' then
         return 1
     end
 end
@@ -123,27 +124,13 @@ return 0
                 try
                 {
                     var db = _redis.GetDatabase();
-                    bool wasSet;
+                    var keys = nonceList.Select(n => (RedisKey)BuildKey(n)).ToArray();
+                    var result = (int)await db.ScriptEvaluateAsync(
+                        ClaimLuaScript,
+                        keys,
+                        new RedisValue[] { (int)NonceTtl.TotalSeconds });
 
-                    if (nonceList.Count == 1)
-                    {
-                        var key = (RedisKey)BuildKey(nonceList[0]);
-                        wasSet = await db.StringSetAsync(key, (RedisValue)"1", NonceTtl, When.NotExists, CommandFlags.None);
-                    }
-                    else
-                    {
-                        var keys = nonceList.Select(n => (RedisKey)BuildKey(n)).ToArray();
-                        var ttlSec = (int)NonceTtl.TotalSeconds;
-
-                        var result = (int)await db.ScriptEvaluateAsync(
-                            MultiClaimLuaScript,
-                            keys,
-                            new RedisValue[] { ttlSec });
-
-                        wasSet = result == 0;
-                    }
-
-                    return wasSet
+                    return result == 0
                         ? ReplayGuardResult.Allowed
                         : ReplayGuardResult.Reject(ReplayRejectionCodes.Replay, "One or more ticket nonces have already been consumed.");
                 }

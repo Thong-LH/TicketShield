@@ -23,10 +23,11 @@ public class NonceValidationService : INonceValidationService
     // 1: Key đã ở trạng thái 'consumed' (Replay Attack)
     // 2: TierId không khớp với lúc cấp phát
     // 3: Thành công -> Đổi trạng thái sang 'consumed' và giữ lại TTL để chặn replay
+    // LuaScript.Prepare chỉ gửi các tham số viết dạng @tên; dùng KEYS/ARGV ở đây thì Redis nhận ô trống.
     private const string ConsumeNonceLuaScript = @"
-local key = KEYS[1]
-local expectedTier = ARGV[1]
-local consumedTtl = tonumber(ARGV[2])
+local key = @key
+local expectedTier = @expectedTier
+local consumedTtl = tonumber(@consumedTtl)
 
 local val = redis.call('GET', key)
 if not val then

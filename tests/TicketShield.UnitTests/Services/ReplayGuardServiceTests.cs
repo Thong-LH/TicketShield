@@ -247,10 +247,10 @@ public sealed class ReplayGuardServiceTests
     public async Task Validate_WhenRedisReportsKeyExists_RejectsReplay()
     {
         var (redis, db) = MockRedis();
-        db.SetupSequence(d => d.StringSetAsync(
-                It.IsAny<RedisKey>(), It.IsAny<RedisValue>(), It.IsAny<TimeSpan?>(), When.NotExists, CommandFlags.None))
-            .ReturnsAsync(true)
-            .ReturnsAsync(false);
+        db.SetupSequence(d => d.ScriptEvaluateAsync(
+                It.IsAny<string>(), It.IsAny<RedisKey[]>(), It.IsAny<RedisValue[]>(), CommandFlags.None))
+            .ReturnsAsync(RedisResult.Create(0))
+            .ReturnsAsync(RedisResult.Create(1));
         var service = CreateService(redis.Object);
 
         var first = await service.ValidateAsync(Request(GaTier, nonce: "n-redis", clientTimestamp: NowMs));
@@ -258,16 +258,16 @@ public sealed class ReplayGuardServiceTests
 
         Assert.True(first.IsAllowed);
         Assert.Equal(ReplayRejectionCodes.Replay, second.Code);
-        db.Verify(d => d.StringSetAsync(
-            (RedisKey)"test:ts:nonce:n-redis", (RedisValue)"1", TimeSpan.FromMinutes(10), When.NotExists, CommandFlags.None), Times.Exactly(2));
+        db.Verify(d => d.ScriptEvaluateAsync(
+            It.IsAny<string>(), new RedisKey[] { "test:ts:nonce:n-redis" }, new RedisValue[] { 600 }, CommandFlags.None), Times.Exactly(2));
     }
 
     [Fact]
     public async Task Validate_WhenRedisThrows_FallsBackToMemoryAndStillRejectsDuplicate()
     {
         var (redis, db) = MockRedis();
-        db.Setup(d => d.StringSetAsync(
-                It.IsAny<RedisKey>(), It.IsAny<RedisValue>(), It.IsAny<TimeSpan?>(), It.IsAny<When>(), It.IsAny<CommandFlags>()))
+        db.Setup(d => d.ScriptEvaluateAsync(
+                It.IsAny<string>(), It.IsAny<RedisKey[]>(), It.IsAny<RedisValue[]>(), It.IsAny<CommandFlags>()))
             .ThrowsAsync(new RedisConnectionException(ConnectionFailureType.UnableToConnect, "down"));
         var service = CreateService(redis.Object);
 
@@ -290,8 +290,8 @@ public sealed class ReplayGuardServiceTests
             .Build();
 
         var (redis, db) = MockRedis();
-        db.Setup(d => d.StringSetAsync(
-                It.IsAny<RedisKey>(), It.IsAny<RedisValue>(), It.IsAny<TimeSpan?>(), It.IsAny<When>(), It.IsAny<CommandFlags>()))
+        db.Setup(d => d.ScriptEvaluateAsync(
+                It.IsAny<string>(), It.IsAny<RedisKey[]>(), It.IsAny<RedisValue[]>(), It.IsAny<CommandFlags>()))
             .ThrowsAsync(new RedisConnectionException(ConnectionFailureType.UnableToConnect, "down"));
 
         var service = new ReplayGuardService(_tokens, redis.Object, configFailClosed, _clock);

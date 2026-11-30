@@ -29,7 +29,7 @@ namespace TicketShield.UnitTests.Services;
 
 /// <summary>
 /// Fixture mô phỏng Redis dùng chung (ts:nonce:*) giữa Gateway và Backend.
-/// Hỗ trợ cả 2 kịch bản Lua Script: PreparedConsumeScript (Gateway) và MultiClaimLuaScript (Backend).
+/// Hỗ trợ cả 2 kịch bản Lua Script: PreparedConsumeScript (Gateway) và ClaimLuaScript (Backend).
 /// </summary>
 public sealed class SharedRedisMockFixture
 {
@@ -167,7 +167,7 @@ public sealed class SharedRedisMockFixture
                 return Task.FromResult(RedisResult.Create(0));
             });
 
-        // Setup ScriptEvaluateAsync cho Backend (MultiClaimLuaScript)
+        // Setup ScriptEvaluateAsync cho Backend (ClaimLuaScript)
         DatabaseMock.Setup(db => db.ScriptEvaluateAsync(
                 It.IsAny<string>(),
                 It.IsAny<RedisKey[]>(),
@@ -186,7 +186,8 @@ public sealed class SharedRedisMockFixture
                 foreach (var k in keys)
                 {
                     var keyStr = (string)k!;
-                    if (Store.TryGetValue(keyStr, out var entry) && entry.ExpiryEpochMs > now)
+                    if (Store.TryGetValue(keyStr, out var entry) && entry.ExpiryEpochMs > now
+                        && !(rawScript.Contains("'issued'") && entry.Value.StartsWith("issued")))
                     {
                         return Task.FromResult(RedisResult.Create(1)); // Replay/conflict
                     }
@@ -523,6 +524,37 @@ public sealed class GatewayToBackendIntegrationTests : IDisposable
         // Cả 2 Nonce đều đã bị đánh dấu "consumed" trong Redis dùng chung!
         Assert.Equal("consumed", _redisFixture.Store[$"ts:nonce:{rootNonce}"].Value);
         Assert.Equal("consumed", _redisFixture.Store[$"ts:nonce:{vipNonce}"].Value);
+    }
+
+    [Fact]
+    public async Task CartCheckout_WhenGatewayIssuedEverySession_AcceptsOnceAndBlocksReuse()
+    {
+        // Trên VPS mọi phiên đều do Gateway cấp, nên nonce của dòng vé phụ đã nằm sẵn trong Redis ở dạng 'issued'.
+        var now = _clock.GetUtcNow();
+        async Task<(string Token, string Nonce)> Issue(Guid tierId)
+        {
+            var (token, nonce, _, _) = _gatewayTokens.GenerateSessionTokenWithNonce(tierId, now, 300);
+            await _nonceService.RegisterNonceAsync(nonce, tierId, TimeSpan.FromMinutes(5));
+            return (token, nonce);
+        }
+        CheckoutRequest Cart((string Token, string Nonce) root, (string Token, string Nonce) line) => new()
+        {
+            TierId = _ga.Id,
+            Quantity = 1,
+            BuyerEmail = "cart_user@test.vn",
+            SessionToken = root.Token,
+            AdditionalItems = [new CheckoutLine(_vip.Id, 2, line.Token)],
+            Telemetry = new ClientTelemetryDto { Nonce = root.Nonce, ClientTimestamp = now.ToUnixTimeMilliseconds() }
+        };
+        var vip = await Issue(_vip.Id);
+
+        var first = await ExecuteThroughGatewayAsync(Cart(await Issue(_ga.Id), vip), isCart: true);
+        var reused = await ExecuteThroughGatewayAsync(Cart(await Issue(_ga.Id), vip), isCart: true);
+
+        Assert.Equal(StatusCodes.Status200OK, first.Response.StatusCode);
+        Assert.Equal(StatusCodes.Status409Conflict, reused.Response.StatusCode);
+        Assert.Equal("consumed", _redisFixture.Store[$"ts:nonce:{vip.Nonce}"].Value);
+        Assert.Equal(48, _db.TicketTiers.AsNoTracking().Single(t => t.Id == _vip.Id).AvailableQuantity);
     }
 
     [Fact]
