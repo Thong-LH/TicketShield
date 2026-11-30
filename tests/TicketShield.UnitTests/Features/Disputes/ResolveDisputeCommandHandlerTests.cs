@@ -10,6 +10,7 @@ using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Disputes;
 using TicketShield.Application.Features.Disputes.Commands.ResolveDispute;
+using TicketShield.Contracts.Organizer.V1;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
@@ -24,7 +25,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, recommendation: DisputeRecommendation.RecommendRejectFraud);
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Moderator", true));
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Moderator", true), DisputeOrganizerGatewayStub.Create());
 
         var result = await handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "  Vé lỗi thật  "), CancellationToken.None);
 
@@ -37,9 +38,9 @@ public class ResolveDisputeCommandHandlerTests
         Assert.Equal("Vé lỗi thật", dispute.AdminNotes);
         Assert.Equal(seeded.AdminId, dispute.ResolvedBy);
         Assert.NotNull(dispute.ResolvedAt);
-        Assert.Equal(EscrowStatus.Refunded, escrow.Status);
+        Assert.Equal(EscrowStatus.RefundQueued, escrow.Status);
         Assert.Equal(nameof(DisputeStatus.Resolved), result.Data!.DisputeStatus);
-        Assert.Equal(nameof(EscrowStatus.Refunded), result.Data.EscrowStatus);
+        Assert.Equal(nameof(EscrowStatus.RefundQueued), result.Data.EscrowStatus);
         Assert.Empty(await db.OutboxMessages.AsNoTracking().ToListAsync());
     }
 
@@ -48,7 +49,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, recommendation: DisputeRecommendation.RecommendRejectFraud);
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true), DisputeOrganizerGatewayStub.Create());
 
         var result = await handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "  Vé lỗi thật  "), CancellationToken.None);
 
@@ -61,10 +62,28 @@ public class ResolveDisputeCommandHandlerTests
         Assert.Equal("Vé lỗi thật", dispute.AdminNotes);
         Assert.Equal(seeded.AdminId, dispute.ResolvedBy);
         Assert.NotNull(dispute.ResolvedAt);
-        Assert.Equal(EscrowStatus.Refunded, escrow.Status);
+        Assert.Equal(EscrowStatus.RefundQueued, escrow.Status);
         Assert.Equal(nameof(DisputeStatus.Resolved), result.Data!.DisputeStatus);
-        Assert.Equal(nameof(EscrowStatus.Refunded), result.Data.EscrowStatus);
+        Assert.Equal(nameof(EscrowStatus.RefundQueued), result.Data.EscrowStatus);
         Assert.Empty(await db.OutboxMessages.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task Handle_WhenOrganizerDoesNotConfirmInvalidation_KeepsFundsFrozen()
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedAsync(db);
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true),
+            DisputeOrganizerGatewayStub.Create(InvalidateOutcome.Unspecified));
+
+        var error = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+            handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "Vé lỗi"), CancellationToken.None));
+
+        Assert.Equal("Organizer did not confirm ticket invalidation.", error.Message);
+        db.ChangeTracker.Clear();
+        Assert.Equal(EscrowStatus.Disputed, (await db.EscrowTransactions.SingleAsync()).Status);
+        Assert.Equal(DisputeStatus.Open, (await db.Disputes.SingleAsync()).Status);
+        Assert.Empty(await db.OutboxMessages.ToListAsync());
     }
 
     [Fact]
@@ -72,7 +91,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, accountNumber: "0123456789");
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true), DisputeOrganizerGatewayStub.Create());
 
         await handler.Handle(Command(seeded.DisputeId, DisputeDecision.Reject, "Đã vào cửa"), CancellationToken.None);
 
@@ -99,7 +118,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, accountNumber: "  ");
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true), DisputeOrganizerGatewayStub.Create());
 
         var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Reject, "Bác bỏ"), CancellationToken.None));
@@ -116,7 +135,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, buyerAccountNumber: "  ");
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true), DisputeOrganizerGatewayStub.Create());
 
         var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "Đồng ý hoàn"), CancellationToken.None));
@@ -134,7 +153,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, disputeStatus: DisputeStatus.Resolved, accountNumber: "0123456789");
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true), DisputeOrganizerGatewayStub.Create());
 
         await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "Bấm lại"), CancellationToken.None));
@@ -151,7 +170,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, escrowStatus: EscrowStatus.Locked, accountNumber: "0123456789");
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true), DisputeOrganizerGatewayStub.Create());
 
         await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Reject, "Trả người bán"), CancellationToken.None));
@@ -167,7 +186,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db);
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.BuyerId, "User", true));
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.BuyerId, "User", true), DisputeOrganizerGatewayStub.Create());
 
         var ex = await Assert.ThrowsAsync<ForbiddenAccessException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "Tự duyệt"), CancellationToken.None));
@@ -195,7 +214,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateFailingDb();
         var seeded = await SeedAsync(db);
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true), DisputeOrganizerGatewayStub.Create());
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "Lưu lỗi"), CancellationToken.None));
@@ -318,6 +337,7 @@ public class ResolveDisputeCommandHandlerTests
             BuyerId = buyer.Id,
             SellerId = seller.Id,
             Status = escrowStatus,
+            NewTicketCode = $"ISSUED-{suffix}",
             TotalBuyerPaid = 550_000m,
             NetSellerPayout = 475_000m
         };

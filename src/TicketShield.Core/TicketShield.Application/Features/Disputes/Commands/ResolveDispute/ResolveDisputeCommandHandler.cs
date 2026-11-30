@@ -1,9 +1,12 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Helpers;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
+using TicketShield.Contracts.Organizer.V1;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
@@ -14,11 +17,14 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
 {
     private readonly ITicketShieldDbContext _db;
     private readonly ICurrentUserService? _currentUser;
+    private readonly IOrganizerGateway _organizerGateway;
 
-    public ResolveDisputeCommandHandler(ITicketShieldDbContext db, ICurrentUserService? currentUser = null)
+    public ResolveDisputeCommandHandler(
+        ITicketShieldDbContext db, ICurrentUserService? currentUser, IOrganizerGateway organizerGateway)
     {
         _db = db;
         _currentUser = currentUser;
+        _organizerGateway = organizerGateway;
     }
 
     public async Task<ApiResponse<ResolveDisputeResponse>> Handle(ResolveDisputeCommand request, CancellationToken cancellationToken)
@@ -99,7 +105,7 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
 
         var now = DateTimeOffset.UtcNow;
         var nextEscrowStatus = decision == DisputeDecision.Approve
-            ? EscrowStatus.Refunded
+            ? EscrowStatus.RefundQueued
             : EscrowStatus.Releasing;
 
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
@@ -148,21 +154,10 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
             // Buyer mua vé rồi đăng bán lại. Khi Admin duyệt Refund đơn mua gốc,
             // toàn bộ Listing mà Buyer đã tạo từ vé này phải bị Cancelled ngay lập tức,
             // giải phóng giữ chỗ nếu đang Transacting, và đánh dấu TicketStatus = Cancelled.
-            var ticketTokens = (dispute.Escrow.NewTicketCode ?? "")
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            var ticketTokens = ComboOrderSplitter.SplitCodes(dispute.Escrow.NewTicketCode)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            if (ticketTokens.Count == 0 && dispute.Escrow.ListingId != Guid.Empty)
-            {
-                var originalCode = await _db.ResaleListings
-                    .Where(l => l.Id == dispute.Escrow.ListingId)
-                    .Select(l => l.OriginalTicketCode)
-                    .FirstOrDefaultAsync(cancellationToken);
-                if (!string.IsNullOrWhiteSpace(originalCode))
-                {
-                    ticketTokens.Add(originalCode);
-                }
-            }
+            await ConfirmTicketInvalidationsAsync(dispute, ticketTokens, userId, cancellationToken);
 
             var downstreamListings = await _db.ResaleListings
                 .Include(l => l.Ticket)
@@ -238,6 +233,45 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
             DisputeStatus = dispute.Status.ToString(),
             EscrowStatus = nextEscrowStatus.ToString()
         });
+    }
+
+    private async Task ConfirmTicketInvalidationsAsync(
+        Dispute dispute, IReadOnlyCollection<string> ticketCodes, Guid resolverId, CancellationToken ct)
+    {
+        if (ticketCodes.Count == 0)
+            throw new BusinessRuleViolationException("Unable to identify the issued tickets to refund.");
+
+        var organizerId = await _db.ResaleListings
+            .Where(listing => listing.Id == dispute.Escrow.ListingId)
+            .Select(listing => listing.Event.OrganizerId)
+            .SingleOrDefaultAsync(ct);
+        if (organizerId == Guid.Empty)
+            throw new BusinessRuleViolationException("Unable to identify the organizer for ticket invalidation.");
+
+        foreach (var ticketCode in ticketCodes)
+        {
+            var reference = new TicketReference { OrganizerId = organizerId.ToString("D"), TicketCode = ticketCode };
+            var result = await _organizerGateway.InvalidateTicket(new InvalidateTicketRequest
+            {
+                Operation = new OperationContext
+                {
+                    OperationId = InvalidationOperationId(dispute.Id, resolverId, ticketCode),
+                    VerificationId = dispute.Id.ToString("D"),
+                    RequesterRef = resolverId.ToString("D")
+                },
+                Ticket = reference
+            }, ct);
+
+            if (result.Outcome is not (InvalidateOutcome.Revoked or InvalidateOutcome.AlreadyRevoked) ||
+                !reference.Equals(result.Ticket))
+                throw new BusinessRuleViolationException("Organizer did not confirm ticket invalidation.");
+        }
+    }
+
+    private static string InvalidationOperationId(Guid disputeId, Guid resolverId, string ticketCode)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"ticketshield-invalidate:{disputeId:D}:{resolverId:D}:{ticketCode}"));
+        return new Guid(hash.AsSpan(0, 16)).ToString("D");
     }
 
     private async Task AddPayoutAsync(EscrowTransaction escrow, DateTimeOffset now, CancellationToken cancellationToken)

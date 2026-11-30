@@ -462,6 +462,40 @@ public sealed class OrganizerResaleGrpcService(
                 TransferredAt = Timestamp.FromDateTimeOffset(Now)
             };
         }, rollbackOnFailure: true);
+    public override Task<InvalidateTicketResponse> InvalidateTicket(InvalidateTicketRequest request, ServerCallContext context) =>
+        Mutate(request, request.Operation, OperationKind.InvalidateTicket, context, async () => {
+            if (request.Ticket is null || string.IsNullOrWhiteSpace(request.Ticket.TicketCode))
+                throw Fail("INVALID_TICKET_REFERENCE", StatusCode.InvalidArgument);
+            Uuid(request.Ticket.OrganizerId);
+            var organizerId = Guid.Parse(request.Ticket.OrganizerId);
+            // Ticket() locks the same row the gate updates when admitting a visitor.
+            var ticket = await Ticket(request.Ticket.TicketCode, context.CancellationToken);
+            if (ticket.OrganizerId != organizerId)
+                throw Fail("TICKET_ORGANIZER_MISMATCH", StatusCode.PermissionDenied);
+
+            if (ticket.Status == "REVOKED")
+                return new InvalidateTicketResponse
+                {
+                    Outcome = InvalidateOutcome.AlreadyRevoked,
+                    Ticket = request.Ticket,
+                    InvalidatedAt = Timestamp.FromDateTimeOffset(ticket.UpdatedAt)
+                };
+
+            if (ticket.Status == "USED")
+                throw Fail("TICKET_ALREADY_USED");
+            if (ticket.Status is not ("VALID" or "LOCKED_FOR_RESALE" or "CANCELLED"))
+                throw Fail("TICKET_NOT_INVALIDATABLE");
+
+            ticket.Status = "REVOKED";
+            ticket.UpdatedAt = Now;
+            return new InvalidateTicketResponse
+            {
+                Outcome = InvalidateOutcome.Revoked,
+                Ticket = request.Ticket,
+                InvalidatedAt = Timestamp.FromDateTimeOffset(ticket.UpdatedAt)
+            };
+        });
+
     public override Task<VerificationView> CloseVerification(CloseVerificationRequest request, ServerCallContext context) =>
         Mutate(request, request.Operation, OperationKind.CloseVerification, context, async () => {
             var ct = context.CancellationToken;
@@ -501,6 +535,7 @@ public sealed class OrganizerResaleGrpcService(
             case OperationKind.ReleaseLock: view.Release = JsonParser.Default.Parse<ReleaseResaleLockResponse>(o.ResponseJson); break;
             case OperationKind.CloseVerification: view.ClosedVerification = JsonParser.Default.Parse<VerificationView>(o.ResponseJson); break;
             case OperationKind.TransferOwnership: view.Transfer = JsonParser.Default.Parse<TransferOwnershipResponse>(o.ResponseJson); break;
+            case OperationKind.InvalidateTicket: view.Invalidation = JsonParser.Default.Parse<InvalidateTicketResponse>(o.ResponseJson); break;
         }
         return view;
     });

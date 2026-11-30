@@ -20,9 +20,9 @@ public static class MyDisputeProgressMapper
     public const string StatePending = "PENDING";
     public const string StateSkipped = "SKIPPED";
 
-    public const string BuyerRefundedMessage = "Your dispute has been accepted. You will receive a full refund.";
+    public const string BuyerRefundedMessage = "Your dispute was accepted. See the refund amount below.";
     public const string BuyerRejectedMessage = "Your dispute had insufficient grounds for a refund. Payment has been released to the seller.";
-    public const string SellerRefundedMessage = "The buyer's dispute was accepted. Payment has been refunded to the buyer.";
+    public const string SellerRefundedMessage = "The buyer's dispute was accepted.";
     public const string SellerRejectedMessage = "The buyer's dispute was rejected. Ticket sale proceeds will be transferred to you.";
 
     // Cần dispute đã nạp Escrow và Escrow.PayoutTransaction.
@@ -100,12 +100,13 @@ public static class MyDisputeProgressMapper
     {
         if (resolution == DisputeResolution.RefundBuyer && viewer == DisputeViewerRole.Buyer)
         {
-            // Hệ thống mới chốt quyết định hoàn, chưa có bước chuyển tiền thật.
+            var completed = dispute.Escrow?.Status == EscrowStatus.Refunded;
             return new DisputeMoneyDto
             {
                 Kind = "REFUND",
                 Amount = dispute.RefundAmount,
-                Status = "APPROVED"
+                Status = completed ? "COMPLETED" : "APPROVED",
+                ProcessedAt = completed ? dispute.Escrow!.UpdatedAt : null
             };
         }
 

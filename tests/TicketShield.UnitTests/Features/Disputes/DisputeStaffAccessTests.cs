@@ -32,8 +32,8 @@ public class DisputeStaffAccessTests
 
         var readUser = new GetDisputeRecommendationQueryHandler(db, new StubUser(Guid.NewGuid(), "User", true));
         var readMissing = new GetDisputeRecommendationQueryHandler(db, null);
-        var resolveUser = new ResolveDisputeCommandHandler(db, new StubUser(Guid.NewGuid(), "User", true));
-        var resolveMissing = new ResolveDisputeCommandHandler(db, null);
+        var resolveUser = new ResolveDisputeCommandHandler(db, new StubUser(Guid.NewGuid(), "User", true), DisputeOrganizerGatewayStub.Create());
+        var resolveMissing = new ResolveDisputeCommandHandler(db, null, DisputeOrganizerGatewayStub.Create());
 
         Assert.Equal(403, await StatusCodeOf(await Assert.ThrowsAsync<ForbiddenAccessException>(() =>
             readUser.Handle(new GetDisputeRecommendationQuery { DisputeId = disputeId }, CancellationToken.None))));

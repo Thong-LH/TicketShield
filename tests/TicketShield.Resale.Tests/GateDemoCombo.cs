@@ -9,6 +9,7 @@ using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.ResaleListings.Commands.ProcessSePayWebhook;
 using TicketShield.Domain.Entities;
+using TicketShield.Infrastructure.ExternalServices.Organizer;
 using TicketShield.Infrastructure.Persistence;
 using Xunit;
 
@@ -36,7 +37,9 @@ internal static class GateDemoCombo
         }
         using (var scope = f.Core.Services.CreateScope())
             await DatabaseSeeder.SeedTicketShieldAsync(
-                scope.ServiceProvider.GetRequiredService<TicketShieldDbContext>(), keepExistingData: keepExistingData);
+                scope.ServiceProvider.GetRequiredService<TicketShieldDbContext>(), keepExistingData: keepExistingData,
+                organizerApiBaseUrl: f.MockHttp.BaseAddress!.ToString(),
+                organizerGrpcEndpoint: scope.ServiceProvider.GetRequiredService<OrganizerConnectionOptions>().Address);
     }
 
     public static async Task<EscrowTransaction> Buy(ResaleFixture f)

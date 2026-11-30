@@ -63,7 +63,8 @@ public sealed class DemoScriptTests(ResaleFixture f) : IClassFixture<ResaleFixtu
 
         // The moderator rejects the report: the rest of the money goes to the seller too.
         using (var scope = f.Core.Services.CreateScope())
-            await new ResolveDisputeCommandHandler(scope.ServiceProvider.GetRequiredService<TicketShieldDbContext>(), new Moderator()).Handle(
+            await new ResolveDisputeCommandHandler(scope.ServiceProvider.GetRequiredService<TicketShieldDbContext>(),
+                new Moderator(), scope.ServiceProvider.GetRequiredService<IOrganizerGateway>()).Handle(
                 new ResolveDisputeCommand { DisputeId = report.Body.GetProperty("data").GetProperty("disputeId").GetGuid(), Decision = DisputeDecision.Reject, Reason = "Gate log is clean" },
                 CancellationToken.None);
         var part = (Guid)(await f.Sql(f.Database.CoreConnection, "SELECT id FROM escrow_transactions WHERE payment_reference=@r", ("r", order.PaymentReference + "-1")))!;

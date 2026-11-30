@@ -96,6 +96,9 @@ public sealed class ResaleFixture : IAsyncLifetime
         });
         mockBuilder.Services.AddSingleton<MockOrganizer.API.AntiBotScoring.IAntiBotScoringService, MockOrganizer.API.AntiBotScoring.AntiBotScoringService>();
         mockBuilder.Services.AddScoped<MockOrganizer.API.AntiBotScoring.IAntiBotGuardService, MockOrganizer.API.AntiBotScoring.AntiBotGuardService>();
+        mockBuilder.Services.AddScoped<MockOrganizer.API.Gate.GateScanService>();
+        mockBuilder.Services.AddHttpClient<MockOrganizer.API.Gate.ITicketUsedNotifier, MockOrganizer.API.Gate.HttpTicketUsedNotifier>(
+            client => client.BaseAddress = new Uri($"http://127.0.0.1:{coreHttpPort}/"));
         mockBuilder.Services.AddControllers().AddApplicationPart(typeof(MockOrganizer.API.Controllers.MockTicketsController).Assembly);
         mockBuilder.Services.AddOrganizerResale(mockBuilder.Configuration);
         Mock = mockBuilder.Build();
@@ -115,6 +118,7 @@ public sealed class ResaleFixture : IAsyncLifetime
         coreBuilder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> {
             ["ConnectionStrings:DefaultConnection"] = Database.CoreConnection,
             ["RabbitMQ:UseInMemory"] = "true",
+            ["OrganizerWebhook:Secret"] = apiKey,
             ["OrganizerGrpc:Enabled"] = "true", ["OrganizerGrpc:OrganizerId"] = Organizer,
             ["OrganizerGrpc:Address"] = $"http://127.0.0.1:{mockGrpcPort}", ["OrganizerGrpc:ApiKey"] = apiKey,
             ["OrganizerGrpc:HmacKey"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
@@ -175,14 +179,20 @@ public sealed class ResaleFixture : IAsyncLifetime
         foreach (var (key, value) in parameters) command.Parameters.AddWithValue(key, value);
         return await command.ExecuteScalarAsync();
     }
-    public string Token(string seller) => new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken("test-issuer", "test-core",
-        [new Claim("sub", seller)], DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddHours(1),
-        new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey)), SecurityAlgorithms.HmacSha256)));
-    public async Task<(HttpStatusCode Status, JsonElement Body)> Post(string path, object body, string? key = null, string? seller = Seller)
+    public string Token(string seller, string? role = null)
+    {
+        var claims = new List<Claim> { new("sub", seller) };
+        if (role != null) claims.Add(new Claim(ClaimTypes.Role, role));
+        return new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken("test-issuer", "test-core",
+            claims, DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddHours(1),
+            new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey)), SecurityAlgorithms.HmacSha256)));
+    }
+    public async Task<(HttpStatusCode Status, JsonElement Body)> Post(
+        string path, object body, string? key = null, string? seller = Seller, string? role = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
         request.Headers.Add("Idempotency-Key", key ?? Id());
-        if (seller is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token(seller));
+        if (seller is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token(seller, role));
         using var response = await Http.SendAsync(request);
         var content = await response.Content.ReadAsStringAsync();
         using var json = JsonDocument.Parse(string.IsNullOrEmpty(content) ? "{}" : content);

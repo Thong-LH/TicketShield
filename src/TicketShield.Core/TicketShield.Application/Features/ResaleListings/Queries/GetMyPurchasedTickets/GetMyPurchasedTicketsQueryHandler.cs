@@ -60,8 +60,8 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
             e.Status == EscrowStatus.Locked ||
             e.Status == EscrowStatus.Releasing ||
             e.Status == EscrowStatus.Disputed ||
-            // Hoàn tiền nhờ khiếu nại vẫn hiện để người mua xem được kết quả.
-            (e.Status == EscrowStatus.Refunded && e.Dispute != null) ||
+            // Keep the dispute visible during and after the refund.
+            ((e.Status == EscrowStatus.RefundQueued || e.Status == EscrowStatus.Refunded) && e.Dispute != null) ||
             (e.Status == EscrowStatus.Released &&
              (!string.IsNullOrEmpty(e.BankTransactionReference) ||
               !string.IsNullOrEmpty(e.NewTicketCode))));
@@ -110,10 +110,9 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
             var eventStart = e.Listing?.Event?.EventStartAt ?? e.CreatedAt.AddDays(30);
             var tierName = e.Listing?.Tier?.TierName ?? "Standard Pass";
             var rawSeatZone = !string.IsNullOrWhiteSpace(e.Listing?.SeatZone) ? e.Listing.SeatZone : tierName;
-            // Đã hoàn tiền thì vé không còn là của người mua: không trả mã vé và QR.
-            var refunded = e.Status == EscrowStatus.Refunded;
-            var passCode = refunded ? string.Empty : e.NewTicketCode?.Trim() ?? string.Empty;
-            var qrPayload = !refunded && !string.IsNullOrWhiteSpace(e.QrCodeData)
+            var hidePass = e.Status is EscrowStatus.RefundQueued or EscrowStatus.Refunded;
+            var passCode = hidePass ? string.Empty : e.NewTicketCode?.Trim() ?? string.Empty;
+            var qrPayload = !hidePass && !string.IsNullOrWhiteSpace(e.QrCodeData)
                 ? e.QrCodeData.Trim()
                 : passCode;
 
@@ -128,6 +127,7 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
                 EscrowStatus.Releasing => "RELEASING",
                 EscrowStatus.Released => "VALID",
                 EscrowStatus.Disputed => "DISPUTED",
+                EscrowStatus.RefundQueued => "CANCELLED",
                 EscrowStatus.Refunded => "REFUNDED",
                 _ => e.Status.ToString()
             };
@@ -164,8 +164,8 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
             }
 
             // Mã vé được cấp theo đúng thứ tự listing đã sang tên ở SePay webhook.
-            var issuedCodes = refunded ? new List<string>() : SplitIssuedCodes(e.NewTicketCode);
-            var issuedQrCodes = refunded ? new List<string>() : SplitIssuedCodes(e.QrCodeData);
+            var issuedCodes = hidePass ? new List<string>() : SplitIssuedCodes(e.NewTicketCode);
+            var issuedQrCodes = hidePass ? new List<string>() : SplitIssuedCodes(e.QrCodeData);
 
             var effectiveBundleTotal = bundleListings.Count >= 2 ? bundleListings.Count : 1;
             var bundleItems = new List<PurchasedTicketItemDto>();

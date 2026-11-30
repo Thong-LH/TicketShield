@@ -16,4 +16,5 @@ public interface IOrganizerGateway
     Task<VerificationView> Close(CloseVerificationRequest request, CancellationToken ct);
     Task<ReleaseResaleLockResponse> Release(ReleaseResaleLockRequest request, CancellationToken ct);
     Task<TransferOwnershipResponse> TransferOwnership(TransferOwnershipRequest request, CancellationToken ct);
+    Task<InvalidateTicketResponse> InvalidateTicket(InvalidateTicketRequest request, CancellationToken ct);
 }

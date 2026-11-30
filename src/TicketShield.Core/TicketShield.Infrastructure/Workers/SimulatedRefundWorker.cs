@@ -47,6 +47,7 @@ public sealed class SimulatedRefundWorker(IServiceScopeFactory scopes, ILogger<S
                 e.PaymentReference,
                 e.TotalBuyerPaid,
                 e.RecipientEmail,
+                IsDisputeRefund = e.Dispute != null && e.Dispute.Resolution == DisputeResolution.RefundBuyer,
                 BuyerEmail = e.Buyer.Email,
                 BuyerName = e.Buyer.FullName
             })
@@ -64,15 +65,17 @@ public sealed class SimulatedRefundWorker(IServiceScopeFactory scopes, ILogger<S
             if (changed == 0) continue;
             refunded++;
 
-            var to = string.IsNullOrWhiteSpace(escrow.RecipientEmail) ? escrow.BuyerEmail : escrow.RecipientEmail;
+            var to = escrow.IsDisputeRefund || string.IsNullOrWhiteSpace(escrow.RecipientEmail)
+                ? escrow.BuyerEmail
+                : escrow.RecipientEmail;
             if (email is null || string.IsNullOrWhiteSpace(to)) continue;
             try
             {
                 await email.SendEmailAsync(
                     to,
-                    "TicketShield — Your refund is complete",
+                    "TicketShield — Test refund completed",
                     $"<p>Hello {System.Net.WebUtility.HtmlEncode(escrow.BuyerName)},</p>" +
-                    $"<p>The refund of {escrow.TotalBuyerPaid:N0} VNĐ for transaction {System.Net.WebUtility.HtmlEncode(escrow.PaymentReference)} has been completed.</p>",
+                    $"<p>A refund of {escrow.TotalBuyerPaid:N0} VNĐ for transaction {System.Net.WebUtility.HtmlEncode(escrow.PaymentReference)} was simulated. No money was transferred.</p>",
                     ct);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
