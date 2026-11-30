@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Hosting;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Infrastructure.Messaging;
 using TicketShield.Infrastructure.Persistence;
@@ -11,7 +12,8 @@ namespace TicketShield.Infrastructure;
 
 public static class DependencyInjection
 {
-    public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddInfrastructure(
+        this IServiceCollection services, IConfiguration configuration, IHostEnvironment? environment = null)
     {
         var connectionString = configuration.GetConnectionString("DefaultConnection") 
             ?? "Host=localhost;Port=5432;Database=ticketshield_db;Username=postgres;Password=postgres";
@@ -70,7 +72,7 @@ public static class DependencyInjection
 
         // Auto-Release Expired 10-Minute Listing Holds (BE-CORE-3.1.5 / BE-CORE-5.2.3)
         services.AddHostedService<Workers.ExpiredHoldReleaseWorker>();
-        if (configuration.GetValue<bool>("Refunds:SimulateQueuedRefunds"))
+        if (environment?.IsDevelopment() == true && configuration.GetValue<bool>("Refunds:SimulateQueuedRefunds"))
         {
             services.AddHostedService<Workers.SimulatedRefundWorker>();
         }

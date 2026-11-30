@@ -8,13 +8,14 @@ namespace TicketShield.AntiBot.Gateway.Services;
 
 /// <summary>
 /// Dịch vụ quản lý và xác thực One-Time Cryptographic Nonce tại Gateway (US-13.2.3, SCRUM-376).
-/// Triển khai Atomic Check-and-Consume qua Lua Script trên Redis (prefix ts:gw:nonce:),
-/// kèm In-Memory Fallback tự phục hồi khi Redis offline.
+/// Triển khai Atomic Check-and-Consume qua Lua Script trên Redis (prefix ts:nonce:),
+/// kèm In-Memory Fallback khi chạy standalone dev.
 /// </summary>
 public class NonceValidationService : INonceValidationService
 {
     private const int MemorySweepThreshold = 10_000;
-    private static readonly TimeSpan DefaultConsumedTtl = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan DefaultConsumedTtl = TimeSpan.FromMinutes(10);
+    private const string SharedNoncePrefix = "ts:nonce:";
 
     // Lua Script kiểm tra và tiêu thụ Nonce nguyên tử trong 1 round-trip duy nhất:
     // Return codes:
@@ -59,7 +60,7 @@ return 0
     private readonly IConnectionMultiplexer? _redis;
     private readonly TimeProvider _clock;
     private readonly ILogger<NonceValidationService>? _logger;
-    private readonly string _prefix;
+    private readonly bool _allowInMemoryFallback;
 
     private record NonceEntry(string Status, Guid TierId, long ExpiryEpochMs);
 
@@ -75,7 +76,7 @@ return 0
         _redis = redis;
         _clock = clock ?? TimeProvider.System;
         _logger = logger;
-        _prefix = config?.GetValue<string>("Redis:InstanceName") ?? "ts:gw:";
+        _allowInMemoryFallback = config?.GetValue<bool>("AntiBot:AllowInMemoryFallback") ?? false;
     }
 
     public async Task RegisterNonceAsync(string nonce, Guid tierId, TimeSpan ttl, CancellationToken ct = default)
@@ -88,7 +89,7 @@ return 0
         var expiryEpochMs = nowMs + (long)ttl.TotalMilliseconds;
         var value = $"issued:{tierId}";
 
-        // 1. Luôn ghi nhận vào In-Memory Store để sẵn sàng dự phòng khi Redis rớt mạng
+        // 1. Luôn ghi nhận vào In-Memory Store để sẵn sàng dự phòng khi chạy standalone dev
         _memoryStore[key] = new NonceEntry("issued", tierId, expiryEpochMs);
 
         // 2. Ghi nhận vào Redis nếu kết nối sẵn sàng
@@ -122,12 +123,18 @@ return 0
         var key = BuildKey(nonce);
         var nowMs = _clock.GetUtcNow().ToUnixTimeMilliseconds();
 
-        // 1. Thử xác thực nguyên tử qua Redis
-        if (IsRedisReady())
+        // 1. Xác thực nguyên tử qua Redis chung (Single Source of Truth)
+        if (_redis != null)
         {
+            if (!IsRedisReady())
+            {
+                _logger?.LogError("AntiBot Gateway: Redis is disconnected. Rejecting nonce validation with 503 to prevent cross-instance replay.");
+                return NonceConsumptionResult.Unavailable("Verification store is temporarily disconnected.");
+            }
+
             try
             {
-                var db = _redis!.GetDatabase();
+                var db = _redis.GetDatabase();
                 var expectedTierStr = tierId != Guid.Empty ? tierId.ToString() : string.Empty;
                 var consumedTtlSeconds = (int)DefaultConsumedTtl.TotalSeconds;
 
@@ -145,11 +152,12 @@ return 0
             }
             catch (Exception ex)
             {
-                _logger?.LogWarning(ex, "Failed to validate nonce via Redis for key {Key}. Falling back to in-memory store.", key);
+                _logger?.LogError(ex, "AntiBot Gateway: Redis error validating nonce for key {Key}. Returning 503.", key);
+                return NonceConsumptionResult.Unavailable("Verification store error.");
             }
         }
 
-        // 2. In-Memory Fallback khi Redis không khả dụng hoặc lỗi mạng
+        // 2. In-Memory Fallback chỉ áp dụng khi Redis hoàn toàn không được cấu hình (standalone dev / test)
         if (!_memoryStore.TryGetValue(key, out var entry))
         {
             return NonceConsumptionResult.Expired("Nonce not found or expired.");
@@ -191,7 +199,7 @@ return 0
             : NonceConsumptionResult.Replay("Nonce has already been consumed (replay attack detected).");
     }
 
-    private string BuildKey(string nonce) => $"{_prefix}nonce:{nonce}";
+    private string BuildKey(string nonce) => $"{SharedNoncePrefix}{nonce}";
 
     private bool IsRedisReady() => _redis != null && _redis.IsConnected;
 

@@ -48,7 +48,9 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
 
         var totalRefunded = await baseAllQuery
             .Where(e => e.Status == EscrowStatus.Refunded)
-            .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
+            .SumAsync(e => (decimal?)(e.Dispute != null && e.Dispute.Resolution == DisputeResolution.RefundBuyer
+                ? e.Dispute.RefundAmount
+                : e.TotalBuyerPaid), cancellationToken) ?? 0m;
 
         var inEscrowOrdersCount = await baseAllQuery
             .CountAsync(e => e.Status == EscrowStatus.Locked, cancellationToken);
@@ -61,6 +63,8 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
             .Include(e => e.Listing)
                 .ThenInclude(l => l.Tier)
             .Include(e => e.Dispute)
+            .Include(e => e.EscrowListings)
+                .ThenInclude(link => link.Listing)
             .Where(e => e.BuyerId == buyerId);
 
         if (request.Status.HasValue)
@@ -115,9 +119,9 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
         {
             var isRefunded = e.Status == EscrowStatus.Refunded;
             var isRefundQueued = e.Status == EscrowStatus.RefundQueued;
-            var refundAmount = isRefunded
-                ? (e.Dispute?.RefundAmount > 0 ? e.Dispute.RefundAmount : e.TotalBuyerPaid)
-                : (isRefundQueued ? e.TotalBuyerPaid : 0m);
+            var refundAmount = isRefunded || isRefundQueued
+                ? (e.Dispute?.Resolution == DisputeResolution.RefundBuyer ? e.Dispute.RefundAmount : e.TotalBuyerPaid)
+                : 0m;
 
             var refundReason = e.Dispute != null
                 ? $"Dispute: {e.Dispute.ReasonCode} - {e.Dispute.Description}"
@@ -140,6 +144,7 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
                 EscrowStatus.Expired => "Expired",
                 _ => e.Status.ToString()
             };
+            var tickets = BuildTickets(e, bundleListings);
 
             return new BuyerOrderDto
             {
@@ -156,8 +161,8 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
                 SeatZone = e.Listing?.SeatZone,
                 // Chưa phát vé mới (Pending/Expired/Cancelled, hoặc chuyển vé lỗi) thì chỉ được xem mã đã che:
                 // mã gốc vẫn là vé của người bán.
-                TicketCode = !string.IsNullOrWhiteSpace(e.NewTicketCode) ? e.NewTicketCode : e.Listing?.MaskedTicketCode,
-                Tickets = BuildTickets(e, bundleListings),
+                TicketCode = tickets.Count > 0 ? string.Join(",", tickets.Select(ticket => ticket.TicketCode)) : null,
+                Tickets = tickets,
                 OriginalTicketPrice = e.OriginalTicketPrice,
                 BuyerFee = e.BuyerFee,
                 TotalBuyerPaid = e.TotalBuyerPaid,
@@ -205,14 +210,19 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
         EscrowTransaction escrow,
         IReadOnlyDictionary<Guid, List<ResaleListing>> bundleListings)
     {
-        var listings = escrow.BundleId.HasValue
+        var listings = escrow.EscrowListings.Count > 0
+            ? escrow.EscrowListings.Select(link => link.Listing)
+                .OrderBy(listing => listing.CreatedAt).ThenBy(listing => listing.Id).ToList()
+            : escrow.BundleId.HasValue
                        && bundleListings.TryGetValue(escrow.BundleId.Value, out var bundle)
                        && bundle.Count > 0
             ? bundle
             : escrow.Listing != null ? new List<ResaleListing> { escrow.Listing } : new List<ResaleListing>();
 
+        var refundApproved = escrow.Status is EscrowStatus.Refunded or EscrowStatus.RefundQueued;
         if (string.IsNullOrWhiteSpace(escrow.NewTicketCode))
         {
+            if (refundApproved) return [];
             return listings
                 .Select(l => new BuyerOrderTicketDto { TicketCode = l.MaskedTicketCode, SeatZone = l.SeatZone })
                 .ToList();
@@ -221,11 +231,16 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
         var codes = escrow.NewTicketCode.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         // Số mã lệch số vé (dữ liệu cũ) thì không đoán khu ghế, tránh gán nhầm ghế cho vé.
         var sameOrder = codes.Length == listings.Count;
-        return codes
-            .Select((code, i) => new BuyerOrderTicketDto
+        var refundedCode = escrow.Dispute?.DisputedTicketCode;
+        if (refundApproved && (codes.Length < 2 || refundedCode == null ||
+            !codes.Contains(refundedCode, StringComparer.Ordinal))) return [];
+
+        return codes.Select((code, index) => (code, index))
+            .Where(item => !refundApproved || item.code != refundedCode)
+            .Select(item => new BuyerOrderTicketDto
             {
-                TicketCode = code,
-                SeatZone = sameOrder ? listings[i].SeatZone : null
+                TicketCode = item.code,
+                SeatZone = sameOrder ? listings[item.index].SeatZone : null
             })
             .ToList();
     }

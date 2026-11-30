@@ -68,9 +68,9 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=organizer_db;Username=postgres;Password=postgres"
       Redis__ConnectionString: "redis:6379"
-    ports:
-      - "5001:5001"
-      - "5004:5004"
+    expose:
+      - "5001"
+      - "5004"
     depends_on:
       postgres:
         condition: service_healthy

@@ -123,13 +123,16 @@ public class CreateDisputePerTicketTests
         var combo = await SeedComboAsync(db, [100_000m, 150_000m], scanned: [1]);
         var response = await ReportAsync(db, combo, "PASS-2");
 
-        await new ResolveDisputeCommandHandler(db, new StubUser(Guid.NewGuid(), "Admin")).Handle(
+        await new ResolveDisputeCommandHandler(
+            db,
+            new StubUser(Guid.NewGuid(), "Admin"),
+            ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object).Handle(
             new ResolveDisputeCommand { DisputeId = response.DisputeId, Decision = DisputeDecision.Approve, Reason = "Vé lỗi" },
             CancellationToken.None);
         db.ChangeTracker.Clear();
 
         var (rest, split) = await OrdersAsync(db, combo);
-        Assert.Equal(EscrowStatus.Refunded, split.Status);
+        Assert.Equal(EscrowStatus.RefundQueued, split.Status);
         Assert.Equal(157_500m, (await db.Disputes.AsNoTracking().SingleAsync()).RefundAmount);
         Assert.Equal(EscrowStatus.Releasing, rest.Status);
         Assert.Equal(TicketStatus.Used, await TicketStatusAsync(db, "PASS-1"));

@@ -127,6 +127,11 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("dispute_code");
 
+                    b.Property<string>("DisputedTicketCode")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("disputed_ticket_code");
+
                     b.Property<Guid>("EscrowId")
                         .HasColumnType("uuid")
                         .HasColumnName("escrow_id");

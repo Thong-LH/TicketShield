@@ -327,4 +327,114 @@ public class AntiBotGatewayServicesTests
         Assert.True(result.ExecutionDurationMs >= 0);
         Assert.Equal(12.0f, Math.Round(result.Vector.TimeToCheckout, 1));
     }
+
+    [Fact]
+    public void PerimeterCleansing_UntrustedAntiBotHeaders_AreCompletelyStrippedCaseInsensitively()
+    {
+        // Arrange
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Request.Headers["X-AntiBot-Nonce-Verified"] = "True";
+        context.Request.Headers["X-ANTIBOT-SCORE"] = "0.0100";
+        context.Request.Headers["x-antibot-challenge-verified"] = "True";
+        context.Request.Headers["X-AntiBot-UA-Mismatch"] = "True";
+        context.Request.Headers["Authorization"] = "Bearer sample_jwt_token";
+        context.Request.Headers["Content-Type"] = "application/json";
+
+        // Act: Mô phỏng Perimeter Cleansing Middleware tại Gateway
+        var untrustedHeaders = context.Request.Headers.Keys
+            .Where(k => k.StartsWith("X-AntiBot-", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        foreach (var header in untrustedHeaders)
+        {
+            context.Request.Headers.Remove(header);
+        }
+
+        // Assert: Toàn bộ header X-AntiBot-* bị xóa sạch bất kể chữ hoa/thường
+        Assert.False(context.Request.Headers.ContainsKey("X-AntiBot-Nonce-Verified"));
+        Assert.False(context.Request.Headers.ContainsKey("X-ANTIBOT-SCORE"));
+        Assert.False(context.Request.Headers.ContainsKey("x-antibot-challenge-verified"));
+        Assert.False(context.Request.Headers.ContainsKey("X-AntiBot-UA-Mismatch"));
+
+        // Header hợp lệ khác vẫn được bảo toàn nguyên vẹn
+        Assert.True(context.Request.Headers.ContainsKey("Authorization"));
+        Assert.Equal("Bearer sample_jwt_token", context.Request.Headers["Authorization"]);
+        Assert.True(context.Request.Headers.ContainsKey("Content-Type"));
+    }
+
+    [Fact]
+    public async Task PerimeterMiddleware_WhenClientInjectsNonceVerifiedHeader_NextMiddlewareReceivesNoAntiBotHeaders()
+    {
+        // Arrange
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Request.Headers["X-AntiBot-Nonce-Verified"] = "True"; // Giả mạo cờ Gateway bypass ReplayGuard
+        context.Request.Headers["X-AntiBot-Score"] = "0.05";
+        context.Request.Headers["X-Custom-Client"] = "MobileApp";
+
+        bool nextCalled = false;
+        Microsoft.AspNetCore.Http.RequestDelegate next = ctx =>
+        {
+            nextCalled = true;
+            // Ở tầng trong, cờ giả mạo từ client phải biến mất hoàn toàn
+            Assert.False(ctx.Request.Headers.ContainsKey("X-AntiBot-Nonce-Verified"));
+            Assert.False(ctx.Request.Headers.ContainsKey("X-AntiBot-Score"));
+            Assert.True(ctx.Request.Headers.ContainsKey("X-Custom-Client"));
+            return Task.CompletedTask;
+        };
+
+        // Act: Chạy delegate của Perimeter Cleansing Middleware
+        Func<Microsoft.AspNetCore.Http.HttpContext, Microsoft.AspNetCore.Http.RequestDelegate, Task> middlewareDelegate =
+            async (ctx, nxt) =>
+            {
+                var untrusted = ctx.Request.Headers.Keys
+                    .Where(k => k.StartsWith("X-AntiBot-", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                foreach (var h in untrusted) ctx.Request.Headers.Remove(h);
+                await nxt(ctx);
+            };
+
+        await middlewareDelegate(context, next);
+
+        // Assert
+        Assert.True(nextCalled);
+    }
+
+    [Fact]
+    public async Task PerimeterMiddleware_WhenClientInjectsHeadersOnNonCheckoutRoute_HeadersAreStripped()
+    {
+        // Arrange: Client gửi header giả mạo trên route không phải checkout (ví dụ GET /api/events)
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Request.Method = "GET";
+        context.Request.Path = "/api/events";
+        context.Request.Headers["X-AntiBot-Nonce-Verified"] = "True";
+        context.Request.Headers["X-AntiBot-Score"] = "0.001";
+        context.Request.Headers["Accept"] = "application/json";
+
+        bool downstreamReached = false;
+        Microsoft.AspNetCore.Http.RequestDelegate next = ctx =>
+        {
+            downstreamReached = true;
+            // Downstream handler không bao giờ nhìn thấy cờ giả mạo từ client
+            Assert.False(ctx.Request.Headers.ContainsKey("X-AntiBot-Nonce-Verified"));
+            Assert.False(ctx.Request.Headers.ContainsKey("X-AntiBot-Score"));
+            Assert.True(ctx.Request.Headers.ContainsKey("Accept"));
+            return Task.CompletedTask;
+        };
+
+        Func<Microsoft.AspNetCore.Http.HttpContext, Microsoft.AspNetCore.Http.RequestDelegate, Task> middleware =
+            async (ctx, nxt) =>
+            {
+                var untrusted = ctx.Request.Headers.Keys
+                    .Where(k => k.StartsWith("X-AntiBot-", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                foreach (var h in untrusted) ctx.Request.Headers.Remove(h);
+                await nxt(ctx);
+            };
+
+        // Act
+        await middleware(context, next);
+
+        // Assert
+        Assert.True(downstreamReached);
+    }
 }

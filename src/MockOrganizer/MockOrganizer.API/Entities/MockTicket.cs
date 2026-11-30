@@ -12,7 +12,7 @@ public class MockTicket
     public string OwnerEmail { get; set; } = string.Empty;
     public string? OwnerPhone { get; set; }
     public string? OwnerName { get; set; }
-    public string Status { get; set; } = "VALID"; // VALID, LOCKED_FOR_RESALE, TRANSFERRED, USED, CANCELLED
+    public string Status { get; set; } = "VALID"; // VALID, LOCKED_FOR_RESALE, TRANSFERRED, USED, CANCELLED, REVOKED
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }

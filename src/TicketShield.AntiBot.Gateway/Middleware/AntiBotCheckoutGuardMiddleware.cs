@@ -102,7 +102,9 @@ public class AntiBotCheckoutGuardMiddleware(
         INonceValidationService nonceService,
         IUserAgentCrossValidator uaValidator,
         ChallengeVerificationService? challengeVerifier = null,
-        IHttpClientFactory? httpClientFactory = null)
+        IHttpClientFactory? httpClientFactory = null,
+        IAntiBotDynamicPolicyService? policyService = null,
+        TimeProvider? clock = null)
     {
         var path = context.Request.Path.Value?.TrimEnd('/');
         var cartCheckout = string.Equals(path, "/api/organizer/orders/checkout/cart", StringComparison.OrdinalIgnoreCase);
@@ -112,7 +114,14 @@ public class AntiBotCheckoutGuardMiddleware(
         if (HttpMethods.IsPost(method) &&
             (cartCheckout || string.Equals(path, "/api/organizer/orders/checkout", StringComparison.OrdinalIgnoreCase)))
         {
-            context.Request.Headers.Remove("X-AntiBot-Challenge-Verified");
+            // Xóa sạch toàn bộ header tiền tố X-AntiBot-* từ client trước khi xử lý
+            var untrustedHeaders = context.Request.Headers.Keys
+                .Where(k => k.StartsWith("X-AntiBot-", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            foreach (var header in untrustedHeaders)
+            {
+                context.Request.Headers.Remove(header);
+            }
             // 1. Đánh giá tính nhất quán mạng toàn diện (NET-13.1: TLS, HTTP/2, Client Hints, Subnet /24)
             var networkSummary = await networkService.EvaluateAsync(context, context.RequestAborted);
             context.Items["NetworkConsistencySummary"] = networkSummary;
@@ -326,7 +335,7 @@ public class AntiBotCheckoutGuardMiddleware(
                     }
 
                     // Nếu là Token v2 (có nhúng One-Time Nonce):
-                    if (tokenResult.TokenVersion == 2 && !string.IsNullOrWhiteSpace(tokenResult.Nonce))
+                    if (tokenResult.TokenVersion >= 2 && !string.IsNullOrWhiteSpace(tokenResult.Nonce))
                     {
                         // a) Đối chiếu Telemetry Nonce vs Token Nonce
                         if (!string.Equals(clientNonce, tokenResult.Nonce, StringComparison.Ordinal))
@@ -349,28 +358,34 @@ public class AntiBotCheckoutGuardMiddleware(
                             collectionErrorMessage ??= "Cryptographic Nonce mismatch between Session Token and Telemetry payload.";
                         }
 
-                        // b) Kiểm tra Clock Skew (dung sai ±15s)
+                        // b) Kiểm tra Clock Skew (chính sách động ts:antibot:policy:config, kẹp biên [5, 30]s, fallback ±15s)
                         if (clientTimestamp.HasValue)
                         {
-                            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                            var timeProvider = clock ?? TimeProvider.System;
+                            var nowMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
                             var skewMs = Math.Abs(nowMs - clientTimestamp.Value);
-                            if (skewMs > 15_000)
+                            var effectiveSkewSec = policyService != null
+                                ? await policyService.GetMaxClockSkewSecondsAsync(context.RequestAborted)
+                                : 15;
+                            var maxSkewMs = effectiveSkewSec * 1000L;
+
+                            if (skewMs > maxSkewMs)
                             {
-                                logger.LogWarning("AntiBot Gateway: REJECTED Clock Skew anomaly. Skew={SkewMs}ms (Allowed: ±15000ms)", skewMs);
+                                logger.LogWarning("AntiBot Gateway: REJECTED Clock Skew anomaly. Skew={SkewMs}ms (Allowed: ±{MaxSkewMs}ms)", skewMs, maxSkewMs);
                                 if (!isDataCollectionMode)
                                 {
                                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                                     context.Response.ContentType = "application/json";
                                     await context.Response.WriteAsJsonAsync(new
                                     {
-                                        message = "Client timestamp is outside the allowed window (±15s).",
+                                        message = $"Client timestamp is outside the allowed window (±{effectiveSkewSec}s).",
                                         code = "ClockSkew"
                                     });
                                     return;
                                 }
                                 collectionStatusCode = StatusCodes.Status403Forbidden;
                                 collectionErrorCode ??= "ClockSkew";
-                                collectionErrorMessage ??= "Client timestamp is outside the allowed window (±15s).";
+                                collectionErrorMessage ??= $"Client timestamp is outside the allowed window (±{effectiveSkewSec}s).";
                             }
                         }
 
@@ -394,6 +409,26 @@ public class AntiBotCheckoutGuardMiddleware(
                             collectionStatusCode = StatusCodes.Status429TooManyRequests;
                             collectionErrorCode ??= "ReplayBlocked";
                             collectionErrorMessage ??= "This checkout request has already been submitted (Replay Attack Blocked).";
+                        }
+                        else if (consumption.IsUnavailable)
+                        {
+                            logger.LogWarning("AntiBot Gateway: Verification store unavailable for {Nonce}. Returning HTTP 503.", tokenResult.Nonce);
+                            if (!isDataCollectionMode)
+                            {
+                                var jitter = Random.Shared.Next(2, 6);
+                                context.Response.Headers.RetryAfter = jitter.ToString();
+                                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                                context.Response.ContentType = "application/json";
+                                await context.Response.WriteAsJsonAsync(new
+                                {
+                                    message = $"Verification store is temporarily unavailable. Please retry in {jitter} seconds.",
+                                    code = "ServiceUnavailable"
+                                });
+                                return;
+                            }
+                            collectionStatusCode = StatusCodes.Status503ServiceUnavailable;
+                            collectionErrorCode ??= "ServiceUnavailable";
+                            collectionErrorMessage ??= "Verification store is temporarily unavailable.";
                         }
                         else if (consumption.IsExpired)
                         {

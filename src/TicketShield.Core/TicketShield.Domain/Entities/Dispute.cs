@@ -17,6 +17,7 @@ public class Dispute : BaseEntity
     public string? Recommendation { get; set; }
     public DateTimeOffset? HarvestedAt { get; set; }
     public string? GateLogSnapshot { get; set; }
+    public string? DisputedTicketCode { get; set; }
     public Guid? ResolvedBy { get; set; }
     public DateTimeOffset? ResolvedAt { get; set; }
 

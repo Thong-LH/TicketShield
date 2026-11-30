@@ -394,9 +394,26 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             }
             else
             {
-                if (!anchorListing.IsBundleAllOrNothing && request.BuyAsBundle == false)
+                if (!anchorListing.IsBundleAllOrNothing)
                 {
-                    selectedListings = new List<ResaleListing> { anchorListing };
+                    if (request.BuyAsBundle == true)
+                    {
+                        selectedListings = bundleListings
+                            .Where(l => l.ListingStatus != ListingStatus.Sold &&
+                                        l.ListingStatus != ListingStatus.Cancelled &&
+                                        l.ListingStatus != ListingStatus.Expired)
+                            .ToList();
+
+                        if (selectedListings.Count == 0)
+                        {
+                            throw new BusinessRuleViolationException("No available tickets remaining in this bundle to purchase.");
+                        }
+                    }
+                    else
+                    {
+                        var trackedAnchor = bundleListings.FirstOrDefault(l => l.Id == anchorListing.Id) ?? anchorListing;
+                        selectedListings = new List<ResaleListing> { trackedAnchor };
+                    }
                 }
                 else
                 {

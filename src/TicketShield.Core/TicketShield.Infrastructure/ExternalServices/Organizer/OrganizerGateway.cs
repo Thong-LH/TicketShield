@@ -88,4 +88,12 @@ public sealed class OrganizerGateway : IOrganizerGateway
         using var call = _defaultClient.TransferOwnershipAsync(request, CreateCallOptions(ct));
         return await call.ResponseAsync;
     }
+
+    public async Task<InvalidateTicketResponse> InvalidateTicket(InvalidateTicketRequest request, CancellationToken ct)
+    {
+        var organizerId = Guid.TryParse(request.Ticket?.OrganizerId, out var id) ? id : (Guid?)null;
+        var client = await _resolver.ResolveClientAsync(organizerId, ct);
+        using var call = client.InvalidateTicketAsync(request, CreateCallOptions(ct));
+        return await call.ResponseAsync;
+    }
 }

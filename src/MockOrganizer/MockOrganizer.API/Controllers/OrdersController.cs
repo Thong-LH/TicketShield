@@ -65,6 +65,7 @@ public class OrdersController(
 
         var isCart = string.Equals(Request?.Path.Value?.TrimEnd('/'), "/api/organizer/orders/checkout/cart", StringComparison.OrdinalIgnoreCase);
         var lines = new List<CheckoutLine> { new(request.TierId, request.Quantity, request.SessionToken) };
+        var cartNonces = new List<string>();
         if (isCart)
         {
             if (request.AdditionalItems is not { Count: > 0 })
@@ -75,29 +76,32 @@ public class OrdersController(
                 || lines.Sum(line => (long)line.Quantity) > int.MaxValue)
                 return BadRequest(new { message = "Invalid cart quantities or duplicate ticket tiers." });
 
+            // 1. Xác thực HMAC của MỌI line token trong giỏ và kiểm tra chống trùng Nonce trước khi đụng Redis
             foreach (var line in lines)
             {
                 var session = sessionTokenService.ValidateSessionTokenV2(line.SessionToken);
                 if (!session.IsValid || session.TierId != line.TierId || string.IsNullOrEmpty(session.Nonce))
                     return Conflict(new { code = "InvalidSession", message = "Invalid checkout session." });
-                if (line.TierId == request.TierId)
-                {
-                    if (request.Telemetry?.Nonce != session.Nonce)
-                        return Conflict(new { code = "InvalidSession", message = "Invalid checkout nonce." });
-                    continue;
-                }
-                var check = await replayGuardService.ValidateAsync(new CheckoutRequest {
-                    TierId = line.TierId, SessionToken = line.SessionToken,
-                    Telemetry = new ClientTelemetryDto { Nonce = session.Nonce, ClientTimestamp = request.Telemetry?.ClientTimestamp }
-                }, ct);
-                if (!check.IsAllowed) return Conflict(new { code = check.Code, message = check.Message });
+
+                if (line.TierId == request.TierId && request.Telemetry?.Nonce != null && request.Telemetry.Nonce != session.Nonce)
+                    return Conflict(new { code = "InvalidSession", message = "Cryptographic Nonce mismatch between Session Token and Telemetry payload." });
+
+                cartNonces.Add(session.Nonce);
+            }
+
+            // Kiểm tra chống trùng Nonce trong cùng một request giỏ hàng
+            if (cartNonces.Distinct().Count() != cartNonces.Count)
+            {
+                return Conflict(new { code = ReplayRejectionCodes.DuplicateNonce, message = "Duplicate session tokens detected in cart." });
             }
         }
         else if (request.AdditionalItems != null)
             return BadRequest(new { message = "Use cart checkout for multiple tiers." });
 
-        // SCRUM-247 & US-13.2.3: Chặn replay (nonce, lệch giờ, khớp hạng vé) TRƯỚC Anti-Bot Guard.
-        // Nếu Gateway đã kiểm tra và xác thực Nonce (X-AntiBot-Nonce-Verified: True), MockOrganizer tin tưởng kết quả để tránh Double-Claim
+        // 2. Chặn Replay phân tầng:
+        // Nếu Gateway đã kiểm tra và xác thực Nonce (X-AntiBot-Nonce-Verified: True), Gateway đã claim rootNonce!
+        // MockOrganizer CHỈ claim nguyên tử các Nonce của dòng vé phụ (cartNonces.Skip(1))
+        // Nếu request gọi Direct (thiếu header), MockOrganizer tự claim rootNonce và dòng phụ.
         var isNonceVerifiedByGateway = HttpContext?.Request.Headers.TryGetValue("X-AntiBot-Nonce-Verified", out var nonceVerified) == true
             && string.Equals(nonceVerified, "True", StringComparison.OrdinalIgnoreCase);
 
@@ -110,7 +114,44 @@ public class OrdersController(
                     "Checkout REJECTED by ReplayGuard. Code={Code}, TierId={TierId}",
                     replayResult.Code, request.TierId);
 
+                if (replayResult.Code == ReplayRejectionCodes.ServiceUnavailable)
+                {
+                    Response.Headers.RetryAfter = "3";
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = replayResult.Message, code = replayResult.Code });
+                }
+
                 return Conflict(new { message = replayResult.Message, code = replayResult.Code });
+            }
+
+            // Nếu là Cart Direct: tiêu thụ nguyên tử các dòng vé phụ còn lại
+            if (isCart && cartNonces.Count > 1)
+            {
+                var additionalClaim = await replayGuardService.ClaimNoncesAsync(cartNonces.Skip(1), ct);
+                if (!additionalClaim.IsAllowed)
+                {
+                    logger.LogWarning("Checkout REJECTED for additional lines by ReplayGuard. Code={Code}", additionalClaim.Code);
+                    if (additionalClaim.Code == ReplayRejectionCodes.ServiceUnavailable)
+                    {
+                        Response.Headers.RetryAfter = "3";
+                        return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = additionalClaim.Message, code = additionalClaim.Code });
+                    }
+                    return Conflict(new { message = additionalClaim.Message, code = additionalClaim.Code });
+                }
+            }
+        }
+        else if (isCart && cartNonces.Count > 1)
+        {
+            // Request qua Gateway: Gateway đã claim rootNonce, Backend claim nguyên tử các dòng vé phụ
+            var additionalClaim = await replayGuardService.ClaimNoncesAsync(cartNonces.Skip(1), ct);
+            if (!additionalClaim.IsAllowed)
+            {
+                logger.LogWarning("Checkout REJECTED for additional lines by ReplayGuard via Gateway. Code={Code}", additionalClaim.Code);
+                if (additionalClaim.Code == ReplayRejectionCodes.ServiceUnavailable)
+                {
+                    Response.Headers.RetryAfter = "3";
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = additionalClaim.Message, code = additionalClaim.Code });
+                }
+                return Conflict(new { message = additionalClaim.Message, code = additionalClaim.Code });
             }
         }
 
@@ -203,9 +244,8 @@ public class OrdersController(
                         ? await violationTracker.RecordViolationAsync(request.SessionToken, request.ResolvedDeviceFingerprint, clientIp, 1, ct)
                         : new ViolationStatus { Score = 1, CooldownSeconds = 5, IsHardCutoff = false, RetryAfterSeconds = 5 };
 
-                    Response.Headers["Retry-After"] = Math.Max(1, failStatus.RetryAfterSeconds).ToString();
-
                     var unavailable = error == "ChallengeVerificationUnavailable";
+                    Response.Headers["Retry-After"] = unavailable ? Random.Shared.Next(2, 6).ToString() : Math.Max(1, failStatus.RetryAfterSeconds).ToString();
                     return StatusCode(unavailable ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status403Forbidden,
                         new
                         {

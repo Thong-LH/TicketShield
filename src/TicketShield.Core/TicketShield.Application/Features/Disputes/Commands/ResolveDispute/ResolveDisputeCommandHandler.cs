@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -7,6 +9,7 @@ using TicketShield.Application.Common.Models;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
+using TicketShield.Contracts.Organizer.V1;
 
 namespace TicketShield.Application.Features.Disputes.Commands.ResolveDispute;
 
@@ -14,10 +17,15 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
 {
     private readonly ITicketShieldDbContext _db;
     private readonly ICurrentUserService? _currentUser;
+    private readonly IOrganizerGateway? _organizerGateway;
 
-    public ResolveDisputeCommandHandler(ITicketShieldDbContext db, ICurrentUserService? currentUser = null)
+    public ResolveDisputeCommandHandler(
+        ITicketShieldDbContext db,
+        ICurrentUserService? currentUser = null,
+        IOrganizerGateway? organizerGateway = null)
     {
         _db = db;
+        _organizerGateway = organizerGateway;
         _currentUser = currentUser;
     }
 
@@ -34,6 +42,8 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
         }
 
         var dispute = await _db.Disputes
+            .Include(row => row.Escrow)
+                .ThenInclude(escrow => escrow.Listing)
             .Include(row => row.Escrow)
             .ThenInclude(row => row.Seller)
             .Include(row => row.Escrow)
@@ -99,7 +109,7 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
 
         var now = DateTimeOffset.UtcNow;
         var nextEscrowStatus = decision == DisputeDecision.Approve
-            ? EscrowStatus.Refunded
+            ? EscrowStatus.RefundQueued
             : EscrowStatus.Releasing;
 
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
@@ -142,25 +152,88 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
         {
             dispute.Status = DisputeStatus.Resolved;
             dispute.Resolution = DisputeResolution.RefundBuyer;
-            dispute.RefundAmount = dispute.Escrow.TotalBuyerPaid;
 
-            // FIX BUG "Vé ma" (US-10.2 / SCRUM-325): Cascade Listing Invalidation
-            // Buyer mua vé rồi đăng bán lại. Khi Admin duyệt Refund đơn mua gốc,
-            // toàn bộ Listing mà Buyer đã tạo từ vé này phải bị Cancelled ngay lập tức,
-            // giải phóng giữ chỗ nếu đang Transacting, và đánh dấu TicketStatus = Cancelled.
-            var ticketTokens = (dispute.Escrow.NewTicketCode ?? "")
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            if (ticketTokens.Count == 0 && dispute.Escrow.ListingId != Guid.Empty)
+            var escrow = dispute.Escrow;
+            var issuedCodes = DisputeTicketScope.IssuedCodes(escrow);
+            if (issuedCodes.Length == 0 || issuedCodes.Distinct(StringComparer.Ordinal).Count() != issuedCodes.Length)
             {
-                var originalCode = await _db.ResaleListings
-                    .Where(l => l.Id == dispute.Escrow.ListingId)
-                    .Select(l => l.OriginalTicketCode)
-                    .FirstOrDefaultAsync(cancellationToken);
-                if (!string.IsNullOrWhiteSpace(originalCode))
+                throw new BusinessRuleViolationException("Unable to identify the tickets issued for this purchase.");
+            }
+
+            var linkedListings = await DisputeTicketScope.LoadListingsAsync(_db, escrow, cancellationToken);
+            var predecessors = await DisputeTicketScope.LoadPredecessorsAsync(_db, escrow, issuedCodes, cancellationToken);
+            var requestedCode = dispute.DisputedTicketCode;
+            var disputedCode = requestedCode == null ? null : DisputeTicketScope.ResolveIssuedCode(
+                requestedCode, null, issuedCodes, linkedListings, predecessors);
+            if (requestedCode != null && disputedCode == null)
+            {
+                throw new BusinessRuleViolationException("Unable to identify the ticket to refund.");
+            }
+
+            var isPartial = issuedCodes.Length > 1 && disputedCode != null;
+            var disputedListing = isPartial && linkedListings.Count == issuedCodes.Length
+                ? DisputeTicketScope.FindListing(disputedCode!, issuedCodes, linkedListings, predecessors)
+                : null;
+            var settlement = DisputeSettlementCalculator.Calculate(escrow, isPartial, disputedListing, linkedListings)
+                ?? throw new BusinessRuleViolationException("Unable to calculate the amounts for this ticket.");
+            dispute.DisputedTicketCode = disputedCode;
+            dispute.RefundAmount = settlement.BuyerRefundAmount;
+
+            if (settlement.SellerPayoutAmount > 0)
+            {
+                if (!PayoutAccountRules.IsPresent(escrow.Seller.PayoutAccountNumber))
                 {
-                    ticketTokens.Add(originalCode);
+                    await IdentityBankSyncHelper.TrySyncUserBankFromIdentityAsync(_db, escrow.Seller, cancellationToken);
+                }
+                if (!PayoutAccountRules.IsPresent(escrow.Seller.PayoutAccountNumber))
+                {
+                    throw new BusinessRuleViolationException("Seller does not have a payout bank account to receive partial payout.");
+                }
+
+                await AddPayoutAsync(escrow, now, cancellationToken, settlement.SellerPayoutAmount);
+            }
+
+            var tokensToCancel = disputedCode != null
+                ? new HashSet<string>(StringComparer.Ordinal) { disputedCode }
+                : issuedCodes.ToHashSet(StringComparer.Ordinal);
+
+            var organizerIds = linkedListings
+                .Where(listing => listing.Event != null)
+                .Select(listing => listing.Event.OrganizerId)
+                .Distinct()
+                .ToList();
+            if (organizerIds.Count != 1)
+            {
+                throw new BusinessRuleViolationException("Unable to identify one organizer for ticket invalidation.");
+            }
+            if (_organizerGateway == null)
+            {
+                throw new BusinessRuleViolationException("Organizer ticket invalidation is unavailable.");
+            }
+
+            foreach (var ticketCode in tokensToCancel)
+            {
+                var invalidation = await _organizerGateway.InvalidateTicket(new InvalidateTicketRequest
+                {
+                    Operation = new OperationContext
+                    {
+                        OperationId = DeterministicInvalidationOperationId(dispute.Id, userId, ticketCode),
+                        VerificationId = dispute.Id.ToString("D"),
+                        RequesterRef = userId.ToString("D")
+                    },
+                    Ticket = new TicketReference
+                    {
+                        OrganizerId = organizerIds[0].ToString("D"),
+                        TicketCode = ticketCode
+                    }
+                }, cancellationToken);
+
+                if (invalidation.Outcome is not (InvalidateOutcome.Revoked or InvalidateOutcome.AlreadyRevoked) ||
+                    invalidation.Ticket is null ||
+                    !string.Equals(invalidation.Ticket.OrganizerId, organizerIds[0].ToString("D"), StringComparison.Ordinal) ||
+                    !string.Equals(invalidation.Ticket.TicketCode, ticketCode, StringComparison.Ordinal))
+                {
+                    throw new BusinessRuleViolationException("Organizer did not confirm ticket invalidation.");
                 }
             }
 
@@ -172,8 +245,8 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
 
             foreach (var downstream in downstreamListings)
             {
-                var matchesCode = ticketTokens.Contains(downstream.OriginalTicketCode)
-                    || (downstream.Ticket != null && ticketTokens.Contains(downstream.Ticket.TicketCode));
+                var matchesCode = tokensToCancel.Contains(downstream.OriginalTicketCode)
+                    || (downstream.Ticket != null && tokensToCancel.Contains(downstream.Ticket.TicketCode));
 
                 if (matchesCode)
                 {
@@ -201,10 +274,11 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
             }
 
             // Đồng thời cập nhật trạng thái các Ticket entity tương ứng nếu tồn tại
-            if (ticketTokens.Count > 0)
+            if (tokensToCancel.Count > 0)
             {
                 var affectedTickets = await _db.Tickets
-                    .Where(t => ticketTokens.Contains(t.TicketCode))
+                    .Where(t => t.CurrentOwnerId == escrow.BuyerId && t.EventId == escrow.Listing.EventId &&
+                        tokensToCancel.Contains(t.TicketCode))
                     .ToListAsync(cancellationToken);
 
                 foreach (var t in affectedTickets)
@@ -240,9 +314,9 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
         });
     }
 
-    private async Task AddPayoutAsync(EscrowTransaction escrow, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task AddPayoutAsync(EscrowTransaction escrow, DateTimeOffset now, CancellationToken cancellationToken, decimal? payoutAmount = null)
     {
-        var letter = PayoutReleaseLetter.Create(escrow, escrow.Seller);
+        var letter = PayoutReleaseLetter.Create(escrow, escrow.Seller, payoutAmount);
         _db.OutboxMessages.Add(new OutboxMessage
         {
             Id = Guid.NewGuid(),
@@ -268,5 +342,15 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
         }
 
         PayoutReleaseLetter.Apply(payout, letter, now);
+    }
+
+    private static string DeterministicInvalidationOperationId(Guid disputeId, Guid resolverId, string ticketCode)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes($"ticketshield-invalidate:{disputeId:D}:{resolverId:D}:{ticketCode}"));
+        Span<byte> guidBytes = stackalloc byte[16];
+        bytes.AsSpan(0, 16).CopyTo(guidBytes);
+        guidBytes[7] = (byte)((guidBytes[7] & 0x0F) | 0x50);
+        guidBytes[8] = (byte)((guidBytes[8] & 0x3F) | 0x80);
+        return new Guid(guidBytes).ToString("D");
     }
 }

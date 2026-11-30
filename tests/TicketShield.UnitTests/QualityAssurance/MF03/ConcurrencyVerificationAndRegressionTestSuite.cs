@@ -517,7 +517,11 @@ public class ConcurrencyVerificationAndRegressionTestSuite
 
             try
             {
-                var res = await handler.Handle(new HoldListingForPurchaseCommand { ListingId = listing1.Id }, CancellationToken.None);
+                var res = await handler.Handle(new HoldListingForPurchaseCommand
+                {
+                    ListingId = listing1.Id,
+                    BuyAsBundle = true
+                }, CancellationToken.None);
                 return (Success: res.Success, Error: (string?)null);
             }
             catch (Exception ex)

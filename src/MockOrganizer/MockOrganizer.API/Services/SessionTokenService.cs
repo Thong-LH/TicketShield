@@ -144,8 +144,8 @@ public class SessionTokenService : ISessionTokenService
             var now = _clock.GetUtcNow();
 
             // Dung sai lệch đồng hồ client-server (Clock skew tolerance 5 giây)
-            if (issuedAt > now.AddSeconds(5))
-                return SessionTokenValidationResult.Failed("Token issued in the future (clock skew exceeded 5s).");
+            if (issuedAt > now.AddSeconds(15))
+                return SessionTokenValidationResult.Failed("Token issued in the future (clock skew exceeded 15s).");
 
             var maxTtl = tokenVersion >= 2 ? TimeSpan.FromSeconds(300) : TimeSpan.FromHours(2);
             if (now - issuedAt > maxTtl)

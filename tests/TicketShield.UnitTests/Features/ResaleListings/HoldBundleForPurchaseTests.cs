@@ -1006,4 +1006,168 @@ public class HoldBundleForPurchaseTests
         Assert.Equal(1, await dbContext.EscrowTransactions.CountAsync(e => e.BundleId == bundleId && e.Status == EscrowStatus.Pending));
         Assert.Equal(ListingStatus.Transacting, (await dbContext.ResaleListings.FindAsync(listings[2].Id))!.ListingStatus);
     }
+
+    [Fact]
+    public async Task Hold_WhenFlexibleBundleHasSomeSoldListings_AllowsHoldingRemainingVerifiedListings()
+    {
+        // Arrange: Flexible bundle of 2 tickets. Listing 1 is already Sold. Listing 2 is Verified.
+        var (dbContext, seller, buyer1, buyer2, _) = CreateInMemoryDbContextWithServices();
+        var feeCalculator = new MockResaleFeeCalculator();
+        var currentUserService = new MockCurrentUserService(buyer2.Id);
+
+        var eventId = (await dbContext.Events.FirstAsync()).Id;
+        var tierId = (await dbContext.TicketTiers.FirstAsync()).Id;
+        var bundleId = Guid.NewGuid();
+
+        var listing1 = new ResaleListing
+        {
+            Id = Guid.NewGuid(),
+            EventId = eventId,
+            TierId = tierId,
+            SellerId = seller.Id,
+            OriginalTicketCode = "TCK-FLEX-001",
+            OriginalPrice = 1_000_000m,
+            ResalePrice = 1_000_000m,
+            ListingStatus = ListingStatus.Sold, // Already sold to Buyer 1
+            BundleId = bundleId,
+            BundleTotalTickets = 2,
+            IsBundleAllOrNothing = false,
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-30)
+        };
+
+        var listing2 = new ResaleListing
+        {
+            Id = Guid.NewGuid(),
+            EventId = eventId,
+            TierId = tierId,
+            SellerId = seller.Id,
+            OriginalTicketCode = "TCK-FLEX-002",
+            OriginalPrice = 1_000_000m,
+            ResalePrice = 1_000_000m,
+            ListingStatus = ListingStatus.Verified, // Remaining ticket
+            BundleId = bundleId,
+            BundleTotalTickets = 2,
+            IsBundleAllOrNothing = false,
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-30)
+        };
+
+        dbContext.ResaleListings.AddRange(listing1, listing2);
+        await dbContext.SaveChangesAsync();
+
+        var handler = new HoldListingForPurchaseCommandHandler(dbContext, feeCalculator, currentUserService);
+        // Buyer 2 clicks "Buy ticket" for listing 2 directly (no selectedListingIds, buyAsBundle is null)
+        var command = new HoldListingForPurchaseCommand(listing2.Id);
+
+        // Act
+        var result = await handler.Handle(command, CancellationToken.None);
+
+        // Assert
+        Assert.NotNull(result);
+        Assert.True(result.Success);
+        Assert.Equal(bundleId, result.Data.BundleId);
+        Assert.Equal(1, result.Data.BundleTotalTickets);
+        Assert.Equal(1_000_000m, result.Data.ResalePrice);
+        Assert.Equal(1_050_000m, result.Data.TotalBuyerPaid);
+
+        // Listing 1 must remain Sold, Listing 2 is now Transacting
+        var refreshedListing1 = await dbContext.ResaleListings.FindAsync(listing1.Id);
+        var refreshedListing2 = await dbContext.ResaleListings.FindAsync(listing2.Id);
+        Assert.Equal(ListingStatus.Sold, refreshedListing1!.ListingStatus);
+        Assert.Equal(ListingStatus.Transacting, refreshedListing2!.ListingStatus);
+    }
+
+    [Fact]
+    public async Task Hold_WhenFlexibleBundleHasSomeSoldListings_BuyAsBundle_HoldsAllRemainingVerifiedListings()
+    {
+        // Arrange: Flexible bundle of 3 tickets. Listing 1 is Sold. Listing 2 and 3 are Verified.
+        var (dbContext, seller, buyer1, buyer2, _) = CreateInMemoryDbContextWithServices();
+        var feeCalculator = new MockResaleFeeCalculator();
+        var currentUserService = new MockCurrentUserService(buyer2.Id);
+
+        var eventId = (await dbContext.Events.FirstAsync()).Id;
+        var tierId = (await dbContext.TicketTiers.FirstAsync()).Id;
+        var bundleId = Guid.NewGuid();
+
+        var listing1 = new ResaleListing
+        {
+            Id = Guid.NewGuid(),
+            EventId = eventId,
+            TierId = tierId,
+            SellerId = seller.Id,
+            OriginalTicketCode = "TCK-FLEX-301",
+            OriginalPrice = 1_000_000m,
+            ResalePrice = 1_000_000m,
+            ListingStatus = ListingStatus.Sold, // Already sold
+            BundleId = bundleId,
+            BundleTotalTickets = 3,
+            IsBundleAllOrNothing = false,
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-30)
+        };
+
+        var listing2 = new ResaleListing
+        {
+            Id = Guid.NewGuid(),
+            EventId = eventId,
+            TierId = tierId,
+            SellerId = seller.Id,
+            OriginalTicketCode = "TCK-FLEX-302",
+            OriginalPrice = 1_000_000m,
+            ResalePrice = 1_000_000m,
+            ListingStatus = ListingStatus.Verified,
+            BundleId = bundleId,
+            BundleTotalTickets = 3,
+            IsBundleAllOrNothing = false,
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-30)
+        };
+
+        var listing3 = new ResaleListing
+        {
+            Id = Guid.NewGuid(),
+            EventId = eventId,
+            TierId = tierId,
+            SellerId = seller.Id,
+            OriginalTicketCode = "TCK-FLEX-303",
+            OriginalPrice = 1_000_000m,
+            ResalePrice = 1_000_000m,
+            ListingStatus = ListingStatus.Verified,
+            BundleId = bundleId,
+            BundleTotalTickets = 3,
+            IsBundleAllOrNothing = false,
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-30)
+        };
+
+        dbContext.ResaleListings.AddRange(listing1, listing2, listing3);
+        await dbContext.SaveChangesAsync();
+
+        var handler = new HoldListingForPurchaseCommandHandler(dbContext, feeCalculator, currentUserService);
+        // Buyer 2 holds all remaining tickets as bundle
+        var command = new HoldListingForPurchaseCommand(listing2.Id, buyAsBundle: true);
+
+        // Act
+        var result = await handler.Handle(command, CancellationToken.None);
+
+        // Assert
+        Assert.NotNull(result);
+        Assert.True(result.Success);
+        Assert.Equal(bundleId, result.Data.BundleId);
+        Assert.Equal(2, result.Data.BundleTotalTickets);
+        Assert.Equal(2_000_000m, result.Data.ResalePrice);
+        Assert.Equal(2_100_000m, result.Data.TotalBuyerPaid);
+        Assert.NotNull(result.Data.BundleItems);
+        Assert.Equal(2, result.Data.BundleItems.Count);
+
+        // Listing 1 stays Sold, Listing 2 and 3 are Transacting
+        var refreshedListing1 = await dbContext.ResaleListings.FindAsync(listing1.Id);
+        var refreshedListing2 = await dbContext.ResaleListings.FindAsync(listing2.Id);
+        var refreshedListing3 = await dbContext.ResaleListings.FindAsync(listing3.Id);
+        Assert.Equal(ListingStatus.Sold, refreshedListing1!.ListingStatus);
+        Assert.Equal(ListingStatus.Transacting, refreshedListing2!.ListingStatus);
+        Assert.Equal(ListingStatus.Transacting, refreshedListing3!.ListingStatus);
+
+        // Escrow has exactly 2 listings linked
+        var escrow = await dbContext.EscrowTransactions
+            .Include(e => e.EscrowListings)
+            .FirstAsync(e => e.BundleId == bundleId && e.BuyerId == buyer2.Id);
+        Assert.Equal(2, escrow.EscrowListings.Count);
+    }
 }

@@ -22,6 +22,11 @@ public record AntiBotPolicyConfig
     public string ChallengeMode { get; init; } = "recaptcha";
 
     /// <summary>
+    /// Dung sai lệch đồng hồ client-server (Clock Skew Tolerance) tính bằng giây. Mặc định: 15s. Hợp lệ: 5s - 30s.
+    /// </summary>
+    public int MaxClockSkewSeconds { get; init; } = 15;
+
+    /// <summary>
     /// Thời điểm cập nhật cấu hình lần gần nhất (UTC).
     /// </summary>
     public DateTime LastUpdatedAtUtc { get; init; } = DateTime.UtcNow;
@@ -49,7 +54,8 @@ public interface IAntiBotPolicyManager
         out string? errorMessage,
         string? eventId = null,
         string? updatedBy = null,
-        string? challengeMode = null);
+        string? challengeMode = null,
+        int? maxClockSkewSeconds = null);
 
     /// <summary>
     /// Khôi phục về ngưỡng mặc định ban đầu (Allow = 0.35, Block = 0.75).

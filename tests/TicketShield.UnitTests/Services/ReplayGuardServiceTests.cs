@@ -27,7 +27,8 @@ public sealed class ReplayGuardServiceTests
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["SessionToken:SecretKey"] = "SecretKey_ReplayGuard_Test_Key_2026!",
-                ["Redis:InstanceName"] = "test:ts:"
+                ["Redis:InstanceName"] = "test:ts:",
+                ["AntiBot:AllowInMemoryFallback"] = "true"
             })
             .Build();
         _tokens = new SessionTokenService(_config, _clock);
@@ -134,9 +135,11 @@ public sealed class ReplayGuardServiceTests
     }
 
     [Theory]
-    [InlineData(-6000)]
-    [InlineData(6000)]
-    public async Task Validate_WhenClientTimestampOffBySixSeconds_RejectsClockSkew(long offsetMs)
+    [InlineData(-16000)]
+    [InlineData(16000)]
+    [InlineData(-15001)]
+    [InlineData(15001)]
+    public async Task Validate_WhenClientTimestampExceedsFifteenSeconds_RejectsClockSkew(long offsetMs)
     {
         var result = await CreateService().ValidateAsync(Request(GaTier, nonce: $"n-skew-{offsetMs}", clientTimestamp: NowMs + offsetMs));
 
@@ -144,9 +147,11 @@ public sealed class ReplayGuardServiceTests
     }
 
     [Theory]
+    [InlineData(-15000)]
+    [InlineData(15000)]
     [InlineData(-4000)]
     [InlineData(4000)]
-    public async Task Validate_WhenClientTimestampOffByFourSeconds_Allows(long offsetMs)
+    public async Task Validate_WhenClientTimestampWithinFifteenSeconds_Allows(long offsetMs)
     {
         var result = await CreateService().ValidateAsync(Request(GaTier, nonce: $"n-ok-{offsetMs}", clientTimestamp: NowMs + offsetMs));
 
@@ -158,11 +163,29 @@ public sealed class ReplayGuardServiceTests
     {
         var service = CreateService();
 
-        var skewed = await service.ValidateAsync(Request(GaTier, nonce: "n-retry", clientTimestamp: NowMs - 10_000));
+        var skewed = await service.ValidateAsync(Request(GaTier, nonce: "n-retry", clientTimestamp: NowMs - 20_000));
         var retried = await service.ValidateAsync(Request(GaTier, nonce: "n-retry", clientTimestamp: NowMs));
 
         Assert.Equal(ReplayRejectionCodes.ClockSkew, skewed.Code);
         Assert.True(retried.IsAllowed);
+    }
+
+    [Fact]
+    public async Task Validate_WhenConcurrentRequestsWithSameNonce_OnlyOneSucceeds()
+    {
+        var service = CreateService();
+        var nonce = "n-race-" + Guid.NewGuid().ToString("N");
+
+        var tasks = Enumerable.Range(0, 5).Select(_ =>
+            service.ValidateAsync(Request(GaTier, nonce: nonce, clientTimestamp: NowMs))
+        ).ToArray();
+
+        var results = await Task.WhenAll(tasks);
+        var allowedCount = results.Count(r => r.IsAllowed);
+        var replayedCount = results.Count(r => r.Code == ReplayRejectionCodes.Replay);
+
+        Assert.Equal(1, allowedCount);
+        Assert.Equal(4, replayedCount);
     }
 
     // =========================================================================
@@ -253,5 +276,29 @@ public sealed class ReplayGuardServiceTests
 
         Assert.True(first.IsAllowed);
         Assert.Equal(ReplayRejectionCodes.Replay, second.Code);
+    }
+    [Fact]
+    public async Task Validate_WhenRedisThrowsAndFallbackDisabled_ReturnsServiceUnavailable()
+    {
+        var configFailClosed = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["SessionToken:SecretKey"] = "SecretKey_ReplayGuard_Test_Key_2026!",
+                ["Redis:InstanceName"] = "test:ts:",
+                ["AntiBot:AllowInMemoryFallback"] = "false"
+            })
+            .Build();
+
+        var (redis, db) = MockRedis();
+        db.Setup(d => d.StringSetAsync(
+                It.IsAny<RedisKey>(), It.IsAny<RedisValue>(), It.IsAny<TimeSpan?>(), It.IsAny<When>(), It.IsAny<CommandFlags>()))
+            .ThrowsAsync(new RedisConnectionException(ConnectionFailureType.UnableToConnect, "down"));
+
+        var service = new ReplayGuardService(_tokens, redis.Object, configFailClosed, _clock);
+
+        var result = await service.ValidateAsync(Request(GaTier, nonce: "n-down-prod", clientTimestamp: NowMs));
+
+        Assert.False(result.IsAllowed);
+        Assert.Equal(ReplayRejectionCodes.ServiceUnavailable, result.Code);
     }
 }
