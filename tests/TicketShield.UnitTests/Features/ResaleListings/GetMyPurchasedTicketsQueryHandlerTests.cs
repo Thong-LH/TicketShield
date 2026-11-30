@@ -386,6 +386,32 @@ public class GetMyPurchasedTicketsQueryHandlerTests
     }
 
     [Theory]
+    [InlineData(EscrowStatus.Locked, true)]
+    [InlineData(EscrowStatus.Releasing, false)]
+    [InlineData(EscrowStatus.Released, false)]
+    [InlineData(EscrowStatus.Disputed, false)]
+    public async Task Handle_ShouldShowReleaseTimeOnlyWhileMoneyIsHeld(EscrowStatus status, bool showsReleaseTime)
+    {
+        var (context, buyerId, buyerEmail) = CreateTestFixture();
+        var unlockAt = new DateTimeOffset(2026, 12, 2, 1, 26, 0, TimeSpan.Zero);
+        var escrow = context.EscrowTransactions.Single();
+        escrow.Status = status;
+        escrow.UnlockAt = unlockAt;
+        context.SaveChanges();
+
+        var currentUserService = new Mock<ICurrentUserService>();
+        currentUserService.Setup(u => u.UserId).Returns(buyerId);
+        currentUserService.Setup(u => u.Email).Returns(buyerEmail);
+
+        var handler = new GetMyPurchasedTicketsQueryHandler(context, currentUserService.Object);
+        var result = await handler.Handle(new GetMyPurchasedTicketsQuery(), CancellationToken.None);
+
+        var ticket = Assert.Single(result.Data!);
+        Assert.Equal(status.ToString(), ticket.EscrowStatus);
+        Assert.Equal(showsReleaseTime ? unlockAt : null, ticket.EscrowUnlockAt);
+    }
+
+    [Theory]
     [InlineData(1, "IN_ESCROW", "BTC-REAL-PASS-2")]
     [InlineData(2, "IN_ESCROW", "BTC-REAL-PASS-1")]
     [InlineData(3, "USED", "BTC-REAL-PASS-1")]

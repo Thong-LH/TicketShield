@@ -218,6 +218,8 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
                 Status = primaryStatus,
                 PaymentReference = e.PaymentReference,
                 HoldExpiresAt = null,
+                EscrowStatus = e.Status.ToString(),
+                EscrowUnlockAt = e.Status == EscrowStatus.Locked ? e.UnlockAt : null,
                 RecipientName = e.RecipientName ?? e.Buyer?.FullName ?? "Buyer",
                 RecipientEmail = e.RecipientEmail ?? e.Buyer?.Email ?? "",
                 QrCodeData = primaryQrPayload,

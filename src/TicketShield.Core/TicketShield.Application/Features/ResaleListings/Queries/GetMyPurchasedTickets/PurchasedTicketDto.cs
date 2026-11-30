@@ -16,6 +16,10 @@ public class PurchasedTicketDto
     public string Status { get; set; } = "VALID";
     public string? PaymentReference { get; set; }
     public DateTimeOffset? HoldExpiresAt { get; set; }
+    /// <summary>Tiền của đơn đang ở đâu (Locked, Releasing, Released, Disputed...). Khác <see cref="Status"/> là trạng thái vé.</summary>
+    public string EscrowStatus { get; set; } = string.Empty;
+    /// <summary>Lúc tiền tự chuyển cho người bán; chỉ có khi tiền còn đang giữ.</summary>
+    public DateTimeOffset? EscrowUnlockAt { get; set; }
     public string RecipientName { get; set; } = string.Empty;
     public string RecipientEmail { get; set; } = string.Empty;
     public string QrCodeData { get; set; } = string.Empty;
