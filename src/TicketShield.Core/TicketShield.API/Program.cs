@@ -96,7 +96,7 @@ builder.Services.PostConfigure<TicketShield.Application.Common.Configurations.Sm
     }
 });
 builder.Services.AddApplication();
-builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddInfrastructure(builder.Configuration, builder.Environment);
 builder.Services.AddCoreResale(builder.Configuration, builder.Environment);
 
 // Current User & HttpContext

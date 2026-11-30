@@ -36,13 +36,16 @@ public class PayoutReportApplier : IPayoutReportApplier
     {
         var escrow = await _db.EscrowTransactions
             .Include(row => row.Seller)
+            .Include(row => row.Dispute)
             .Include(row => row.Listing)
                 .ThenInclude(l => l.Event)
             .Include(row => row.Listing)
                 .ThenInclude(l => l.Tier)
             .SingleOrDefaultAsync(row => row.Id == escrowId, cancellationToken);
 
-        if (escrow == null || escrow.Status != EscrowStatus.Releasing)
+        if (escrow == null || (escrow.Status != EscrowStatus.Releasing &&
+            !(escrow.Status is EscrowStatus.RefundQueued or EscrowStatus.Refunded &&
+              escrow.Dispute?.Resolution == DisputeResolution.RefundBuyer)))
         {
             return false;
         }
@@ -65,9 +68,12 @@ public class PayoutReportApplier : IPayoutReportApplier
             payout.BankReferenceCode = bankReference;
             payout.ProcessedAt = now;
             payout.UpdatedAt = now;
-            escrow.Status = EscrowStatus.Released;
-            escrow.InSettlementBuffer = false;
-            escrow.UpdatedAt = now;
+            if (escrow.Status == EscrowStatus.Releasing)
+            {
+                escrow.Status = EscrowStatus.Released;
+                escrow.InSettlementBuffer = false;
+                escrow.UpdatedAt = now;
+            }
             await _db.SaveChangesAsync(cancellationToken);
 
             if (_payoutNotifier != null)
@@ -78,7 +84,7 @@ public class PayoutReportApplier : IPayoutReportApplier
                     ListingId = escrow.ListingId,
                     SellerId = escrow.SellerId,
                     Amount = payout.Amount,
-                    NetSellerPayout = escrow.NetSellerPayout,
+                    NetSellerPayout = payout.Amount,
                     BankCode = payout.RecipientBankCode,
                     AccountNumber = payout.RecipientAccountNumber,
                     AccountName = payout.RecipientAccountName,
@@ -113,9 +119,9 @@ public class PayoutReportApplier : IPayoutReportApplier
         {
             escrow.Status = EscrowStatus.Locked;
             escrow.InSettlementBuffer = false;
+            escrow.UpdatedAt = now;
         }
 
-        escrow.UpdatedAt = now;
         await _db.SaveChangesAsync(cancellationToken);
         return true;
     }
@@ -148,9 +154,12 @@ public class PayoutReportApplier : IPayoutReportApplier
                 return;
             }
 
-            var grossPrice = escrow.Listing?.ResalePrice ?? (escrow.NetSellerPayout + escrow.SellerFee);
-            if (grossPrice <= 0) grossPrice = escrow.NetSellerPayout;
-            var sellerFee = escrow.SellerFee > 0 ? escrow.SellerFee : Math.Max(grossPrice - escrow.NetSellerPayout, 0);
+            var sellerFee = escrow.SellerFee;
+            if (escrow.NetSellerPayout > 0 && payout.Amount < escrow.NetSellerPayout)
+            {
+                sellerFee = Math.Round(sellerFee * payout.Amount / escrow.NetSellerPayout, 0, MidpointRounding.AwayFromZero);
+            }
+            var grossPrice = payout.Amount + sellerFee;
             var eventName = escrow.Listing?.Event?.Name ?? "TicketShield Event Ticket";
             var tierName = escrow.Listing?.Tier?.TierName ?? "Standard Pass";
             var ticketCode = escrow.Listing?.OriginalTicketCode ?? escrow.NewTicketCode ?? "N/A";
@@ -168,7 +177,7 @@ public class PayoutReportApplier : IPayoutReportApplier
                 ticketCode: ticketCode,
                 grossPrice: grossPrice,
                 sellerFee: sellerFee,
-                netPayout: escrow.NetSellerPayout,
+                netPayout: payout.Amount,
                 bankCode: payout.RecipientBankCode ?? "NAPAS 247",
                 accountNumber: payout.RecipientAccountNumber ?? "N/A",
                 accountName: payout.RecipientAccountName ?? displayName,

@@ -17,6 +17,7 @@ service OrganizerResaleService {
   rpc ReleaseResaleLock(ReleaseResaleLockRequest) returns (ReleaseResaleLockResponse);
   rpc CloseVerification(CloseVerificationRequest) returns (VerificationView);
   rpc TransferOwnership(TransferOwnershipRequest) returns (TransferOwnershipResponse);
+  rpc InvalidateTicket(InvalidateTicketRequest) returns (InvalidateTicketResponse);
 }
 
 message OperationContext {
@@ -83,6 +84,11 @@ message TransferOwnershipRequest {
   string new_owner_email = 5;
   string new_owner_name = 6;
   optional string new_owner_phone = 7;
+}
+
+message InvalidateTicketRequest {
+  OperationContext operation = 1;
+  TicketReference ticket = 2;
 }
 
 message ChallengeView {
@@ -153,6 +159,12 @@ message TransferOwnershipResponse {
   google.protobuf.Timestamp transferred_at = 4;
 }
 
+message InvalidateTicketResponse {
+  InvalidateOutcome outcome = 1;
+  TicketReference ticket = 2;
+  google.protobuf.Timestamp invalidated_at = 3;
+}
+
 message OperationView {
   OperationContext operation = 1;
   OperationKind kind = 2;
@@ -164,6 +176,7 @@ message OperationView {
     VerificationView closed_verification = 7;
     BusinessError rejection = 8;
     TransferOwnershipResponse transfer = 9;
+    InvalidateTicketResponse invalidation = 10;
   }
   // PENDING has no result. SUCCEEDED has the result corresponding to kind.
   // REJECTED has rejection. NOT_FOUND is a gRPC error, not proof a late request cannot arrive.
@@ -209,6 +222,7 @@ enum OperationKind {
   OPERATION_KIND_RELEASE_LOCK = 4;
   OPERATION_KIND_CLOSE_VERIFICATION = 5;
   OPERATION_KIND_TRANSFER_OWNERSHIP = 6;
+  OPERATION_KIND_INVALIDATE_TICKET = 7;
 }
 enum OperationState {
   OPERATION_STATE_UNSPECIFIED = 0;
@@ -230,4 +244,9 @@ enum TransferOutcome {
   TRANSFER_OUTCOME_UNSPECIFIED = 0;
   TRANSFER_OUTCOME_TRANSFERRED = 1;
   TRANSFER_OUTCOME_ALREADY_TRANSFERRED = 2;
+}
+enum InvalidateOutcome {
+  INVALIDATE_OUTCOME_UNSPECIFIED = 0;
+  INVALIDATE_OUTCOME_REVOKED = 1;
+  INVALIDATE_OUTCOME_ALREADY_REVOKED = 2;
 }

@@ -547,6 +547,55 @@ public class GetMyPurchasedTicketsQueryHandlerTests
         });
     }
 
+    [Theory]
+    [InlineData(EscrowStatus.RefundQueued, "CANCELLED")]
+    [InlineData(EscrowStatus.Refunded, "REFUNDED")]
+    public async Task Handle_WhenBundleRefundTargetsFirstPass_ShouldKeepTheOtherQr(
+        EscrowStatus escrowStatus, string revokedStatus)
+    {
+        var (context, buyerId, buyerEmail) = CreateTestFixture();
+        var escrow = context.EscrowTransactions.Single();
+        var anchor = context.ResaleListings.Single();
+        anchor.CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var sibling = new ResaleListing
+        {
+            Id = Guid.NewGuid(),
+            EventId = anchor.EventId,
+            TierId = anchor.TierId,
+            SellerId = anchor.SellerId,
+            OriginalTicketCode = "SELLER-PASS-2",
+            ResalePrice = 400_000m,
+            ListingStatus = ListingStatus.Sold,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        context.ResaleListings.Add(sibling);
+        context.EscrowTransactionListings.AddRange(
+            new EscrowTransactionListing { EscrowId = escrow.Id, ListingId = sibling.Id },
+            new EscrowTransactionListing { EscrowId = escrow.Id, ListingId = anchor.Id });
+        escrow.NewTicketCode = "REVOKED-PASS,VALID-PASS";
+        escrow.QrCodeData = "REVOKED-QR,VALID-QR";
+        var disputeId = AddDispute(context, buyerId, DisputeStatus.Resolved, escrowStatus);
+        context.Disputes.Single(dispute => dispute.Id == disputeId).DisputedTicketCode = "REVOKED-PASS";
+        await context.SaveChangesAsync();
+
+        var handler = new GetMyPurchasedTicketsQueryHandler(context, CurrentUser(buyerId, buyerEmail));
+        var result = await handler.Handle(new GetMyPurchasedTicketsQuery(), CancellationToken.None);
+        var ticket = Assert.Single(result.Data!);
+
+        Assert.Equal("VALID", ticket.Status);
+        Assert.Equal("VALID-PASS", ticket.TicketPassCode);
+        Assert.Equal("VALID-QR", ticket.QrCodeData);
+        Assert.Collection(ticket.BundleItems,
+            revoked =>
+            {
+                Assert.Equal(revokedStatus, revoked.Status);
+                Assert.Empty(revoked.TicketCode);
+                Assert.Empty(revoked.QrCodeData);
+                Assert.Empty(revoked.QrCodeImageUrl);
+            },
+            retained => Assert.Equal("VALID-QR", retained.QrCodeData));
+    }
+
     private static Guid AddDispute(TicketShieldDbContext context, Guid buyerId, DisputeStatus disputeStatus, EscrowStatus escrowStatus)
     {
         var paid = context.EscrowTransactions.Single();
@@ -557,7 +606,8 @@ public class GetMyPurchasedTicketsQueryHandlerTests
             EscrowId = paid.Id,
             BuyerId = buyerId,
             DisputeCode = "DP-LIST",
-            Status = disputeStatus
+            Status = disputeStatus,
+            Resolution = disputeStatus == DisputeStatus.Resolved ? DisputeResolution.RefundBuyer : null
         };
         context.Disputes.Add(dispute);
         context.SaveChanges();

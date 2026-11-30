@@ -5,13 +5,13 @@ namespace TicketShield.Application.Common.Models;
 
 public static class PayoutReleaseLetter
 {
-    public static PayoutRequestedEvent Create(EscrowTransaction escrow, ShadowUser seller)
+    public static PayoutRequestedEvent Create(EscrowTransaction escrow, ShadowUser seller, decimal? amount = null)
     {
         return new PayoutRequestedEvent
         {
             EscrowId = escrow.Id,
             SellerId = escrow.SellerId,
-            Amount = escrow.NetSellerPayout,
+            Amount = amount ?? escrow.NetSellerPayout,
             RetryCount = escrow.RetryCount,
             IdempotencyKey = PayoutIdempotency.Key(escrow.Id, escrow.RetryCount),
             BankCode = seller.PayoutBankCode,

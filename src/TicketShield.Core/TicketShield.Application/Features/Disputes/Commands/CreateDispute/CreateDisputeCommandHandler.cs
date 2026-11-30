@@ -48,43 +48,32 @@ public class CreateDisputeCommandHandler : IRequestHandler<CreateDisputeCommand,
             throw new BusinessRuleViolationException("This ticket has already been relisted for resale; dispute rights have been waived.");
         }
 
-        // BE-11.3.1 (SCRUM-343 / SCRUM-344): Enforce Dispute Prevention on Used Gate Tickets
-        // Kiểm tra nếu vé liên kết với giao dịch đã qua cổng soát vé (TicketStatus.Used) thì từ chối khiếu nại
-        var ticketTokens = (escrow.NewTicketCode ?? "")
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToList();
-
-        if (ticketTokens.Count == 0 && escrow.Listing != null && !string.IsNullOrWhiteSpace(escrow.Listing.OriginalTicketCode))
+        var issuedCodes = DisputeTicketScope.IssuedCodes(escrow);
+        var requestedCode = string.IsNullOrWhiteSpace(request.TicketCode) ? null : request.TicketCode.Trim();
+        string? targetTicketCode = null;
+        if (requestedCode != null || request.ListingId.HasValue)
         {
-            ticketTokens.Add(escrow.Listing.OriginalTicketCode.Trim());
-        }
-
-        var isTicketUsed = false;
-        string? usedCode = null;
-
-        if (escrow.Listing != null && escrow.Listing.TicketId != Guid.Empty)
-        {
-            var listingTicket = await _db.Tickets
-                .AsNoTracking()
-                .FirstOrDefaultAsync(t => t.Id == escrow.Listing.TicketId && t.Status == TicketStatus.Used, cancellationToken);
-            if (listingTicket != null)
+            var listings = await DisputeTicketScope.LoadListingsAsync(_db, escrow, cancellationToken);
+            var predecessors = await DisputeTicketScope.LoadPredecessorsAsync(_db, escrow, issuedCodes, cancellationToken);
+            targetTicketCode = DisputeTicketScope.ResolveIssuedCode(
+                requestedCode, request.ListingId, issuedCodes, listings, predecessors);
+            if (targetTicketCode == null)
             {
-                isTicketUsed = true;
-                usedCode = listingTicket.TicketCode;
+                throw new BusinessRuleViolationException("The specified ticket does not belong to this transaction.");
             }
         }
 
-        if (!isTicketUsed && ticketTokens.Count > 0)
-        {
-            var matchedTicket = await _db.Tickets
-                .AsNoTracking()
-                .FirstOrDefaultAsync(t => ticketTokens.Contains(t.TicketCode) && t.Status == TicketStatus.Used, cancellationToken);
-            if (matchedTicket != null)
-            {
-                isTicketUsed = true;
-                usedCode = matchedTicket.TicketCode;
-            }
-        }
+        var codesToCheck = targetTicketCode != null ? new[] { targetTicketCode } : issuedCodes;
+        var legacyTicketId = targetTicketCode == null && issuedCodes.Length == 0
+            ? escrow.Listing?.TicketId
+            : null;
+        var usedCode = await _db.Tickets.AsNoTracking()
+            .Where(ticket => ticket.Status == TicketStatus.Used &&
+                ((ticket.CurrentOwnerId == buyerId && codesToCheck.Contains(ticket.TicketCode)) ||
+                 (legacyTicketId.HasValue && ticket.Id == legacyTicketId.Value)))
+            .Select(ticket => ticket.TicketCode)
+            .FirstOrDefaultAsync(cancellationToken);
+        var isTicketUsed = usedCode != null;
 
         if (isTicketUsed)
         {
@@ -119,6 +108,7 @@ public class CreateDisputeCommandHandler : IRequestHandler<CreateDisputeCommand,
             DisputeCode = $"DP-{disputeId.ToString("N")[..8].ToUpperInvariant()}",
             ReasonCode = request.ReasonCode,
             Description = request.Reason.Trim(),
+            DisputedTicketCode = targetTicketCode,
             Status = DisputeStatus.Open,
             CreatedAt = now,
             UpdatedAt = now
@@ -165,7 +155,8 @@ public class CreateDisputeCommandHandler : IRequestHandler<CreateDisputeCommand,
             {
                 DisputeId = dispute.Id,
                 DisputeCode = dispute.DisputeCode,
-                CreatedAt = dispute.CreatedAt
+                CreatedAt = dispute.CreatedAt,
+                DisputedTicketCode = dispute.DisputedTicketCode
             },
             "Dispute has been recorded successfully.");
     }

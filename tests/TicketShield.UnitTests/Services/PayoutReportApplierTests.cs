@@ -52,8 +52,12 @@ public class PayoutReportApplierTests
             _mockEmailTemplates.Object);
     }
 
-    [Fact]
-    public async Task ApplyAsync_WhenPayoutSucceeds_SendsSignalRAndStatementEmail()
+    [Theory]
+    [InlineData(EscrowStatus.Releasing, EscrowStatus.Released)]
+    [InlineData(EscrowStatus.RefundQueued, EscrowStatus.RefundQueued)]
+    [InlineData(EscrowStatus.Refunded, EscrowStatus.Refunded)]
+    public async Task ApplyAsync_WhenPayoutSucceeds_SendsSignalRAndStatementEmail(
+        EscrowStatus initialStatus, EscrowStatus expectedStatus)
     {
         // Arrange
         var sellerId = Guid.NewGuid();
@@ -114,10 +118,20 @@ public class PayoutReportApplierTests
             SellerFee = 75000m,
             NetSellerPayout = 2425000m,
             PaymentReference = "TSREF-PAYOUT-TEST",
-            Status = EscrowStatus.Releasing,
-            InSettlementBuffer = true
+            Status = initialStatus,
+            InSettlementBuffer = initialStatus == EscrowStatus.Releasing
         };
         _dbContext.EscrowTransactions.Add(escrow);
+
+        var payoutAmount = initialStatus == EscrowStatus.Releasing ? escrow.NetSellerPayout : 970_000m;
+        if (initialStatus != EscrowStatus.Releasing)
+        {
+            _dbContext.Disputes.Add(new Dispute
+            {
+                Id = Guid.NewGuid(), EscrowId = escrowId, BuyerId = escrow.BuyerId,
+                Status = DisputeStatus.Resolved, Resolution = DisputeResolution.RefundBuyer
+            });
+        }
 
         var payout = new PayoutTransaction
         {
@@ -125,7 +139,7 @@ public class PayoutReportApplierTests
             EscrowId = escrowId,
             SellerId = sellerId,
             PayoutCode = "PO-TEST1234",
-            Amount = 2425000m,
+            Amount = payoutAmount,
             RecipientBankCode = "MB",
             RecipientAccountNumber = "0329952127",
             RecipientAccountName = "TRAN DUC LINH",
@@ -144,7 +158,7 @@ public class PayoutReportApplierTests
         // Verify DB updates
         var updatedEscrow = await _dbContext.EscrowTransactions.FindAsync(escrowId);
         Assert.NotNull(updatedEscrow);
-        Assert.Equal(EscrowStatus.Released, updatedEscrow.Status);
+        Assert.Equal(expectedStatus, updatedEscrow.Status);
         Assert.False(updatedEscrow.InSettlementBuffer);
 
         var updatedPayout = await _dbContext.PayoutTransactions.FirstOrDefaultAsync(p => p.EscrowId == escrowId);
@@ -166,5 +180,11 @@ public class PayoutReportApplierTests
             It.Is<string>(s => s.Contains("PO-TEST1234")),
             It.Is<string>(b => b.Contains("Mock Payout Statement Email")),
             It.IsAny<CancellationToken>()), Times.Once);
+
+        _mockEmailTemplates.Verify(template => template.GetSellerPayoutStatementEmailHtml(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<decimal>(), It.IsAny<decimal>(), payoutAmount,
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
     }
 }

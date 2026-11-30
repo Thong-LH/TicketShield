@@ -127,7 +127,7 @@ public class ResolveDisputeCascadeTests
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(adminId, "Admin", true));
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(adminId, "Admin", true), ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object);
         var command = new ResolveDisputeCommand
         {
             DisputeId = dispute.Id,
@@ -279,7 +279,7 @@ public class ResolveDisputeCascadeTests
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(adminId, "Admin", true));
+        var handler = new ResolveDisputeCommandHandler(db, new StubUser(adminId, "Admin", true), ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object);
         var command = new ResolveDisputeCommand
         {
             DisputeId = dispute.Id,

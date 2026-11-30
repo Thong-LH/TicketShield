@@ -116,6 +116,11 @@ public class DisputeHarvestWorker : BackgroundService
 
         var now = DateTimeOffset.UtcNow;
         var codes = SplitCodes(dispute.Escrow.NewTicketCode);
+        if (dispute.DisputedTicketCode is { } disputedCode &&
+            codes.Contains(disputedCode, StringComparer.Ordinal))
+        {
+            codes = [disputedCode];
+        }
         if (codes.Count == 0 || dispute.Escrow.TransferredAt is null)
         {
             dispute.Recommendation = null;

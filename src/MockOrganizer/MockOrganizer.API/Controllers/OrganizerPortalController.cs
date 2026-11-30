@@ -91,9 +91,14 @@ public class OrganizerPortalController(
         var ticket = await db.MockTickets.FirstOrDefaultAsync(t => t.TicketCode == code);
         if (ticket == null) return NotFound(new { message = "Ticket not found." });
 
+        var now = DateTimeOffset.UtcNow;
+        var updated = await db.MockTickets
+            .Where(row => row.Id == ticket.Id && row.Status != "REVOKED")
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Status, "VALID")
+                .SetProperty(row => row.UpdatedAt, now), HttpContext.RequestAborted);
+        if (updated == 0) return Conflict(new { message = "A revoked ticket cannot be reactivated." });
         ticket.Status = "VALID";
-        ticket.UpdatedAt = DateTimeOffset.UtcNow;
-        await db.SaveChangesAsync();
+        ticket.UpdatedAt = now;
 
         // Also release any lock in resale store
         var lockKey = "current:" + Hash(code);

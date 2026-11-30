@@ -2,6 +2,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
+using TicketShield.Application.Features.Disputes;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
@@ -61,7 +62,8 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
             e.Status == EscrowStatus.Releasing ||
             e.Status == EscrowStatus.Disputed ||
             // Hoàn tiền nhờ khiếu nại vẫn hiện để người mua xem được kết quả.
-            (e.Status == EscrowStatus.Refunded && e.Dispute != null) ||
+            ((e.Status == EscrowStatus.Refunded || e.Status == EscrowStatus.RefundQueued) &&
+                e.Dispute != null && e.Dispute.Resolution == DisputeResolution.RefundBuyer) ||
             (e.Status == EscrowStatus.Released &&
              (!string.IsNullOrEmpty(e.BankTransactionReference) ||
               !string.IsNullOrEmpty(e.NewTicketCode))));
@@ -110,16 +112,11 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
             var eventStart = e.Listing?.Event?.EventStartAt ?? e.CreatedAt.AddDays(30);
             var tierName = e.Listing?.Tier?.TierName ?? "Standard Pass";
             var rawSeatZone = !string.IsNullOrWhiteSpace(e.Listing?.SeatZone) ? e.Listing.SeatZone : tierName;
-            // Đã hoàn tiền thì vé không còn là của người mua: không trả mã vé và QR.
-            var refunded = e.Status == EscrowStatus.Refunded;
-            var passCode = refunded ? string.Empty : e.NewTicketCode?.Trim() ?? string.Empty;
-            var qrPayload = !refunded && !string.IsNullOrWhiteSpace(e.QrCodeData)
+            var refundApproved = e.Status is EscrowStatus.Refunded or EscrowStatus.RefundQueued;
+            var passCode = refundApproved ? string.Empty : e.NewTicketCode?.Trim() ?? string.Empty;
+            var qrPayload = !refundApproved && !string.IsNullOrWhiteSpace(e.QrCodeData)
                 ? e.QrCodeData.Trim()
                 : passCode;
-
-            var qrUrl = string.IsNullOrWhiteSpace(qrPayload)
-                ? string.Empty
-                : $"https://api.qrserver.com/v1/create-qr-code/?size=300x300&data={Uri.EscapeDataString(qrPayload)}";
 
             var status = e.Status switch
             {
@@ -129,6 +126,7 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
                 EscrowStatus.Released => "VALID",
                 EscrowStatus.Disputed => "DISPUTED",
                 EscrowStatus.Refunded => "REFUNDED",
+                EscrowStatus.RefundQueued => "REFUND_QUEUED",
                 _ => e.Status.ToString()
             };
 
@@ -164,8 +162,13 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
             }
 
             // Mã vé được cấp theo đúng thứ tự listing đã sang tên ở SePay webhook.
-            var issuedCodes = refunded ? new List<string>() : SplitIssuedCodes(e.NewTicketCode);
-            var issuedQrCodes = refunded ? new List<string>() : SplitIssuedCodes(e.QrCodeData);
+            var issuedCodes = SplitIssuedCodes(e.NewTicketCode);
+            var issuedQrCodes = SplitIssuedCodes(e.QrCodeData);
+            var refundedCode = refundApproved && issuedCodes.Count > 1
+                ? e.Dispute?.DisputedTicketCode
+                : null;
+            var partialRefund = refundedCode != null && issuedCodes.Count == bundleListings.Count &&
+                issuedCodes.Contains(refundedCode, StringComparer.Ordinal);
 
             var effectiveBundleTotal = bundleListings.Count >= 2 ? bundleListings.Count : 1;
             var bundleItems = new List<PurchasedTicketItemDto>();
@@ -177,31 +180,32 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
                 var itemSeat = !string.IsNullOrWhiteSpace(bl.SeatZone) ? bl.SeatZone : itemTier;
                 var itemCode = index < issuedCodes.Count ? issuedCodes[index] : string.Empty;
                 var itemQr = index < issuedQrCodes.Count ? issuedQrCodes[index] : itemCode;
-                var itemStatus = !string.IsNullOrWhiteSpace(itemCode) && usedTicketCodes.Contains(itemCode)
-                    ? "USED"
-                    : status;
+                var hidePass = refundApproved && (!partialRefund || itemCode == refundedCode);
+                var itemStatus = hidePass
+                    ? (e.Status == EscrowStatus.Refunded ? "REFUNDED" : "CANCELLED")
+                    : usedTicketCodes.Contains(itemCode) ? "USED" : partialRefund ? "VALID" : status;
 
                 bundleItems.Add(new PurchasedTicketItemDto
                 {
                     ListingId = bl.Id,
-                    TicketCode = itemCode,
+                    TicketCode = hidePass ? string.Empty : itemCode,
                     Status = itemStatus,
                     SeatZone = itemSeat,
-                    QrCodeData = itemQr,
-                    QrCodeImageUrl = BuildQrImageUrl(itemQr)
+                    QrCodeData = hidePass ? string.Empty : itemQr,
+                    QrCodeImageUrl = hidePass ? string.Empty : BuildQrImageUrl(itemQr)
                 });
             }
 
             // Vé đầu tiên của gói làm vé chính để các màn hình đơn lẻ vẫn hiển thị đúng.
-            var primaryPassCode = bundleItems.Count > 0 && bundleItems[0].TicketCode.Length > 0
-                ? bundleItems[0].TicketCode
-                : passCode;
-            var primaryQrPayload = bundleItems.Count > 0 && bundleItems[0].QrCodeData.Length > 0
-                ? bundleItems[0].QrCodeData
-                : qrPayload;
-            var primaryStatus = !string.IsNullOrWhiteSpace(primaryPassCode) && usedTicketCodes.Contains(primaryPassCode)
-                ? "USED"
-                : status;
+            var primaryPass = partialRefund
+                ? bundleItems.FirstOrDefault(item => item.Status == "VALID")
+                    ?? bundleItems.FirstOrDefault(item => item.Status == "USED")
+                : bundleItems.FirstOrDefault();
+            var primaryPassCode = primaryPass?.TicketCode is { Length: > 0 } primaryCode ? primaryCode : passCode;
+            var primaryQrPayload = primaryPass?.QrCodeData is { Length: > 0 } primaryQr ? primaryQr : qrPayload;
+            var primaryStatus = partialRefund && primaryPass != null
+                ? primaryPass.Status
+                : usedTicketCodes.Contains(primaryPassCode) ? "USED" : status;
 
             dtos.Add(new PurchasedTicketDto
             {
@@ -213,7 +217,7 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
                 EventBannerUrl = e.Listing?.Event?.BannerUrl,
                 EventStartAt = eventStart,
                 TierName = tierName,
-                SeatZone = bundleItems.Count > 0 ? bundleItems[0].SeatZone : rawSeatZone,
+                SeatZone = primaryPass?.SeatZone ?? rawSeatZone,
                 TicketPassCode = primaryPassCode,
                 TotalAmountPaid = e.TotalBuyerPaid,
                 Status = primaryStatus,

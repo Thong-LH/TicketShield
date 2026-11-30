@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Disputes;
+using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
 
@@ -42,6 +43,14 @@ public class GetDisputesQueryHandler : IRequestHandler<GetDisputesQuery, ApiResp
             .Include(d => d.Escrow)
                 .ThenInclude(e => e.Listing)
                     .ThenInclude(l => l.Event)
+            .Include(d => d.Escrow)
+                .ThenInclude(e => e.Listing)
+                    .ThenInclude(l => l.Ticket)
+            .Include(d => d.Escrow)
+                .ThenInclude(e => e.EscrowListings)
+                    .ThenInclude(link => link.Listing)
+            .Include(d => d.Escrow)
+                .ThenInclude(e => e.PayoutTransaction)
             .Include(d => d.Escrow)
                 .ThenInclude(e => e.Seller)
             .Include(d => d.Buyer)
@@ -83,13 +92,55 @@ public class GetDisputesQueryHandler : IRequestHandler<GetDisputesQuery, ApiResp
             .OrderByDescending(d => d.CreatedAt)
             .ToListAsync(cancellationToken);
 
-        var items = list.Select(d =>
+        var fallbackBundleIds = list
+            .Where(d => d.Escrow.EscrowListings.Count == 0 && d.Escrow.BundleId.HasValue)
+            .Select(d => d.Escrow.BundleId!.Value)
+            .Distinct()
+            .ToList();
+        var fallbackBundleListings = fallbackBundleIds.Count == 0
+            ? new Dictionary<Guid, List<ResaleListing>>()
+            : (await _db.ResaleListings
+                .AsNoTracking()
+                .Where(listing => listing.BundleId.HasValue && fallbackBundleIds.Contains(listing.BundleId.Value) &&
+                    listing.ListingStatus == ListingStatus.Sold)
+                .ToListAsync(cancellationToken))
+                .GroupBy(listing => listing.BundleId!.Value)
+                .ToDictionary(group => group.Key, group => group.ToList());
+
+        var items = new List<DisputeListItemDto>(list.Count);
+        foreach (var d in list)
         {
             var scans = string.IsNullOrWhiteSpace(d.GateLogSnapshot)
                 ? new List<GateScan>()
                 : JsonSerializer.Deserialize<List<GateScan>>(d.GateLogSnapshot, SnapshotJson) ?? new List<GateScan>();
 
-            return new DisputeListItemDto
+            var ticketCodes = DisputeTicketScope.IssuedCodes(d.Escrow);
+            var linkedListings = d.Escrow.EscrowListings.Select(link => link.Listing).ToList();
+            if (linkedListings.Count == 0 && d.Escrow.BundleId.HasValue &&
+                fallbackBundleListings.TryGetValue(d.Escrow.BundleId.Value, out var bundleListings))
+            {
+                linkedListings = bundleListings;
+            }
+            if (linkedListings.Count == 0 && d.Escrow.Listing != null)
+            {
+                linkedListings.Add(d.Escrow.Listing);
+            }
+
+            var isPartial = ticketCodes.Length > 1 && !string.IsNullOrWhiteSpace(d.DisputedTicketCode);
+            ResaleListing? disputedListing = null;
+            if (isPartial && d.Status == DisputeStatus.Open)
+            {
+                var predecessors = await DisputeTicketScope.LoadPredecessorsAsync(_db, d.Escrow, ticketCodes, cancellationToken);
+                var code = DisputeTicketScope.ResolveIssuedCode(d.DisputedTicketCode, null, ticketCodes, linkedListings, predecessors);
+                if (code != null && linkedListings.Count == ticketCodes.Length)
+                {
+                    disputedListing = DisputeTicketScope.FindListing(code, ticketCodes, linkedListings, predecessors);
+                }
+            }
+
+            var settlement = DisputeSettlementCalculator.Calculate(d.Escrow, isPartial, disputedListing, linkedListings);
+
+            items.Add(new DisputeListItemDto
             {
                 DisputeId = d.Id,
                 DisputeCode = d.DisputeCode,
@@ -98,6 +149,14 @@ public class GetDisputesQueryHandler : IRequestHandler<GetDisputesQuery, ApiResp
                 Status = d.Status.ToString(),
                 Resolution = d.Resolution?.ToString(),
                 RefundAmount = d.RefundAmount,
+                BuyerRefundAmount = d.Status == DisputeStatus.Open
+                    ? (ticketCodes.Length == 0 ? null : settlement?.BuyerRefundAmount)
+                    : d.RefundAmount,
+                SellerPayoutAmount = d.Status == DisputeStatus.Open
+                    ? (ticketCodes.Length == 0 ? null : settlement?.SellerPayoutAmount)
+                    : d.Escrow.PayoutTransaction?.Amount ?? 0m,
+                IsPartialRefund = isPartial,
+                DisputedTicketCode = d.DisputedTicketCode,
                 AdminNotes = d.AdminNotes,
                 Recommendation = d.Recommendation,
                 CreatedAt = d.CreatedAt,
@@ -122,8 +181,8 @@ public class GetDisputesQueryHandler : IRequestHandler<GetDisputesQuery, ApiResp
                     CreatedAt = e.CreatedAt
                 }).ToList(),
                 Scans = scans
-            };
-        }).ToList();
+            });
+        }
 
         return ApiResponse<DisputesOverviewDto>.SuccessResponse(new DisputesOverviewDto
         {

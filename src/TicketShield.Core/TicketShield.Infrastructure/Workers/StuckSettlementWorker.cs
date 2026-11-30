@@ -76,7 +76,11 @@ public class StuckSettlementWorker : BackgroundService
         var dispatcher = scope.ServiceProvider.GetRequiredService<PayoutOutboxDispatcher>();
         var cutoff = DateTimeOffset.UtcNow - _stuckAge;
         var stuckIds = await db.EscrowTransactions
-            .Where(escrow => escrow.Status == EscrowStatus.Releasing && escrow.UpdatedAt <= cutoff)
+            .Where(escrow => (escrow.Status == EscrowStatus.Releasing && escrow.UpdatedAt <= cutoff) ||
+                ((escrow.Status == EscrowStatus.RefundQueued || escrow.Status == EscrowStatus.Refunded) &&
+                 escrow.Dispute != null && escrow.Dispute.Resolution == DisputeResolution.RefundBuyer &&
+                 escrow.PayoutTransaction != null && escrow.PayoutTransaction.Status == PayoutStatus.Processing &&
+                 escrow.PayoutTransaction.UpdatedAt <= cutoff))
             .Select(escrow => escrow.Id)
             .ToListAsync(ct);
 

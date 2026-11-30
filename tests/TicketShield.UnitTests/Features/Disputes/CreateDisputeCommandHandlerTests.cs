@@ -333,6 +333,132 @@ public class CreateDisputeCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_WhenOneTicketInComboIsUsed_AndBuyerDisputesUnusedTicket_AllowsDisputeCreation()
+    {
+        await using var db = CreateDb();
+        var comboCodes = "TCK-COMBO-01, TCK-COMBO-02";
+        var seeded = await SeedEscrowAsync(db, EscrowStatus.Locked, inSettlementBuffer: true, newTicketCode: comboCodes);
+
+        var concert = await db.Events.FirstAsync();
+        var tier = await db.TicketTiers.FirstAsync();
+        db.Tickets.AddRange(
+            new Ticket
+            {
+                Id = Guid.NewGuid(),
+                EventId = concert.Id,
+                TierId = tier.Id,
+                CurrentOwnerId = seeded.BuyerId,
+                TicketCode = "TCK-COMBO-01",
+                OriginalPrice = 100_000m,
+                Status = TicketStatus.Valid
+            },
+            new Ticket
+            {
+                Id = Guid.NewGuid(),
+                EventId = concert.Id,
+                TierId = tier.Id,
+                CurrentOwnerId = seeded.BuyerId,
+                TicketCode = "TCK-COMBO-02",
+                OriginalPrice = 100_000m,
+                Status = TicketStatus.Used
+            }
+        );
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var handler = new CreateDisputeCommandHandler(db, new StubUser(seeded.BuyerId));
+
+        // Buyer chỉ khiếu nại vé TCK-COMBO-01 (chưa quét cổng / Valid)
+        var result = await handler.Handle(new CreateDisputeCommand
+        {
+            EscrowId = seeded.EscrowId,
+            TicketCode = "TCK-COMBO-01",
+            Reason = "Vé 1 không quét được ở cổng"
+        }, CancellationToken.None);
+
+        Assert.NotNull(result.Data);
+        Assert.NotEqual(Guid.Empty, result.Data.DisputeId);
+        Assert.Equal("TCK-COMBO-01", result.Data.DisputedTicketCode);
+
+        db.ChangeTracker.Clear();
+        var escrow = await db.EscrowTransactions.AsNoTracking().SingleAsync(e => e.Id == seeded.EscrowId);
+        Assert.Equal(EscrowStatus.Disputed, escrow.Status);
+        var dispute = await db.Disputes.AsNoTracking().SingleAsync();
+        Assert.Equal("TCK-COMBO-01", dispute.DisputedTicketCode);
+    }
+
+    [Fact]
+    public async Task Handle_WhenBuyerDisputesUsedTicketInCombo_ThrowsBusinessRuleViolationException()
+    {
+        await using var db = CreateDb();
+        var comboCodes = "TCK-COMBO-01, TCK-COMBO-02";
+        var seeded = await SeedEscrowAsync(db, EscrowStatus.Locked, inSettlementBuffer: true, newTicketCode: comboCodes);
+
+        var concert = await db.Events.FirstAsync();
+        var tier = await db.TicketTiers.FirstAsync();
+        db.Tickets.AddRange(
+            new Ticket
+            {
+                Id = Guid.NewGuid(),
+                EventId = concert.Id,
+                TierId = tier.Id,
+                CurrentOwnerId = seeded.BuyerId,
+                TicketCode = "TCK-COMBO-01",
+                OriginalPrice = 100_000m,
+                Status = TicketStatus.Valid
+            },
+            new Ticket
+            {
+                Id = Guid.NewGuid(),
+                EventId = concert.Id,
+                TierId = tier.Id,
+                CurrentOwnerId = seeded.BuyerId,
+                TicketCode = "TCK-COMBO-02",
+                OriginalPrice = 100_000m,
+                Status = TicketStatus.Used
+            }
+        );
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var handler = new CreateDisputeCommandHandler(db, new StubUser(seeded.BuyerId));
+
+        // Buyer khiếu nại đúng vé TCK-COMBO-02 (đã quét cổng / Used)
+        var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() => handler.Handle(new CreateDisputeCommand
+        {
+            EscrowId = seeded.EscrowId,
+            TicketCode = "TCK-COMBO-02",
+            Reason = "Vé 2 bị từ chối"
+        }, CancellationToken.None));
+
+        Assert.Contains("has already been scanned at venue entrance (used); cannot file dispute.", ex.Message);
+        Assert.Contains("TCK-COMBO-02", ex.Message);
+        Assert.Equal(422, await StatusCodeOf(ex));
+        Assert.Empty(await db.Disputes.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task Handle_WhenDisputingTicketNotBelongingToEscrow_ThrowsBusinessRuleViolationException()
+    {
+        await using var db = CreateDb();
+        var comboCodes = "TCK-COMBO-01, TCK-COMBO-02";
+        var seeded = await SeedEscrowAsync(db, EscrowStatus.Locked, inSettlementBuffer: true, newTicketCode: comboCodes);
+
+        var handler = new CreateDisputeCommandHandler(db, new StubUser(seeded.BuyerId));
+
+        var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() => handler.Handle(new CreateDisputeCommand
+        {
+            EscrowId = seeded.EscrowId,
+            TicketCode = "TCK-FOREIGN-999",
+            Reason = "Vé lạ"
+        }, CancellationToken.None));
+
+        Assert.Contains("does not belong to this transaction", ex.Message);
+        Assert.Equal(422, await StatusCodeOf(ex));
+        Assert.Empty(await db.Disputes.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
     public async Task Handle_WhenTicketStatusIsValid_AllowsDisputeCreation()
     {
         await using var db = CreateDb();

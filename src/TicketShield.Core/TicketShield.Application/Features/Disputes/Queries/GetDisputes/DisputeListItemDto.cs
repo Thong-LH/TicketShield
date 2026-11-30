@@ -19,6 +19,10 @@ public class DisputeListItemDto
     public string Status { get; set; } = string.Empty;
     public string? Resolution { get; set; }
     public decimal RefundAmount { get; set; }
+    public decimal? BuyerRefundAmount { get; set; }
+    public decimal? SellerPayoutAmount { get; set; }
+    public bool IsPartialRefund { get; set; }
+    public string? DisputedTicketCode { get; set; }
     public string? AdminNotes { get; set; }
     public string? Recommendation { get; set; }
     public DateTimeOffset CreatedAt { get; set; }

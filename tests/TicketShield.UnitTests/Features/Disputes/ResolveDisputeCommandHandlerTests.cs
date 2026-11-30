@@ -4,16 +4,19 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using TicketShield.API.Middlewares;
 using TicketShield.Application.Common.Behaviors;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Disputes;
 using TicketShield.Application.Features.Disputes.Commands.ResolveDispute;
+using TicketShield.Application.Features.Disputes.Queries.GetDisputes;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
 using TicketShield.Infrastructure.Persistence;
+using TicketShield.Contracts.Organizer.V1;
 
 namespace TicketShield.UnitTests.Features.Disputes;
 
@@ -24,7 +27,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, recommendation: DisputeRecommendation.RecommendRejectFraud);
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Moderator", true));
+        var handler = CreateHandler(db, new StubUser(seeded.AdminId, "Moderator", true));
 
         var result = await handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "  Vé lỗi thật  "), CancellationToken.None);
 
@@ -37,9 +40,9 @@ public class ResolveDisputeCommandHandlerTests
         Assert.Equal("Vé lỗi thật", dispute.AdminNotes);
         Assert.Equal(seeded.AdminId, dispute.ResolvedBy);
         Assert.NotNull(dispute.ResolvedAt);
-        Assert.Equal(EscrowStatus.Refunded, escrow.Status);
+        Assert.Equal(EscrowStatus.RefundQueued, escrow.Status);
         Assert.Equal(nameof(DisputeStatus.Resolved), result.Data!.DisputeStatus);
-        Assert.Equal(nameof(EscrowStatus.Refunded), result.Data.EscrowStatus);
+        Assert.Equal(nameof(EscrowStatus.RefundQueued), result.Data.EscrowStatus);
         Assert.Empty(await db.OutboxMessages.AsNoTracking().ToListAsync());
     }
 
@@ -48,7 +51,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, recommendation: DisputeRecommendation.RecommendRejectFraud);
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = CreateHandler(db, new StubUser(seeded.AdminId, "Admin", true));
 
         var result = await handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "  Vé lỗi thật  "), CancellationToken.None);
 
@@ -61,10 +64,210 @@ public class ResolveDisputeCommandHandlerTests
         Assert.Equal("Vé lỗi thật", dispute.AdminNotes);
         Assert.Equal(seeded.AdminId, dispute.ResolvedBy);
         Assert.NotNull(dispute.ResolvedAt);
-        Assert.Equal(EscrowStatus.Refunded, escrow.Status);
+        Assert.Equal(EscrowStatus.RefundQueued, escrow.Status);
         Assert.Equal(nameof(DisputeStatus.Resolved), result.Data!.DisputeStatus);
-        Assert.Equal(nameof(EscrowStatus.Refunded), result.Data.EscrowStatus);
+        Assert.Equal(nameof(EscrowStatus.RefundQueued), result.Data.EscrowStatus);
         Assert.Empty(await db.OutboxMessages.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task Handle_WhenOrganizerDoesNotConfirmInvalidation_RollsBackRefund()
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedAsync(db, recommendation: DisputeRecommendation.RecommendRefund);
+        var organizerGateway = new Mock<IOrganizerGateway>();
+        organizerGateway
+            .Setup(service => service.InvalidateTicket(It.IsAny<InvalidateTicketRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((InvalidateTicketRequest request, CancellationToken _) => new InvalidateTicketResponse
+            {
+                Outcome = InvalidateOutcome.Unspecified,
+                Ticket = request.Ticket
+            });
+        var handler = CreateHandler(db, new StubUser(seeded.AdminId, "Admin", true), organizerGateway);
+
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+            handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "Approve refund"), CancellationToken.None));
+
+        db.ChangeTracker.Clear();
+        Assert.Equal(DisputeStatus.Open, (await db.Disputes.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(EscrowStatus.Disputed, (await db.EscrowTransactions.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Handle_WhenAdminApprovesPartialDisputeInBundle_RefundsFaultyTicketAndReleasesValidTicketPayoutToSeller()
+    {
+        await using var db = CreateDb(supportDisputeOrdering: true);
+        var adminId = Guid.NewGuid();
+        var buyerId = Guid.NewGuid();
+        var sellerId = Guid.NewGuid();
+        var org = new Organizer { Id = Guid.NewGuid(), Name = "Org", OfficialEmail = "org@test.local" };
+        var concert = new Event
+        {
+            Id = Guid.NewGuid(),
+            OrganizerId = org.Id,
+            Name = "Concert",
+            Venue = "Hall",
+            EventStartAt = DateTimeOffset.UtcNow.AddDays(5),
+            EventEndAt = DateTimeOffset.UtcNow.AddDays(5).AddHours(2),
+            ResaleDeadline = DateTimeOffset.UtcNow.AddDays(4)
+        };
+        var tier = new TicketTier
+        {
+            Id = Guid.NewGuid(),
+            EventId = concert.Id,
+            TierName = "VIP",
+            OriginalPrice = 500_000m
+        };
+        var admin = new ShadowUser { Id = adminId, Email = "admin@ticketshield.vn", Role = UserRole.Admin, IsActive = true };
+        var buyer = new ShadowUser { Id = buyerId, Email = "buyer@test.local", PayoutAccountNumber = "9876543210", PayoutBankCode = "VCB" };
+        var seller = new ShadowUser { Id = sellerId, Email = "seller@test.local", PayoutAccountNumber = "0123456789", PayoutBankCode = "TCB" };
+
+        var ticket1 = new Ticket
+        {
+            Id = Guid.NewGuid(),
+            EventId = concert.Id,
+            TierId = tier.Id,
+            CurrentOwnerId = buyerId,
+            TicketCode = "TCK-BUNDLE-01",
+            OriginalPrice = 500_000m,
+            Status = TicketStatus.Valid
+        };
+        var ticket2 = new Ticket
+        {
+            Id = Guid.NewGuid(),
+            EventId = concert.Id,
+            TierId = tier.Id,
+            CurrentOwnerId = buyerId,
+            TicketCode = "TCK-BUNDLE-02",
+            OriginalPrice = 500_000m,
+            Status = TicketStatus.Used
+        };
+
+        var bundleId = Guid.NewGuid();
+        var originalTicket1 = new Ticket
+        {
+            Id = Guid.NewGuid(), EventId = concert.Id, TierId = tier.Id,
+            CurrentOwnerId = sellerId, TicketCode = "ORIGINAL-01", Status = TicketStatus.Transferred
+        };
+        var originalTicket2 = new Ticket
+        {
+            Id = Guid.NewGuid(), EventId = concert.Id, TierId = tier.Id,
+            CurrentOwnerId = sellerId, TicketCode = "ORIGINAL-02", Status = TicketStatus.Transferred
+        };
+        ticket1.PreviousTicketId = originalTicket1.Id;
+        ticket2.PreviousTicketId = originalTicket2.Id;
+        var listing1 = new ResaleListing
+        {
+            Id = Guid.NewGuid(),
+            EventId = concert.Id,
+            TierId = tier.Id,
+            SellerId = sellerId,
+            TicketId = originalTicket1.Id,
+            Ticket = originalTicket1,
+            OriginalTicketCode = originalTicket1.TicketCode,
+            OriginalPrice = 500_000m,
+            ResalePrice = 300_000m,
+            BundleId = bundleId,
+            ListingStatus = ListingStatus.Sold
+        };
+        var listing2 = new ResaleListing
+        {
+            Id = Guid.NewGuid(),
+            EventId = concert.Id,
+            TierId = tier.Id,
+            SellerId = sellerId,
+            TicketId = originalTicket2.Id,
+            Ticket = originalTicket2,
+            OriginalTicketCode = originalTicket2.TicketCode,
+            OriginalPrice = 500_000m,
+            ResalePrice = 700_000m,
+            BundleId = bundleId,
+            ListingStatus = ListingStatus.Sold
+        };
+
+        var escrow = new EscrowTransaction
+        {
+            Id = Guid.NewGuid(),
+            ListingId = listing1.Id,
+            BuyerId = buyerId,
+            SellerId = sellerId,
+            BundleId = bundleId,
+            Status = EscrowStatus.Disputed,
+            NewTicketCode = "TCK-BUNDLE-01, TCK-BUNDLE-02",
+            OriginalTicketPrice = 1_000_000m,
+            TotalBuyerPaid = 1_100_000m,
+            NetSellerPayout = 950_000m
+        };
+        var link1 = new EscrowTransactionListing { EscrowId = escrow.Id, ListingId = listing1.Id };
+        var link2 = new EscrowTransactionListing { EscrowId = escrow.Id, ListingId = listing2.Id };
+
+        var dispute = new Dispute
+        {
+            Id = Guid.NewGuid(),
+            EscrowId = escrow.Id,
+            BuyerId = buyerId,
+            DisputeCode = "DP-PARTIAL-01",
+            Status = DisputeStatus.Open,
+            Description = "Vé 1 không vào cổng được",
+            DisputedTicketCode = "TCK-BUNDLE-01"
+        };
+
+        db.Organizers.Add(org);
+        db.Events.Add(concert);
+        db.TicketTiers.Add(tier);
+        db.ShadowUsers.AddRange(admin, buyer, seller);
+        db.Tickets.AddRange(originalTicket1, originalTicket2, ticket1, ticket2);
+        db.ResaleListings.AddRange(listing2, listing1);
+        db.EscrowTransactions.Add(escrow);
+        db.EscrowTransactionListings.AddRange(link2, link1);
+        db.Disputes.Add(dispute);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var organizerGateway = CreateOrganizerGatewayMock();
+        var currentUser = new StubUser(adminId, "Admin", true);
+        var handler = CreateHandler(db, currentUser, organizerGateway);
+        var overview = await new GetDisputesQueryHandler(db, currentUser)
+            .Handle(new GetDisputesQuery(), CancellationToken.None);
+        var preview = Assert.Single(overview.Data!.Items);
+        Assert.Equal(330_000m, preview.BuyerRefundAmount);
+        Assert.Equal(665_000m, preview.SellerPayoutAmount);
+
+        // Act: Admin duyệt hoàn tiền cho vé bị lỗi
+        var result = await handler.Handle(Command(dispute.Id, DisputeDecision.Approve, "Chấp thuận hoàn vé 1"), CancellationToken.None);
+
+        db.ChangeTracker.Clear();
+        var savedDispute = await db.Disputes.AsNoTracking().SingleAsync(d => d.Id == dispute.Id);
+        var savedEscrow = await db.EscrowTransactions.AsNoTracking().SingleAsync(e => e.Id == escrow.Id);
+        var outboxList = await db.OutboxMessages.AsNoTracking().ToListAsync();
+        var payoutList = await db.PayoutTransactions.AsNoTracking().ToListAsync();
+        var savedTicket1 = await db.Tickets.AsNoTracking().SingleAsync(t => t.Id == ticket1.Id);
+        var savedTicket2 = await db.Tickets.AsNoTracking().SingleAsync(t => t.Id == ticket2.Id);
+
+        Assert.Equal(DisputeStatus.Resolved, savedDispute.Status);
+        Assert.Equal(DisputeResolution.RefundBuyer, savedDispute.Resolution);
+        Assert.Equal(330_000m, savedDispute.RefundAmount);
+        Assert.Equal(EscrowStatus.RefundQueued, savedEscrow.Status);
+        Assert.Equal(nameof(EscrowStatus.RefundQueued), result.Data!.EscrowStatus);
+
+        var payoutMessage = Assert.Single(outboxList);
+        Assert.Equal(nameof(PayoutRequestedEvent), payoutMessage.EventType);
+        var payoutPayload = JsonSerializer.Deserialize<PayoutRequestedEvent>(payoutMessage.Payload);
+        Assert.NotNull(payoutPayload);
+        Assert.Equal(665_000m, payoutPayload.Amount);
+        Assert.Equal("0123456789", payoutPayload.AccountNumber);
+
+        var payoutTx = Assert.Single(payoutList);
+        Assert.Equal(665_000m, payoutTx.Amount);
+        Assert.Equal(PayoutStatus.Processing, payoutTx.Status);
+
+        organizerGateway.Verify(gateway => gateway.InvalidateTicket(
+            It.Is<InvalidateTicketRequest>(request => request.Ticket.TicketCode == "TCK-BUNDLE-01"),
+            It.IsAny<CancellationToken>()), Times.Once);
+
+        // 3. Vé lỗi bị huỷ, vé hợp lệ đã dùng giữ nguyên trạng thái Used (không bị huỷ nhầm)
+        Assert.Equal(TicketStatus.Cancelled, savedTicket1.Status);
+        Assert.Equal(TicketStatus.Used, savedTicket2.Status);
     }
 
     [Fact]
@@ -72,7 +275,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, accountNumber: "0123456789");
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = CreateHandler(db, new StubUser(seeded.AdminId, "Admin", true));
 
         await handler.Handle(Command(seeded.DisputeId, DisputeDecision.Reject, "Đã vào cửa"), CancellationToken.None);
 
@@ -99,7 +302,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, accountNumber: "  ");
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = CreateHandler(db, new StubUser(seeded.AdminId, "Admin", true));
 
         var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Reject, "Bác bỏ"), CancellationToken.None));
@@ -116,7 +319,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, buyerAccountNumber: "  ");
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = CreateHandler(db, new StubUser(seeded.AdminId, "Admin", true));
 
         var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "Đồng ý hoàn"), CancellationToken.None));
@@ -134,7 +337,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, disputeStatus: DisputeStatus.Resolved, accountNumber: "0123456789");
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = CreateHandler(db, new StubUser(seeded.AdminId, "Admin", true));
 
         await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "Bấm lại"), CancellationToken.None));
@@ -151,7 +354,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db, escrowStatus: EscrowStatus.Locked, accountNumber: "0123456789");
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = CreateHandler(db, new StubUser(seeded.AdminId, "Admin", true));
 
         await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Reject, "Trả người bán"), CancellationToken.None));
@@ -167,7 +370,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db);
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.BuyerId, "User", true));
+        var handler = CreateHandler(db, new StubUser(seeded.BuyerId, "User", true));
 
         var ex = await Assert.ThrowsAsync<ForbiddenAccessException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "Tự duyệt"), CancellationToken.None));
@@ -195,7 +398,7 @@ public class ResolveDisputeCommandHandlerTests
     {
         await using var db = CreateFailingDb();
         var seeded = await SeedAsync(db);
-        var handler = new ResolveDisputeCommandHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+        var handler = CreateHandler(db, new StubUser(seeded.AdminId, "Admin", true));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             handler.Handle(Command(seeded.DisputeId, DisputeDecision.Approve, "Lưu lỗi"), CancellationToken.None));
@@ -209,12 +412,12 @@ public class ResolveDisputeCommandHandlerTests
     private static ResolveDisputeCommand Command(Guid disputeId, DisputeDecision decision, string reason) =>
         new() { DisputeId = disputeId, Decision = decision, Reason = reason };
 
-    private static TicketShieldDbContext CreateDb()
+    private static TicketShieldDbContext CreateDb(bool supportDisputeOrdering = false)
     {
         var connection = new SqliteConnection("Data Source=:memory:");
         connection.Open();
         var options = new DbContextOptionsBuilder<TicketShieldDbContext>().UseSqlite(connection).Options;
-        var db = new TicketShieldDbContext(options);
+        var db = supportDisputeOrdering ? new DisputePreviewDbContext(options) : new TicketShieldDbContext(options);
         db.Database.EnsureCreated();
         return db;
     }
@@ -318,6 +521,7 @@ public class ResolveDisputeCommandHandlerTests
             BuyerId = buyer.Id,
             SellerId = seller.Id,
             Status = escrowStatus,
+            NewTicketCode = $"BUYER-{suffix}",
             TotalBuyerPaid = 550_000m,
             NetSellerPayout = 475_000m
         };
@@ -353,7 +557,42 @@ public class ResolveDisputeCommandHandlerTests
         return context.Response.StatusCode;
     }
 
+    private static ResolveDisputeCommandHandler CreateHandler(
+        ITicketShieldDbContext db,
+        ICurrentUserService currentUser,
+        Mock<IOrganizerGateway>? organizerGateway = null)
+    {
+        return new ResolveDisputeCommandHandler(
+            db,
+            currentUser,
+            (organizerGateway ?? CreateOrganizerGatewayMock()).Object);
+    }
+
+    internal static Mock<IOrganizerGateway> CreateOrganizerGatewayMock()
+    {
+        var gateway = new Mock<IOrganizerGateway>();
+        gateway
+            .Setup(service => service.InvalidateTicket(It.IsAny<InvalidateTicketRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((InvalidateTicketRequest request, CancellationToken _) => new InvalidateTicketResponse
+            {
+                Outcome = InvalidateOutcome.Revoked,
+                Ticket = request.Ticket
+            });
+        return gateway;
+    }
+
     private sealed record Seed(Guid DisputeId, Guid EscrowId, Guid BuyerId, Guid AdminId);
+
+    private sealed class DisputePreviewDbContext(DbContextOptions<TicketShieldDbContext> options)
+        : TicketShieldDbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<Dispute>().Property(dispute => dispute.CreatedAt)
+                .HasConversion(value => value.UtcTicks, value => new DateTimeOffset(value, TimeSpan.Zero));
+        }
+    }
 
     private sealed class ResolveSaveFailingContext : TicketShieldDbContext
     {

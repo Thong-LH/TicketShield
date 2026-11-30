@@ -165,7 +165,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
         await using (var db = CreateDbContext())
         {
             var staffUser = new StubCurrentUser(seed.StaffId, "Admin");
-            var resolveHandler = new ResolveDisputeCommandHandler(db, staffUser);
+            var resolveHandler = new ResolveDisputeCommandHandler(db, staffUser, ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object);
 
             var resolutionResult = await resolveHandler.Handle(new ResolveDisputeCommand
             {
@@ -311,7 +311,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
         await using (var db = CreateDbContext())
         {
             var staffUser = new StubCurrentUser(seed.StaffId, "Moderator");
-            var resolveHandler = new ResolveDisputeCommandHandler(db, staffUser);
+            var resolveHandler = new ResolveDisputeCommandHandler(db, staffUser, ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object);
 
             var resolutionResult = await resolveHandler.Handle(new ResolveDisputeCommand
             {
@@ -322,7 +322,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
 
             Assert.True(resolutionResult.Success);
             Assert.Equal(nameof(DisputeStatus.Resolved), resolutionResult.Data!.DisputeStatus);
-            Assert.Equal(nameof(EscrowStatus.Refunded), resolutionResult.Data.EscrowStatus);
+            Assert.Equal(nameof(EscrowStatus.RefundQueued), resolutionResult.Data.EscrowStatus);
 
             // Kiểm tra trạng thái toàn trình sau phán quyết hoàn tiền
             var finalDispute = await db.Disputes.AsNoTracking().SingleAsync(d => d.Id == createdDisputeId);
@@ -333,7 +333,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
             Assert.NotNull(finalDispute.ResolvedAt);
 
             var finalEscrow = await db.EscrowTransactions.AsNoTracking().SingleAsync(e => e.Id == seed.EscrowId);
-            Assert.Equal(EscrowStatus.Refunded, finalEscrow.Status);
+            Assert.Equal(EscrowStatus.RefundQueued, finalEscrow.Status);
 
             // TUYỆT ĐỐI KHÔNG sinh PayoutTransaction hay PayoutRequestedEvent cho người bán
             Assert.Empty(await db.PayoutTransactions.AsNoTracking().ToListAsync());
@@ -402,7 +402,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
         await using (var db = CreateDbContext())
         {
             var staffUser = new StubCurrentUser(seed.StaffId, "Cskh");
-            var handler = new ResolveDisputeCommandHandler(db, staffUser);
+            var handler = new ResolveDisputeCommandHandler(db, staffUser, ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object);
             var res = await handler.Handle(new ResolveDisputeCommand
             {
                 DisputeId = disputeId,
@@ -411,7 +411,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
             }, CancellationToken.None);
 
             Assert.Equal(nameof(DisputeStatus.Resolved), res.Data!.DisputeStatus);
-            Assert.Equal(nameof(EscrowStatus.Refunded), res.Data.EscrowStatus);
+            Assert.Equal(nameof(EscrowStatus.RefundQueued), res.Data.EscrowStatus);
         }
     }
 
@@ -476,7 +476,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
         await using (var db = CreateDbContext())
         {
             var staffUser = new StubCurrentUser(seed.StaffId, "Admin");
-            var result = await new ResolveDisputeCommandHandler(db, staffUser).Handle(new ResolveDisputeCommand
+            var result = await new ResolveDisputeCommandHandler(db, staffUser, ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object).Handle(new ResolveDisputeCommand
             {
                 DisputeId = disputeId,
                 Decision = DisputeDecision.Approve,
@@ -484,7 +484,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
             }, CancellationToken.None);
 
             Assert.Equal(nameof(DisputeStatus.Resolved), result.Data!.DisputeStatus);
-            Assert.Equal(nameof(EscrowStatus.Refunded), result.Data.EscrowStatus);
+            Assert.Equal(nameof(EscrowStatus.RefundQueued), result.Data.EscrowStatus);
 
             var dispute = await db.Disputes.AsNoTracking().SingleAsync(d => d.Id == disputeId);
             Assert.Equal(totalPaid, dispute.RefundAmount);
@@ -647,7 +647,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
         {
             var dispute = await db.Disputes.AsNoTracking().SingleAsync(d => d.EscrowId == seed.EscrowId);
             var staffUser = new StubCurrentUser(seed.StaffId, "Admin");
-            var resolveHandler = new ResolveDisputeCommandHandler(db, staffUser);
+            var resolveHandler = new ResolveDisputeCommandHandler(db, staffUser, ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object);
 
             var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
                 resolveHandler.Handle(new ResolveDisputeCommand
