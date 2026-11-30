@@ -146,12 +146,50 @@ public sealed class OrdersControllerReplayGuardTests : IDisposable
     public async Task Checkout_WhenClientTimestampTooOld_Returns409ClockSkew()
     {
         var request = Request(_ga, "nonce-247-skew");
-        _clock.Advance(TimeSpan.FromSeconds(6));
+        _clock.Advance(TimeSpan.FromSeconds(16));
 
         var result = await _controller.Checkout(request, CancellationToken.None);
 
         Assert.Equal(ReplayRejectionCodes.ClockSkew, CodeOf(result));
         Assert.Equal(50, Available(_ga));
+    }
+
+    [Fact]
+    public async Task Checkout_WhenCartCheckoutWithMultipleTiers_SucceedsWithRequestLevelNonce()
+    {
+        // Setup 2 tiers in cart
+        var (t1, n1, _, _) = _tokens.GenerateSessionTokenWithNonce(_ga.Id);
+        var (t2, n2, _, _) = _tokens.GenerateSessionTokenWithNonce(_vip.Id);
+
+        var request = new CheckoutRequest
+        {
+            TierId = _ga.Id,
+            Quantity = 1,
+            SessionToken = t1,
+            BuyerEmail = "buyer@test.vn",
+            AdditionalItems = new List<CheckoutLine>
+            {
+                new CheckoutLine(_vip.Id, 1, t2)
+            },
+            Telemetry = new ClientTelemetryDto
+            {
+                Nonce = n1,
+                ClientTimestamp = _clock.GetUtcNow().ToUnixTimeMilliseconds()
+            }
+        };
+
+        // Act
+        _controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext()
+        };
+        _controller.ControllerContext.HttpContext.Request.Path = "/api/organizer/orders/checkout/cart";
+        var result = await _controller.Checkout(request, CancellationToken.None);
+
+        // Assert
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(49, Available(_ga));
+        Assert.Equal(49, Available(_vip));
     }
 
     [Fact]

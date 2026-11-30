@@ -10,6 +10,8 @@ public static class ReplayRejectionCodes
     public const string TierMismatch = "TIER_MISMATCH";
     public const string ClockSkew = "CLOCK_SKEW";
     public const string Replay = "REPLAY";
+    public const string DuplicateNonce = "DUPLICATE_NONCE";
+    public const string ServiceUnavailable = "SERVICE_UNAVAILABLE";
 }
 
 public sealed record ReplayGuardResult(bool IsAllowed, string? Code = null, string? Message = null)
@@ -22,8 +24,14 @@ public sealed record ReplayGuardResult(bool IsAllowed, string? Code = null, stri
 public interface IReplayGuardService
 {
     /// <summary>
-    /// Kiểm tra checkout trước Anti-Bot Guard: token khớp hạng vé, giờ gửi lệch tối đa 5 giây,
-    /// nonce chưa dùng trong 10 phút. Không có nonce thì chỉ kiểm tra hạng vé.
+    /// Kiểm tra checkout trước Anti-Bot Guard: token khớp hạng vé, giờ gửi lệch tối đa MaxClockSkewSeconds,
+    /// nonce chưa dùng trong 10 phút.
     /// </summary>
     Task<ReplayGuardResult> ValidateAsync(CheckoutRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// Tiêu thụ nguyên tử tập hợp các nonce (All-or-Nothing). Trả về Allowed nếu tất cả đều mới,
+    /// trả về Reject(Replay) nếu bất kỳ nonce nào đã bị dùng.
+    /// </summary>
+    Task<ReplayGuardResult> ClaimNoncesAsync(IEnumerable<string> nonces, CancellationToken ct = default);
 }

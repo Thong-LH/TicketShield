@@ -290,6 +290,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 // 4. Core Anti-Bot Services
 builder.Services.AddSingleton<ISessionTokenService, SessionTokenService>();
 builder.Services.AddSingleton<INonceValidationService, NonceValidationService>();
+builder.Services.AddSingleton<IAntiBotDynamicPolicyService, AntiBotDynamicPolicyService>();
 builder.Services.AddSingleton<IAntiBotRedisService, AntiBotRedisService>();
 builder.Services.AddSingleton<IAntiBotScoringService, AntiBotScoringService>();
 builder.Services.AddSingleton<IAntiBotGuardService, AntiBotGuardService>();
@@ -314,6 +315,21 @@ builder.Services.AddReverseProxy()
 var app = builder.Build();
 
 app.UseCors("AllowAll");
+
+// Perimeter Defense (SEC-SPOOF): Xóa sạch mọi header X-AntiBot-* untrusted do client tự gửi lên
+app.Use(async (context, next) =>
+{
+    var untrustedHeaders = context.Request.Headers.Keys
+        .Where(k => k.StartsWith("X-AntiBot-", StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    foreach (var header in untrustedHeaders)
+    {
+        context.Request.Headers.Remove(header);
+    }
+
+    await next();
+});
 
 // Health check endpoint
 app.MapGet("/health", (

@@ -8,6 +8,7 @@ public record UpdateAntiBotPolicyRequest
     public float AllowThreshold { get; init; } = 0.35f;
     public float BlockThreshold { get; init; } = 0.75f;
     public string? ChallengeMode { get; init; }
+    public int? MaxClockSkewSeconds { get; init; }
     public string? EventId { get; init; }
     public string? UpdatedBy { get; init; }
 }

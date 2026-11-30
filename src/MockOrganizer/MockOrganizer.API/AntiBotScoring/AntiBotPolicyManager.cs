@@ -12,12 +12,17 @@ public class AntiBotPolicyManager : IAntiBotPolicyManager
     private readonly ConcurrentDictionary<string, AntiBotPolicyConfig> _policies = new();
     private readonly AntiBotPolicyConfig _defaultPolicy;
     private readonly ILogger<AntiBotPolicyManager> _logger;
+    private readonly StackExchange.Redis.IConnectionMultiplexer? _redis;
+
+    public const string PolicyRedisKey = "ts:antibot:policy:config";
 
     public AntiBotPolicyManager(
         IOptions<AntiBotScoringOptions>? options,
-        ILogger<AntiBotPolicyManager> logger)
+        ILogger<AntiBotPolicyManager> logger,
+        StackExchange.Redis.IConnectionMultiplexer? redis = null)
     {
         _logger = logger;
+        _redis = redis;
 
         float defaultAllow = options?.Value.AllowThreshold ?? 0.35f;
         float defaultBlock = options?.Value.BlockThreshold ?? 0.75f;
@@ -27,6 +32,7 @@ public class AntiBotPolicyManager : IAntiBotPolicyManager
             AllowThreshold = defaultAllow,
             BlockThreshold = defaultBlock,
             ChallengeMode = "recaptcha",
+            MaxClockSkewSeconds = 15,
             LastUpdatedAtUtc = DateTime.UtcNow,
             UpdatedBy = "InitialConfig"
         };
@@ -50,7 +56,8 @@ public class AntiBotPolicyManager : IAntiBotPolicyManager
         out string? errorMessage,
         string? eventId = null,
         string? updatedBy = null,
-        string? challengeMode = null)
+        string? challengeMode = null,
+        int? maxClockSkewSeconds = null)
     {
         // 1. Kiểm tra miền giá trị hợp lệ
         if (allowThreshold < 0.01f || allowThreshold > 0.95f)
@@ -71,6 +78,13 @@ public class AntiBotPolicyManager : IAntiBotPolicyManager
             return false;
         }
 
+                int effectiveSkew = maxClockSkewSeconds ?? GetPolicy(eventId).MaxClockSkewSeconds;
+        if (effectiveSkew < 5 || effectiveSkew > 30)
+        {
+            errorMessage = "Dung sai lệch đồng hồ (Clock Skew) phải nằm trong khoảng từ 5 đến 30 giây.";
+            return false;
+        }
+
         string normalizedMode = challengeMode?.Trim().ToLowerInvariant() switch
         {
             "turnstile" => "turnstile",
@@ -85,16 +99,32 @@ public class AntiBotPolicyManager : IAntiBotPolicyManager
             AllowThreshold = (float)Math.Round(allowThreshold, 4),
             BlockThreshold = (float)Math.Round(blockThreshold, 4),
             ChallengeMode = normalizedMode,
+            MaxClockSkewSeconds = effectiveSkew,
             LastUpdatedAtUtc = DateTime.UtcNow,
             UpdatedBy = string.IsNullOrWhiteSpace(updatedBy) ? "Admin" : updatedBy.Trim()
         };
 
         _policies[key] = newPolicy;
 
-        _logger.LogInformation(
-            "AntiBot Policy Updated successfully [{Scope}]: AllowThreshold={Allow}, BlockThreshold={Block}, UpdatedBy={User}",
+        _logger.LogWarning(
+            "AntiBot Policy Updated [{Scope}]: AllowThreshold={Allow}, BlockThreshold={Block}, ChallengeMode={Mode}, MaxClockSkew={Skew}s by {User} at {TimeUtc}",
             string.IsNullOrEmpty(key) ? "Global" : $"Event: {key}",
-            newPolicy.AllowThreshold, newPolicy.BlockThreshold, newPolicy.UpdatedBy);
+            newPolicy.AllowThreshold, newPolicy.BlockThreshold, newPolicy.ChallengeMode, newPolicy.MaxClockSkewSeconds, newPolicy.UpdatedBy, newPolicy.LastUpdatedAtUtc);
+
+        // Đồng bộ chính sách toàn cục vào Redis ts:antibot:policy:config cho Gateway (Bước 4)
+        if (string.IsNullOrEmpty(key) && _redis != null && _redis.IsConnected)
+        {
+            try
+            {
+                var db = _redis.GetDatabase();
+                var json = System.Text.Json.JsonSerializer.Serialize(newPolicy);
+                _ = db.StringSetAsync(PolicyRedisKey, json, TimeSpan.FromDays(7));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to publish updated policy to Redis {Key}", PolicyRedisKey);
+            }
+        }
 
         errorMessage = null;
         return true;
@@ -110,6 +140,19 @@ public class AntiBotPolicyManager : IAntiBotPolicyManager
         else
         {
             _policies.TryRemove(key, out _);
+        }
+
+        if (string.IsNullOrEmpty(key) && _redis != null && _redis.IsConnected)
+        {
+            try
+            {
+                var db = _redis.GetDatabase();
+                _ = db.KeyDeleteAsync(PolicyRedisKey);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to delete Redis policy key {Key}", PolicyRedisKey);
+            }
         }
 
         _logger.LogInformation("AntiBot Policy reset to default [{Scope}]",

@@ -118,8 +118,8 @@ public class SessionTokenService : ISessionTokenService
             var payload = Encoding.UTF8.GetString(payloadBytes);
             var segments = payload.Split(':');
 
-            // Hỗ trợ cả v1 (3 segments) và v2 (4 segments kèm Nonce)
-            if (segments.Length != 3 && segments.Length != 4)
+            // Hỗ trợ cả v1 (3 segments), v2 (4 segments kèm Nonce), và v3 (6 segments)
+            if (segments.Length != 3 && segments.Length != 4 && segments.Length != 6)
                 return SessionTokenValidationResult.Failed($"Invalid payload segments count: {segments.Length}");
 
             if (!Guid.TryParse(segments[0], out _) ||
@@ -131,10 +131,10 @@ public class SessionTokenService : ISessionTokenService
 
             string? nonce = null;
             var tokenVersion = 1;
-            if (segments.Length == 4)
+            if (segments.Length >= 4)
             {
                 nonce = segments[3];
-                tokenVersion = 2;
+                tokenVersion = segments.Length == 6 ? 3 : 2;
             }
 
             var issuedAt = DateTimeOffset.FromUnixTimeMilliseconds(epochMs);
@@ -145,7 +145,7 @@ public class SessionTokenService : ISessionTokenService
                 return SessionTokenValidationResult.Failed("Token issued in the future (clock skew exceeded 15s).");
 
             // Kiểm tra TTL: Token v2 áp dụng TTL 300 giây (5 phút), Token v1 cũ áp dụng 2 giờ
-            var maxTtl = tokenVersion == 2 ? TimeSpan.FromSeconds(300) : TimeSpan.FromHours(2);
+            var maxTtl = tokenVersion >= 2 ? TimeSpan.FromSeconds(300) : TimeSpan.FromHours(2);
             if (now - issuedAt > maxTtl)
                 return SessionTokenValidationResult.Failed($"Token expired (exceeded max TTL of {maxTtl.TotalSeconds}s).");
 
