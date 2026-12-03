@@ -109,6 +109,15 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("admin_notes");
 
+                    b.Property<string>("AutoResolveError")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("auto_resolve_error");
+
+                    b.Property<DateTimeOffset?>("AutoResolveFailedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("auto_resolve_failed_at");
+
                     b.Property<Guid>("BuyerId")
                         .HasColumnType("uuid")
                         .HasColumnName("buyer_id");
@@ -131,6 +140,10 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)")
                         .HasColumnName("disputed_ticket_code");
+
+                    b.Property<DateTimeOffset?>("EscalatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("escalated_at");
 
                     b.Property<Guid>("EscrowId")
                         .HasColumnType("uuid")
@@ -170,6 +183,10 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("ResolvedBy")
                         .HasColumnType("uuid")
                         .HasColumnName("resolved_by");
+
+                    b.Property<bool>("ResolvedBySystem")
+                        .HasColumnType("boolean")
+                        .HasColumnName("resolved_by_system");
 
                     b.Property<string>("Status")
                         .IsRequired()

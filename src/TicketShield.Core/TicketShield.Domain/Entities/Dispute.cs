@@ -20,6 +20,13 @@ public class Dispute : BaseEntity
     public string? DisputedTicketCode { get; set; }
     public Guid? ResolvedBy { get; set; }
     public DateTimeOffset? ResolvedAt { get; set; }
+    /// <summary>BR-D06: true when nobody decided within 72 hours and the system decided.</summary>
+    public bool ResolvedBySystem { get; set; }
+    /// <summary>BR-D06: when admins were warned that the dispute had waited 48 hours.</summary>
+    public DateTimeOffset? EscalatedAt { get; set; }
+    /// <summary>Last time the 72-hour automatic decision could not be applied (admins are told once).</summary>
+    public DateTimeOffset? AutoResolveFailedAt { get; set; }
+    public string? AutoResolveError { get; set; }
 
     // Navigation
     public EscrowTransaction Escrow { get; set; } = null!;

@@ -7,6 +7,7 @@ using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Admin.Analytics.Queries.GetAdminPlatformAnalytics;
 using TicketShield.Application.Features.Admin.Transactions.Queries.GetAdminTransactions;
+using TicketShield.Application.Features.Disputes;
 using TicketShield.Application.Features.Disputes.Commands.ResolveDispute;
 using TicketShield.Application.Features.ResaleListings.Commands.ProcessSePayWebhook;
 using TicketShield.Application.Features.ResaleListings.Commands.ProcessTicketUsedWebhook;
@@ -207,6 +208,119 @@ public sealed class AdminMoneyScenarioTests(ResaleFixture f) : IClassFixture<Res
 
         Assert.Equal("Refunded", await StatusOf(b.Id));
         await AssertMoney((from, Now()), inflow: 189_000m, paidOut: 108_000m, refunded: 63_000m, held: 0m, netRevenue: 18_000m, gmv: 126_000m);
+    }
+
+    [Theory]
+    [InlineData("RECOMMEND_REFUND", "RefundQueued", "RefundBuyer")]
+    [InlineData("RECOMMEND_REJECT_FRAUD", "Releasing", "ReleaseSeller")]
+    [InlineData(null, "RefundQueued", "RefundBuyer")]
+    public async Task Dispute_nobody_decided_in_72_hours_is_decided_by_the_system(
+        string? recommendation, string orderStatus, string resolution)
+    {
+        await DemoReady();
+        var order = await GateDemoCombo.Buy(f, await ListSingle(60_000m), buyAsBundle: false);
+        var dispute = await Report(order.Id);
+        Assert.Equal(order.Id, (Guid)(await f.Sql(f.Database.CoreConnection,
+            "SELECT escrow_id FROM disputes WHERE id=@d", ("d", dispute)))!);
+        // D4: the buyer's report window is the hold window.
+        Assert.Equal(true, await f.Sql(f.Database.CoreConnection,
+            "SELECT dispute_deadline = unlock_at FROM escrow_transactions WHERE id=@id", ("id", order.Id)));
+        await GateLogSays(dispute, recommendation);
+        await f.Sql(f.Database.CoreConnection,
+            "UPDATE disputes SET created_at = now() - interval '73 hours' WHERE id=@d", ("d", dispute));
+
+        Assert.Equal(1, await AutoResolver().RunOnceAsync());
+
+        Assert.Equal(orderStatus, await StatusOf(order.Id));
+        Assert.Equal(resolution, await f.Sql(f.Database.CoreConnection,
+            "SELECT resolution FROM disputes WHERE id=@d", ("d", dispute)));
+        Assert.Equal(true, await f.Sql(f.Database.CoreConnection,
+            "SELECT resolved_by_system FROM disputes WHERE id=@d", ("d", dispute)));
+        Assert.Equal(DisputeAutoResolution.SystemUserId, await f.Sql(f.Database.CoreConnection,
+            "SELECT resolved_by FROM disputes WHERE id=@d", ("d", dispute)));
+        Assert.Equal(false, await f.Sql(f.Database.CoreConnection,
+            "SELECT is_active FROM shadow_users WHERE id=@u", ("u", DisputeAutoResolution.SystemUserId)));
+        if (resolution == "ReleaseSeller")
+        {
+            // The seller is paid by the normal flow.
+            Assert.Equal(54_000m, await f.Sql(f.Database.CoreConnection,
+                "SELECT amount FROM payout_transactions WHERE escrow_id=@id", ("id", order.Id)));
+        }
+        else
+        {
+            await SendQueuedRefunds();
+            Assert.Equal("Refunded", await StatusOf(order.Id));
+        }
+    }
+
+    [Fact]
+    public async Task Dispute_waiting_48_hours_warns_admins_once_and_is_not_decided_yet()
+    {
+        await DemoReady();
+        var order = await GateDemoCombo.Buy(f, await ListSingle(60_000m), buyAsBundle: false);
+        var dispute = await Report(order.Id);
+        await GateLogSays(dispute, DisputeRecommendation.RecommendRefund);
+        await f.Sql(f.Database.CoreConnection,
+            "UPDATE disputes SET created_at = now() - interval '49 hours' WHERE id=@d", ("d", dispute));
+
+        Assert.Equal(0, await AutoResolver().RunOnceAsync());
+
+        Assert.Equal("Open", await f.Sql(f.Database.CoreConnection, "SELECT status FROM disputes WHERE id=@d", ("d", dispute)));
+        Assert.Equal("Disputed", await StatusOf(order.Id));
+        var escalatedAt = await f.Sql(f.Database.CoreConnection, "SELECT escalated_at FROM disputes WHERE id=@d", ("d", dispute));
+        Assert.IsType<DateTime>(escalatedAt);
+
+        // A second cycle does not warn again.
+        await AutoResolver().RunOnceAsync();
+        Assert.Equal(escalatedAt, await f.Sql(f.Database.CoreConnection, "SELECT escalated_at FROM disputes WHERE id=@d", ("d", dispute)));
+    }
+
+    [Fact]
+    public async Task Automatic_refund_that_cannot_be_paid_stays_open_for_staff()
+    {
+        await DemoReady();
+        var order = await GateDemoCombo.Buy(f, await ListSingle(60_000m), buyAsBundle: false);
+        var dispute = await Report(order.Id);
+        await GateLogSays(dispute, DisputeRecommendation.RecommendRefund);
+        await f.Sql(f.Database.CoreConnection,
+            "UPDATE disputes SET created_at = now() - interval '73 hours' WHERE id=@d", ("d", dispute));
+        // The buyer has no bank account anywhere, so the refund cannot be sent.
+        var buyer = Guid.Parse(ResaleFixture.OtherSeller);
+        var account = (string?)await f.Sql(f.Database.CoreConnection, "SELECT payout_account_number FROM shadow_users WHERE id=@b", ("b", buyer));
+        await f.Sql(f.Database.CoreConnection, "UPDATE shadow_users SET payout_account_number='' WHERE id=@b", ("b", buyer));
+        await f.Sql(f.Database.IdentityConnection,
+            "UPDATE user_bank_accounts SET \"BankAccountNumber\"='' WHERE \"UserId\"=@b", ("b", buyer));
+        try
+        {
+            Assert.Equal(0, await AutoResolver().RunOnceAsync());
+
+            Assert.Equal("Open", await f.Sql(f.Database.CoreConnection, "SELECT status FROM disputes WHERE id=@d", ("d", dispute)));
+            Assert.Equal("Disputed", await StatusOf(order.Id));
+            Assert.Contains("bank account", (string)(await f.Sql(f.Database.CoreConnection,
+                "SELECT auto_resolve_error FROM disputes WHERE id=@d", ("d", dispute)))!);
+        }
+        finally
+        {
+            // Not due any more, so later cycles of other scenarios leave it alone.
+            await f.Sql(f.Database.CoreConnection, "UPDATE disputes SET created_at = now() WHERE id=@d", ("d", dispute));
+            await f.Sql(f.Database.CoreConnection, "UPDATE shadow_users SET payout_account_number=@a WHERE id=@b",
+                ("a", account ?? ""), ("b", buyer));
+            await f.Sql(f.Database.IdentityConnection,
+                "UPDATE user_bank_accounts SET \"BankAccountNumber\"='0071009876543' WHERE \"UserId\"=@b", ("b", buyer));
+        }
+    }
+
+    private DisputeAutoResolveWorker AutoResolver() => new(
+        f.Core.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<DisputeAutoResolveWorker>.Instance);
+
+    /// <summary>Stops the harvest of the report and stores the given gate-log recommendation instead.</summary>
+    private async Task GateLogSays(Guid disputeId, string? recommendation)
+    {
+        await f.Sql(f.Database.CoreConnection,
+            "UPDATE outbox_messages SET processed_at = now() WHERE event_type = 'DisputeHarvestRequested' AND processed_at IS NULL");
+        await f.Sql(f.Database.CoreConnection,
+            "UPDATE disputes SET recommendation=@r, harvested_at=now() WHERE id=@d",
+            ("r", (object?)recommendation ?? DBNull.Value), ("d", disputeId));
     }
 
     private sealed record Money(decimal Inflow, decimal PaidOut, decimal Refunded, decimal Held, decimal NetRevenue);

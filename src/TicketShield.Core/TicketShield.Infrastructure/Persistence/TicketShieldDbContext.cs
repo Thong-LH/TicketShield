@@ -270,6 +270,7 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
             entity.Property(e => e.Resolution).HasConversion<string>();
             entity.Property(e => e.Recommendation).HasMaxLength(32);
             entity.Property(e => e.DisputedTicketCode).HasMaxLength(128);
+            entity.Property(e => e.AutoResolveError).HasMaxLength(500);
 
             entity.HasOne(e => e.Escrow)
                 .WithOne(es => es.Dispute)

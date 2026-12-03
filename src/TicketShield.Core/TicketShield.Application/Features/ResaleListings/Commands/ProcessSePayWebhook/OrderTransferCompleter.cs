@@ -183,6 +183,8 @@ public sealed class OrderTransferCompleter
             now,
             TimeSpan.FromSeconds(clocks.BufferSeconds));
         escrow.TransferredAt = now;
+        // D4: the buyer may report a problem until the money is due to the seller.
+        escrow.DisputeDeadline = escrow.UnlockAt;
         escrow.NewTicketCode = string.Join(",", issuedTickets.Select(t => t.NewCode));
         escrow.QrCodeData = string.Join(",", issuedTickets.Select(t => t.QrCodeData));
 

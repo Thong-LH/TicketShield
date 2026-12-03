@@ -41,6 +41,48 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
             throw new ForbiddenAccessException("You do not have permission to resolve this dispute.");
         }
 
+        return await ResolveAsync(
+            request,
+            new DisputeResolver(
+                userId,
+                _currentUser.Email ?? "staff@ticketshield.vn",
+                _currentUser.FullName ?? _currentUser.Role ?? "Moderator",
+                _currentUser.Role == "Admin" ? UserRole.Admin : UserRole.Moderator,
+                IsSystem: false),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// BR-D06: a dispute nobody decided within 72 hours is decided by the system through the same path
+    /// as a staff decision. The decision is recorded as the system's (ResolvedBy = system account,
+    /// ResolvedBySystem = true).
+    /// </summary>
+    public Task<ApiResponse<ResolveDisputeResponse>> ResolveAsSystemAsync(
+        Guid disputeId,
+        DisputeDecision decision,
+        string reason,
+        CancellationToken cancellationToken = default)
+    {
+        return ResolveAsync(
+            new ResolveDisputeCommand { DisputeId = disputeId, Decision = decision, Reason = reason },
+            new DisputeResolver(
+                DisputeAutoResolution.SystemUserId,
+                DisputeAutoResolution.SystemEmail,
+                DisputeAutoResolution.SystemName,
+                UserRole.Admin,
+                IsSystem: true),
+            cancellationToken);
+    }
+
+    private sealed record DisputeResolver(Guid Id, string Email, string FullName, UserRole Role, bool IsSystem);
+
+    private async Task<ApiResponse<ResolveDisputeResponse>> ResolveAsync(
+        ResolveDisputeCommand request,
+        DisputeResolver resolverInfo,
+        CancellationToken cancellationToken)
+    {
+        var userId = resolverInfo.Id;
+
         var dispute = await _db.Disputes
             .Include(row => row.Escrow)
                 .ThenInclude(escrow => escrow.Listing)
@@ -133,10 +175,10 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
             resolver = new ShadowUser
             {
                 Id = userId,
-                Email = _currentUser.Email ?? "staff@ticketshield.vn",
-                FullName = _currentUser.FullName ?? _currentUser.Role ?? "Moderator",
-                Role = _currentUser.Role == "Admin" ? UserRole.Admin : UserRole.Moderator,
-                IsActive = true,
+                Email = resolverInfo.Email,
+                FullName = resolverInfo.FullName,
+                Role = resolverInfo.Role,
+                IsActive = !resolverInfo.IsSystem,
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -145,6 +187,7 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
 
         dispute.AdminNotes = request.Reason.Trim();
         dispute.ResolvedBy = userId;
+        dispute.ResolvedBySystem = resolverInfo.IsSystem;
         dispute.ResolvedAt = now;
         dispute.UpdatedAt = now;
         dispute.Escrow.Status = nextEscrowStatus;

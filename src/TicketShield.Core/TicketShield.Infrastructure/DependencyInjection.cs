@@ -77,6 +77,11 @@ public static class DependencyInjection
         services.AddHostedService(provider => provider.GetRequiredService<Workers.PayoutOutboxDispatcher>());
         services.AddSingleton<Workers.DisputeHarvestWorker>();
         services.AddHostedService(provider => provider.GetRequiredService<Workers.DisputeHarvestWorker>());
+        // BR-D06: 48-hour warning and 72-hour automatic decision of open disputes (tests drive it by hand).
+        if (Workers.DisputeAutoResolveWorker.Enabled(configuration))
+        {
+            services.AddHostedService<Workers.DisputeAutoResolveWorker>();
+        }
 
         services.AddHostedService<Workers.AutomaticSettlementWorker>();
         services.AddHostedService<Workers.StuckSettlementWorker>();
