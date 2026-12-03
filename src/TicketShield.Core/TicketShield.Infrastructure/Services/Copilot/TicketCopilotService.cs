@@ -746,7 +746,7 @@ public class TicketCopilotService : ITicketCopilotService
         return new CopilotChatResponse
         {
             Reply = isVietnamese
-                ? "TicketShield là sàn chuyển nhượng vé an toàn: Người mua được cấp vé mới chính chủ 100% từ Ban tổ chức, tiền mua được bảo hiểm trong két an toàn và chỉ giải ngân sau khi sự kiện kết thúc."
+                ? "TicketShield là sàn chuyển nhượng vé an toàn: Người mua được cấp vé mới chính chủ 100% từ Ban tổ chức, tiền mua được giữ an toàn và chỉ giải ngân cho người bán sau 24 giờ kể từ lúc chuyển vé (hoặc sớm hơn khi người mua quét vé vào cổng)."
                 : "TicketShield is a secure resale ticket marketplace: Buyers receive official newly re-issued tickets, and funds are safely protected in escrow until event completion."
         };
     }
