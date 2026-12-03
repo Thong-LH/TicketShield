@@ -35,6 +35,13 @@ public interface ITicketShieldDbContext
     // Returns null when another instance holds the lock; dispose to release it.
     Task<IAsyncDisposable?> TryAcquireWorkerLockAsync(long lockKey, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Waits for an exclusive Postgres advisory lock on <paramref name="resource"/> (for example one SePay
+    /// payment code) and holds it until disposed. Like the worker lock it lives on its own connection, so the
+    /// caller's saves commit normally while other callers for the same resource wait. No-op off Postgres.
+    /// </summary>
+    Task<IAsyncDisposable> AcquireResourceLockAsync(string resource, CancellationToken cancellationToken = default);
+
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 

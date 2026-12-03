@@ -91,6 +91,10 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
             throw new BusinessRuleViolationException("Unable to find a valid payment reference (format TSXXXXXXXX) in transaction content.");
         }
 
+        // D5: two SePay calls for the same order (a retry racing the first call, or two transfers) run one
+        // after the other. Without this both could read "not processed yet" and both lock or refund the order.
+        await using var orderLock = await _dbContext.AcquireResourceLockAsync("sepay:order:" + paymentReference, cancellationToken);
+
         // 3. Find EscrowTransaction by PaymentReference
         var escrow = await _dbContext.EscrowTransactions
             .Include(e => e.Listing)

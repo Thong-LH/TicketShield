@@ -432,6 +432,36 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
         return null;
     }
 
+    public async Task<IAsyncDisposable> AcquireResourceLockAsync(string resource, CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational() || Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) != true)
+        {
+            return new DbContextTransactionProxy(null);
+        }
+
+        var lockKey = ResourceLockKey(resource);
+        var connection = new NpgsqlConnection(Database.GetConnectionString());
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+            await using var cmd = new NpgsqlCommand("SELECT pg_advisory_lock(@lockKey)", connection);
+            cmd.Parameters.AddWithValue("lockKey", lockKey);
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+            return new WorkerLock(connection, lockKey);
+        }
+        catch
+        {
+            NpgsqlConnection.ClearPool(connection);
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>Stable 64-bit advisory lock key for a resource name.</summary>
+    public static long ResourceLockKey(string resource)
+        => BitConverter.ToInt64(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes("ts:resource:" + resource)), 0);
+
     public async Task<T?> ReadCoreResaleRecordAsync<T>(string id, CancellationToken ct = default) where T : class
     {
         var row = await CoreResaleRecords.FindAsync([id], ct);
