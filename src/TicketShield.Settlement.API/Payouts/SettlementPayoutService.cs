@@ -45,17 +45,20 @@ public class SettlementPayoutService
     private readonly ISettlementGateway _gateway;
     private readonly ICorePayoutReporter _reporter;
     private readonly TimeSpan _firstWait;
+    private readonly ILogger<SettlementPayoutService>? _logger;
 
     public SettlementPayoutService(
         SettlementDbContext db,
         ISettlementGateway gateway,
         ICorePayoutReporter reporter,
-        TimeSpan? firstWait = null)
+        TimeSpan? firstWait = null,
+        ILogger<SettlementPayoutService>? logger = null)
     {
         _db = db;
         _gateway = gateway;
         _reporter = reporter;
         _firstWait = firstWait ?? TimeSpan.FromSeconds(1);
+        _logger = logger;
     }
 
     public static TimeSpan WaitAfterAttempt(int completedAttempts, TimeSpan first)
@@ -123,14 +126,25 @@ public class SettlementPayoutService
         var due = await _db.TransferOrders
             .Where(row => row.State == TransferState.Pending && row.NextAttemptAt != null && row.NextAttemptAt <= now)
             .ToListAsync(cancellationToken);
+        var done = 0;
         foreach (var order in due)
         {
-            await CallGatewayAsync(order, cancellationToken);
-            await DeliverReportIfReadyAsync(order, cancellationToken);
+            // B7: one payout that throws (bank client, report to Core) must not stop the others.
+            try
+            {
+                await CallGatewayAsync(order, cancellationToken);
+                await _db.SaveChangesAsync(cancellationToken);
+                await DeliverReportIfReadyAsync(order, cancellationToken);
+                done++;
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger?.LogError(ex, "Payout retry failed for EscrowId {EscrowId}; it is tried again next cycle.", order.EscrowId);
+            }
         }
 
         await _db.SaveChangesAsync(cancellationToken);
-        return due.Count;
+        return done;
     }
 
     public async Task<int> RedeliverReportsAsync(CancellationToken cancellationToken = default)
@@ -141,9 +155,16 @@ public class SettlementPayoutService
         var sent = 0;
         foreach (var order in pending)
         {
-            if (await DeliverReportIfReadyAsync(order, cancellationToken))
+            try
             {
-                sent++;
+                if (await DeliverReportIfReadyAsync(order, cancellationToken))
+                {
+                    sent++;
+                }
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger?.LogError(ex, "Report to Core failed for EscrowId {EscrowId}; it is sent again next cycle.", order.EscrowId);
             }
         }
 
