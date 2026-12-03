@@ -382,6 +382,10 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("recipient_name");
 
+                    b.Property<DateTimeOffset?>("RefundedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("refunded_at");
+
                     b.Property<int>("RetryCount")
                         .HasColumnType("integer")
                         .HasColumnName("retry_count");

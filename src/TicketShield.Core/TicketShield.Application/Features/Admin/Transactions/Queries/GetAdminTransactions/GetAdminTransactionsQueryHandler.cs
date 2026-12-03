@@ -106,7 +106,7 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
             DisputeDeadline = e.DisputeDeadline,
             DisputeWaived = e.DisputeWaived,
             DisputeWaivedAt = e.DisputeWaivedAt,
-            RefundedAt = e.Status == EscrowStatus.Refunded ? e.UpdatedAt : null,
+            RefundedAt = e.RefundedAt,
             CreatedAt = e.CreatedAt,
             UpdatedAt = e.UpdatedAt,
             PayoutId = e.PayoutTransaction?.Id,

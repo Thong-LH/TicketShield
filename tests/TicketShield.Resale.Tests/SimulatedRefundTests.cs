@@ -73,7 +73,11 @@ public class SimulatedRefundTests(ResaleFixture fixture) : IClassFixture<ResaleF
         var sent = Assert.Single(emails.Sent, m => m.To == "refund-buyer@example.invalid");
         Assert.Contains("TSREFUND01", sent.Body);
         await using var verify = new TicketShieldDbContext(options);
-        Assert.Equal(EscrowStatus.Refunded, (await verify.EscrowTransactions.SingleAsync(e => e.Id == escrowId)).Status);
+        var refunded = await verify.EscrowTransactions.SingleAsync(e => e.Id == escrowId);
+        Assert.Equal(EscrowStatus.Refunded, refunded.Status);
+        // The refund time is stored on its own column, so later edits to the row do not move it.
+        Assert.NotNull(refunded.RefundedAt);
+        Assert.Equal(refunded.UpdatedAt, refunded.RefundedAt);
     }
 
     private sealed class RecordingEmailService : TicketShield.Application.Common.Interfaces.IEmailService

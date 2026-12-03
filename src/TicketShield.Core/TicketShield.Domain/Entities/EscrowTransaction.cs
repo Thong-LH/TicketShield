@@ -29,6 +29,11 @@ public class EscrowTransaction : BaseEntity
     public bool InSettlementBuffer { get; set; }
     public bool DisputeWaived { get; set; }
     public DateTimeOffset? DisputeWaivedAt { get; set; }
+    /// <summary>
+    /// When the refund was completed (RefundQueued → Refunded). UpdatedAt can move later for other reasons,
+    /// so admin pages read the refund time from here.
+    /// </summary>
+    public DateTimeOffset? RefundedAt { get; set; }
     public int RetryCount { get; set; }
     public string? NewTicketCode { get; set; }
     public string? QrCodeData { get; set; }

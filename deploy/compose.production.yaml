@@ -208,6 +208,8 @@ services:
       Organizer__BaseUrl: http://mock-organizer-api:5001
       Settlement__BaseUrl: http://settlement-api:5005
       Settlement__SharedSecret: ${SETTLEMENT_SHARED_SECRET:?Set SETTLEMENT_SHARED_SECRET in deploy/.env}
+      # Approved refunds are simulated like payouts (no real bank); the worker moves RefundQueued to Refunded.
+      Refunds__SimulateQueuedRefunds: "true"
       DisputeEvidence__StoragePath: /app/data/dispute-evidence
       Cloudinary__CloudName: ${CLOUDINARY_CLOUD_NAME:-}
       Cloudinary__ApiKey: ${CLOUDINARY_API_KEY:-}

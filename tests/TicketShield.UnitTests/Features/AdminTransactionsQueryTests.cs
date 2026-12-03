@@ -88,6 +88,25 @@ public class AdminTransactionsQueryTests
     }
 
     [Fact]
+    public async Task Handle_RefundedAt_IsTheRefundTimeNotTheLastUpdate()
+    {
+        await using var db = CreateDb();
+        await SeedSampleDataAsync(db);
+
+        var refundedAt = DateTimeOffset.UtcNow.AddDays(-2);
+        var refunded = db.EscrowTransactions.Single(e => e.Status == EscrowStatus.Refunded);
+        refunded.RefundedAt = refundedAt;
+        refunded.UpdatedAt = DateTimeOffset.UtcNow; // the row was touched again later for another reason
+        await db.SaveChangesAsync();
+
+        var handler = new GetAdminTransactionsQueryHandler(db);
+        var items = (await handler.Handle(new GetAdminTransactionsQuery(), CancellationToken.None)).Data!.Transactions.Items;
+
+        Assert.Equal(refundedAt, items.Single(i => i.Status == EscrowStatus.Refunded).RefundedAt);
+        Assert.All(items.Where(i => i.Status != EscrowStatus.Refunded), i => Assert.Null(i.RefundedAt));
+    }
+
+    [Fact]
     public async Task Handle_SummaryCountsEveryPage_NotOnlyTheCurrentOne()
     {
         await using var db = CreateDb();

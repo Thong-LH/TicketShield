@@ -63,6 +63,7 @@ public sealed class SimulatedRefundWorker(IServiceScopeFactory scopes, ILogger<S
             var changed = await db.EscrowTransactions
                 .Where(e => e.Id == escrow.Id && e.Status == EscrowStatus.RefundQueued)
                 .ExecuteUpdateAsync(set => set.SetProperty(e => e.Status, EscrowStatus.Refunded)
+                    .SetProperty(e => e.RefundedAt, (DateTimeOffset?)now)
                     .SetProperty(e => e.UpdatedAt, now), ct);
             if (changed == 0) continue;
             refunded++;

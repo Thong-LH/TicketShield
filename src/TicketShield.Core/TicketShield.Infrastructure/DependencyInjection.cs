@@ -72,7 +72,10 @@ public static class DependencyInjection
 
         // Auto-Release Expired 10-Minute Listing Holds (BE-CORE-3.1.5 / BE-CORE-5.2.3)
         services.AddHostedService<Workers.ExpiredHoldReleaseWorker>();
-        if (environment?.IsDevelopment() == true && configuration.GetValue<bool>("Refunds:SimulateQueuedRefunds"))
+        // Refunds are simulated the same way payouts are: no real bank call, so the worker runs in every
+        // environment. Without it an approved refund stays RefundQueued forever. On unless the flag says
+        // false (tests that drive refunds by hand turn it off).
+        if (configuration.GetValue<bool?>("Refunds:SimulateQueuedRefunds") ?? true)
         {
             services.AddHostedService<Workers.SimulatedRefundWorker>();
         }
