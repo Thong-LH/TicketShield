@@ -82,7 +82,9 @@ public class GetAdminPlatformAnalyticsQueryHandler : IRequestHandler<GetAdminPla
         var totalUsers = await _dbContext.ShadowUsers.CountAsync(cancellationToken);
         var activeUsers = await _dbContext.ShadowUsers.CountAsync(u => u.IsActive, cancellationToken);
 
+        // Buyers = people whose money arrived; an unpaid hold is not a purchase.
         var buyerIds = await escrowQuery
+            .Where(EscrowMoneyBuckets.IsInflow)
             .Select(e => e.BuyerId)
             .Distinct()
             .ToListAsync(cancellationToken);
@@ -137,12 +139,20 @@ public class GetAdminPlatformAnalyticsQueryHandler : IRequestHandler<GetAdminPla
             .AsNoTracking()
             .ToListAsync(cancellationToken);
 
-        var listingsWithEscrows = await listingQuery
-            .Include(l => l.EscrowTransactions)
-            .ToListAsync(cancellationToken);
-
-        var listingsByEvent = listingsWithEscrows
+        var listingsByEvent = (await listingQuery.ToListAsync(cancellationToken))
             .GroupBy(l => l.EventId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        // Money and sold tickets per event come from the same orders, with the same order-date filter, as the
+        // money cards, so the revenue column adds up to Net revenue and the volume column to GMV.
+        var ordersByEvent = (await escrowQuery
+                .Where(EscrowMoneyBuckets.IsInflow)
+                .Include(e => e.PayoutTransaction)
+                .Include(e => e.Dispute)
+                .Include(e => e.EscrowListings)
+                .Include(e => e.Listing)
+                .ToListAsync(cancellationToken))
+            .GroupBy(o => o.Listing.EventId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
         var eventAnalyticsList = new List<EventTransactionAnalyticsDto>();
@@ -151,17 +161,14 @@ public class GetAdminPlatformAnalyticsQueryHandler : IRequestHandler<GetAdminPla
             listingsByEvent.TryGetValue(ev.Id, out var listings);
             listings ??= new List<ResaleListing>();
 
+            ordersByEvent.TryGetValue(ev.Id, out var orders);
+            orders ??= new List<EscrowTransaction>();
+
             var totalEventListings = listings.Count;
-            var totalSold = listings.Count(l => l.ListingStatus == ListingStatus.Sold);
             var totalAvailable = listings.Count(l => l.ListingStatus == ListingStatus.Verified);
-
-            var successfulEscrows = listings
-                .SelectMany(l => l.EscrowTransactions)
-                .Where(es => es.Status == EscrowStatus.Released)
-                .ToList();
-
-            var gmv = successfulEscrows.Sum(es => es.TotalBuyerPaid);
-            var revenue = successfulEscrows.Sum(es => es.BuyerFee + es.SellerFee);
+            var totalSold = orders.Where(o => SoldStatuses.Contains(o.Status)).Sum(TicketCount);
+            var gmv = orders.Where(o => o.Status == EscrowStatus.Released).Sum(o => OrderMoney.Split(o).In);
+            var revenue = orders.Sum(o => OrderMoney.Split(o).Revenue);
 
             eventAnalyticsList.Add(new EventTransactionAnalyticsDto
             {
@@ -194,5 +201,17 @@ public class GetAdminPlatformAnalyticsQueryHandler : IRequestHandler<GetAdminPla
 
         return ApiResponse<AdminPlatformAnalyticsResponseDto>.SuccessResponse(response, "Platform revenue and ticket inventory analytics retrieved successfully.");
     }
+
+    /// <summary>Paid orders whose tickets stay with the buyer (a refund, queued or done, takes them back).</summary>
+    private static readonly EscrowStatus[] SoldStatuses =
+        [EscrowStatus.Locked, EscrowStatus.Releasing, EscrowStatus.Disputed, EscrowStatus.Released];
+
+    /// <summary>
+    /// Tickets in one order: its link rows (a combo has one per ticket, and a ticket split into a child order
+    /// moves its link there). An older order without links counts its ticket codes, at least one.
+    /// </summary>
+    private static int TicketCount(EscrowTransaction order) => order.EscrowListings.Count > 0
+        ? order.EscrowListings.Count
+        : Math.Max(1, Disputes.ComboOrderSplitter.SplitCodes(order.NewTicketCode).Count);
 }
 

@@ -104,7 +104,8 @@ public class AdminAnalyticsQueryTests
         var event1Stats = eventAnalytics.FirstOrDefault(e => e.EventName == "Monsoon Music Festival");
         Assert.NotNull(event1Stats);
         Assert.Equal(2, event1Stats.TotalListings);
-        Assert.Equal(1, event1Stats.TotalTicketsSold);
+        // escrow1 (Released) and escrow2 (Locked: transferred, money in the 24h hold) both sold a ticket.
+        Assert.Equal(2, event1Stats.TotalTicketsSold);
         Assert.Equal(1, event1Stats.TotalTicketsAvailable);
         Assert.Equal(105_000m, event1Stats.TotalTransactionVolume);
         Assert.Equal(10_000m, event1Stats.TotalPlatformRevenue);
@@ -237,6 +238,84 @@ public class AdminAnalyticsQueryTests
 
         var day = Assert.Single(result.Data!.DailyRevenue);
         Assert.Equal("2026-11-14", day.Date);
+    }
+
+    [Fact]
+    public async Task Handle_EventTable_AddsUpToTheMoneyCardsInsideTheDateRange()
+    {
+        await using var db = CreateDb();
+        await AdminMoneyTestData.SeedAsync(db, new DateTimeOffset(2026, 11, 13, 3, 0, 0, TimeSpan.Zero));
+        await AdminMoneyTestData.SeedAsync(db, new DateTimeOffset(2026, 11, 14, 3, 0, 0, TimeSpan.Zero));
+        await AdminMoneyTestData.SeedPartlyRefundedComboAsync(
+            db, new DateTimeOffset(2026, 11, 15, 3, 0, 0, TimeSpan.Zero), EscrowStatus.Refunded);
+
+        foreach (var from in new DateTimeOffset?[] { null, new DateTimeOffset(2026, 11, 14, 0, 0, 0, TimeSpan.Zero) })
+        {
+            var result = await new GetAdminPlatformAnalyticsQueryHandler(db)
+                .Handle(new GetAdminPlatformAnalyticsQuery { FromDate = from }, CancellationToken.None);
+            var revenue = result.Data!.Revenue;
+            var events = result.Data.EventTransactions;
+
+            Assert.Equal(revenue.TotalNetRevenue, events.Sum(e => e.TotalPlatformRevenue));
+            Assert.Equal(revenue.TotalGmv, events.Sum(e => e.TotalTransactionVolume));
+        }
+    }
+
+    [Fact]
+    public async Task Handle_EventTable_SoldLeavesOutRefundedTicketsAndBuyersNeedMoneyIn()
+    {
+        await using var db = CreateDb();
+        await AdminMoneyTestData.SeedAsync(db, DateTimeOffset.UtcNow.AddHours(-3));
+        // Someone who only held a ticket and never paid is not a buyer.
+        var holder = new ShadowUser { Id = Guid.NewGuid(), FullName = "Hold Only", Email = "hold.only@test.local" };
+        db.ShadowUsers.Add(holder);
+        var pending = await db.EscrowTransactions.SingleAsync(e => e.PaymentReference == "PAY-MONEY-PENDING");
+        pending.BuyerId = holder.Id;
+        await db.SaveChangesAsync();
+
+        var result = await new GetAdminPlatformAnalyticsQueryHandler(db)
+            .Handle(new GetAdminPlatformAnalyticsQuery(), CancellationToken.None);
+
+        var row = Assert.Single(result.Data!.EventTransactions, e => e.EventName == "Money Concert");
+        // Released, Locked and Disputed keep their ticket; Refunded and RefundQueued give it back; unpaid holds never had it.
+        Assert.Equal(3, row.TotalTicketsSold);
+        Assert.Equal(1, result.Data.Users.TotalBuyers);
+    }
+
+    [Fact]
+    public async Task Handle_EventTable_CountsEachComboTicketOnce_AfterASplit()
+    {
+        await using var db = CreateDb();
+        var parent = await AdminMoneyTestData.SeedPartlyRefundedComboAsync(
+            db, DateTimeOffset.UtcNow.AddHours(-3), EscrowStatus.Locked);
+        var eventId = (await db.ResaleListings.SingleAsync(l => l.Id == parent.ListingId)).EventId;
+        var tierId = (await db.ResaleListings.SingleAsync(l => l.Id == parent.ListingId)).TierId;
+        ResaleListing Ticket() => new()
+        {
+            Id = Guid.NewGuid(), EventId = eventId, TierId = tierId, SellerId = parent.SellerId,
+            OriginalTicketCode = "TCK-" + Guid.NewGuid().ToString("N")[..6], ResalePrice = 50_000m,
+            ListingStatus = ListingStatus.Sold
+        };
+        // Three tickets: two stay on the parent, one moved to a child order that is still disputed.
+        var kept = new[] { Ticket(), Ticket() };
+        var moved = Ticket();
+        var child = new EscrowTransaction
+        {
+            Id = Guid.NewGuid(), ListingId = moved.Id, BuyerId = parent.BuyerId, SellerId = parent.SellerId,
+            Status = EscrowStatus.Disputed, TotalBuyerPaid = 52_500m, PaymentReference = parent.PaymentReference + "-1",
+            CreatedAt = parent.CreatedAt
+        };
+        db.ResaleListings.AddRange(kept.Append(moved));
+        db.EscrowTransactions.Add(child);
+        db.EscrowTransactionListings.AddRange(kept
+            .Select(l => new EscrowTransactionListing { Id = Guid.NewGuid(), EscrowId = parent.Id, ListingId = l.Id })
+            .Append(new EscrowTransactionListing { Id = Guid.NewGuid(), EscrowId = child.Id, ListingId = moved.Id }));
+        await db.SaveChangesAsync();
+
+        var result = await new GetAdminPlatformAnalyticsQueryHandler(db)
+            .Handle(new GetAdminPlatformAnalyticsQuery(), CancellationToken.None);
+
+        Assert.Equal(3, result.Data!.EventTransactions.Sum(e => e.TotalTicketsSold));
     }
 
     private static TicketShieldDbContext CreateDb()
