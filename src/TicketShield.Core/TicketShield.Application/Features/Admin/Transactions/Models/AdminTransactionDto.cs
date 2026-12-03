@@ -37,6 +37,27 @@ public class AdminTransactionDto
     public decimal TotalBuyerPaid { get; set; }
     public decimal NetSellerPayout { get; set; }
 
+    // Where the money of this order is now, split by OrderMoney like the summary cards, so
+    // MoneyIn = MoneyPaidOut + MoneyRefunded + MoneyHeld + MoneyRevenue and the rows add up to the cards.
+
+    /// <summary>What the buyer paid, once that money reached the platform. 0 for Pending, Expired and Cancelled.</summary>
+    public decimal MoneyIn { get; set; }
+
+    /// <summary>Paid to the seller: the payout amount when the payout is Success, otherwise 0.</summary>
+    public decimal MoneyPaidOut { get; set; }
+
+    /// <summary>
+    /// Given back to the buyer on a Refunded order: the refund of the approved dispute, otherwise the whole payment.
+    /// 0 while the refund has not been sent.
+    /// </summary>
+    public decimal MoneyRefunded { get; set; }
+
+    /// <summary>Still on the platform while the order is open (Locked, Releasing, Disputed, RefundQueued, TransferNeedsReview).</summary>
+    public decimal MoneyHeld { get; set; }
+
+    /// <summary>Kept by the platform once the order is closed (Released or Refunded).</summary>
+    public decimal MoneyRevenue { get; set; }
+
     // References
     public string? PaymentReference { get; set; }
     public string? BankTransactionReference { get; set; }
@@ -72,5 +93,11 @@ public class AdminTransactionDto
     public Guid? DisputeId { get; set; }
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public DisputeStatus? DisputeStatus { get; set; }
+
+    /// <summary>
+    /// Refund the moderator approved for the buyer (dispute resolved with RefundBuyer), null when no refund was
+    /// approved. Tells what a RefundQueued order is waiting to send back.
+    /// </summary>
+    public decimal? DisputeRefundAmount { get; set; }
 }
 

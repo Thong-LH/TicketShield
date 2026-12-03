@@ -219,6 +219,76 @@ public class AdminTransactionsQueryTests
     }
 
     [Fact]
+    public async Task Handle_EachRow_SplitsItsMoneyLikeTheSummary()
+    {
+        await using var db = CreateDb();
+        await AdminMoneyTestData.SeedAsync(db, DateTimeOffset.UtcNow.AddHours(-3));
+
+        var data = (await new GetAdminTransactionsQueryHandler(db)
+            .Handle(new GetAdminTransactionsQuery(), CancellationToken.None)).Data!;
+        var rows = data.Transactions.Items;
+
+        Assert.All(rows, row =>
+            Assert.Equal(row.MoneyIn, row.MoneyPaidOut + row.MoneyRefunded + row.MoneyHeld + row.MoneyRevenue));
+        Assert.Equal(data.Summary.TotalInflowAmount, rows.Sum(row => row.MoneyIn));
+        Assert.Equal(data.Summary.TotalPayoutCompletedAmount, rows.Sum(row => row.MoneyPaidOut));
+        Assert.Equal(data.Summary.TotalRefundedAmount, rows.Sum(row => row.MoneyRefunded));
+        Assert.Equal(data.Summary.TotalEscrowLockedAmount, rows.Sum(row => row.MoneyHeld));
+        Assert.Equal(data.Summary.TotalNetRevenue, rows.Sum(row => row.MoneyRevenue));
+
+        var released = rows.Single(row => row.Status == EscrowStatus.Released);
+        Assert.Equal(
+            (1_050_000m, 950_000m, 0m, 0m, 100_000m),
+            (released.MoneyIn, released.MoneyPaidOut, released.MoneyRefunded, released.MoneyHeld, released.MoneyRevenue));
+        // Its dispute was rejected, so no refund was approved.
+        Assert.Null(released.DisputeRefundAmount);
+
+        var locked = rows.Single(row => row.Status == EscrowStatus.Locked);
+        Assert.Equal((525_000m, 525_000m, 0m), (locked.MoneyIn, locked.MoneyHeld, locked.MoneyRevenue));
+
+        // The buyer never paid these two: nothing came in.
+        Assert.All(
+            rows.Where(row => row.Status is EscrowStatus.Pending or EscrowStatus.Expired),
+            row => Assert.Equal(
+                (0m, 0m, 0m, 0m, 0m),
+                (row.MoneyIn, row.MoneyPaidOut, row.MoneyRefunded, row.MoneyHeld, row.MoneyRevenue)));
+    }
+
+    [Fact]
+    public async Task Handle_RefundedCombo_RowShowsTheRefundAndTheFeesKept()
+    {
+        await using var db = CreateDb();
+        await AdminMoneyTestData.SeedPartlyRefundedComboAsync(db, DateTimeOffset.UtcNow.AddHours(-3), EscrowStatus.Refunded);
+
+        var row = Assert.Single((await new GetAdminTransactionsQueryHandler(db)
+            .Handle(new GetAdminTransactionsQuery(), CancellationToken.None)).Data!.Transactions.Items);
+
+        Assert.Equal(AdminMoneyTestData.ComboPaid, row.MoneyIn);
+        Assert.Equal(AdminMoneyTestData.ComboPaidOut, row.MoneyPaidOut);
+        Assert.Equal(AdminMoneyTestData.ComboRefund, row.MoneyRefunded);
+        Assert.Equal(0m, row.MoneyHeld);
+        Assert.Equal(AdminMoneyTestData.ComboKept, row.MoneyRevenue);
+        Assert.Equal(AdminMoneyTestData.ComboRefund, row.DisputeRefundAmount);
+    }
+
+    [Fact]
+    public async Task Handle_RefundQueuedCombo_RowHoldsTheRestAndShowsTheApprovedRefund()
+    {
+        await using var db = CreateDb();
+        await AdminMoneyTestData.SeedPartlyRefundedComboAsync(db, DateTimeOffset.UtcNow.AddHours(-3), EscrowStatus.RefundQueued);
+
+        var row = Assert.Single((await new GetAdminTransactionsQueryHandler(db)
+            .Handle(new GetAdminTransactionsQuery(), CancellationToken.None)).Data!.Transactions.Items);
+
+        // Nothing is refunded until the refund is sent; the drawer reads what it waits for from DisputeRefundAmount.
+        Assert.Equal(AdminMoneyTestData.ComboPaidOut, row.MoneyPaidOut);
+        Assert.Equal(0m, row.MoneyRefunded);
+        Assert.Equal(AdminMoneyTestData.ComboPaid - AdminMoneyTestData.ComboPaidOut, row.MoneyHeld);
+        Assert.Equal(0m, row.MoneyRevenue);
+        Assert.Equal(AdminMoneyTestData.ComboRefund, row.DisputeRefundAmount);
+    }
+
+    [Fact]
     public async Task Handle_InDispute_CountsOnlyEscrowsStillDisputed()
     {
         await using var db = CreateDb();

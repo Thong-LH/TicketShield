@@ -250,6 +250,20 @@ public sealed class AdminMoneyScenarioTests(ResaleFixture f) : IClassFixture<Res
         var summary = page.Data!.Summary;
         // The trend chart is built from the same orders, so its days add up to Net revenue.
         Assert.Equal(revenue.TotalNetRevenue, analytics.Data.DailyRevenue.Sum(day => day.NetRevenue));
+
+        // Each row of the table splits its own money the same way, so the rows add up to the cards.
+        var rows = page.Data.Transactions.Items;
+        Assert.All(rows, row =>
+            Assert.Equal(row.MoneyIn, row.MoneyPaidOut + row.MoneyRefunded + row.MoneyHeld + row.MoneyRevenue));
+        if (page.Data.Transactions.TotalCount == rows.Count)
+        {
+            Assert.Equal(
+                new Money(summary.TotalInflowAmount, summary.TotalPayoutCompletedAmount, summary.TotalRefundedAmount,
+                    summary.TotalEscrowLockedAmount, summary.TotalNetRevenue),
+                new Money(rows.Sum(row => row.MoneyIn), rows.Sum(row => row.MoneyPaidOut), rows.Sum(row => row.MoneyRefunded),
+                    rows.Sum(row => row.MoneyHeld), rows.Sum(row => row.MoneyRevenue)));
+        }
+
         return (
             new Money(revenue.TotalInflow, revenue.TotalPayout, revenue.TotalRefundedAmount, revenue.TotalHeldInEscrow, revenue.TotalNetRevenue),
             new Money(summary.TotalInflowAmount, summary.TotalPayoutCompletedAmount, summary.TotalRefundedAmount,
