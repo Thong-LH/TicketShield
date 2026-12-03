@@ -162,7 +162,8 @@ public class PayoutReportApplier : IPayoutReportApplier
             var grossPrice = payout.Amount + sellerFee;
             var eventName = escrow.Listing?.Event?.Name ?? "TicketShield Event Ticket";
             var tierName = escrow.Listing?.Tier?.TierName ?? "Standard Pass";
-            var ticketCode = escrow.Listing?.OriginalTicketCode ?? escrow.NewTicketCode ?? "N/A";
+            // Seller's own code only: the buyer's new code (NewTicketCode) must never reach the seller.
+            var ticketCode = await SellerTicketCodesAsync(escrow, cancellationToken);
             var displayName = !string.IsNullOrWhiteSpace(sellerName)
                 ? sellerName
                 : (payout.RecipientAccountName ?? "Valued Customer");
@@ -196,6 +197,22 @@ public class PayoutReportApplier : IPayoutReportApplier
         {
             _logger.LogError(ex, "Failed to send payout statement email for EscrowId {EscrowId}", escrow.Id);
         }
+    }
+
+    private async Task<string> SellerTicketCodesAsync(EscrowTransaction escrow, CancellationToken cancellationToken)
+    {
+        var codes = await _db.EscrowTransactionListings
+            .AsNoTracking()
+            .Where(link => link.EscrowId == escrow.Id)
+            .Select(link => link.Listing.OriginalTicketCode)
+            .ToListAsync(cancellationToken);
+        codes = codes.Where(code => !string.IsNullOrWhiteSpace(code)).Distinct().OrderBy(code => code).ToList();
+        if (codes.Count > 0)
+        {
+            return string.Join(", ", codes);
+        }
+
+        return string.IsNullOrWhiteSpace(escrow.Listing?.OriginalTicketCode) ? "N/A" : escrow.Listing.OriginalTicketCode;
     }
 
     private async Task<(string Email, string FullName)?> TrySyncSellerEmailFromIdentityAsync(Guid sellerId, CancellationToken cancellationToken)

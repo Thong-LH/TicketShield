@@ -519,7 +519,7 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
                 },
                 "Transaction requires review (TransferNeedsReview): Ticket transferred at Organizer but database save failed. Data preserved for recovery worker.");
         }
-        await TrySendLockEmailsAsync(escrow, issuedTickets, cancellationToken);
+        await TrySendLockEmailsAsync(escrow, listingsToTransfer, issuedTickets, cancellationToken);
 
         if (_paymentNotifier != null)
         {
@@ -572,6 +572,7 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
 
     private async Task TrySendLockEmailsAsync(
         EscrowTransaction escrow,
+        IReadOnlyList<ResaleListing> soldListings,
         IReadOnlyList<IssuedTicket> issuedTickets,
         CancellationToken cancellationToken)
     {
@@ -618,9 +619,9 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
                     cancellationToken);
             }
 
-            var originalTicketCodes = escrow.BundleId.HasValue
-                ? string.Join(", ", issuedTickets.Select(t => t.NewCode))
-                : escrow.Listing.OriginalTicketCode;
+            // The seller only ever sees their own old codes. The new codes belong to the buyer: whoever
+            // holds one can walk through the gate with it, and a gate scan pays the seller at once.
+            var originalTicketCodes = SellerTicketCodes(escrow, soldListings);
 
             var sellerHtml = _emailTemplates.GetSellerEscrowLockedEmailHtml(
                 escrow.Seller.FullName,
@@ -639,6 +640,18 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
         {
             _logger?.LogWarning(ex, "Failed to send escrow confirmation emails for EscrowId {EscrowId}", escrow.Id);
         }
+    }
+
+    /// <summary>The seller's own original ticket codes for the tickets sold in this order, never the buyer's new codes.</summary>
+    public static string SellerTicketCodes(EscrowTransaction escrow, IReadOnlyList<ResaleListing> soldListings)
+    {
+        var codes = soldListings
+            .Select(l => l.OriginalTicketCode)
+            .Where(code => !string.IsNullOrWhiteSpace(code))
+            .ToList();
+        return codes.Count > 0
+            ? string.Join(", ", codes)
+            : escrow.Listing?.OriginalTicketCode ?? string.Empty;
     }
 
     private async Task TrySendLatePaymentEmailAsync(EscrowTransaction escrow, decimal transferAmount, CancellationToken cancellationToken)

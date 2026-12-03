@@ -712,6 +712,56 @@ public class ProcessSePayWebhookCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_BundlePayment_SellerEmailShowsOnlyTheSellersOwnOldCodes()
+    {
+        var (context, anchorListing, escrow) = CreateTestFixture("TSBUNDLE09", 1100_000m);
+        var bundleId = Guid.NewGuid();
+        anchorListing.BundleId = bundleId;
+        escrow.BundleId = bundleId;
+        var childTicket = new Ticket
+        {
+            Id = Guid.NewGuid(), TicketCode = "TCKCHILD9", EventId = anchorListing.EventId, TierId = anchorListing.TierId,
+            CurrentOwnerId = anchorListing.SellerId, OriginalPrice = 500_000m, Status = TicketStatus.LockedForResale
+        };
+        context.Tickets.Add(childTicket);
+        context.ResaleListings.Add(new ResaleListing
+        {
+            Id = Guid.NewGuid(), EventId = anchorListing.EventId, TierId = anchorListing.TierId, SellerId = anchorListing.SellerId,
+            TicketId = childTicket.Id, Ticket = childTicket, OriginalTicketCode = "TCKCHILD9", OriginalPrice = 500_000m,
+            ResalePrice = 500_000m, ListingStatus = ListingStatus.Transacting, BundleId = bundleId, IsBundleAllOrNothing = true
+        });
+        await context.SaveChangesAsync();
+        var email = new Mock<IEmailService>();
+        var templates = new Mock<IEmailTemplateService>();
+        templates.Setup(t => t.GetBuyerTicketIssuedEmailHtml(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<decimal>())).Returns("<p>buyer</p>");
+        string? sellerCodes = null;
+        templates.Setup(t => t.GetSellerEscrowLockedEmailHtml(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<decimal>(), It.IsAny<string>()))
+            .Callback<string, string, string, string, decimal, string>((_, _, codes, _, _, _) => sellerCodes = codes)
+            .Returns("<p>seller</p>");
+        var handler = new ProcessSePayWebhookCommandHandler(context, templates.Object, email.Object);
+
+        await handler.Handle(new ProcessSePayWebhookCommand(new SePayWebhookRequest
+        {
+            Id = 10029, TransferType = "in", TransferAmount = 1100_000m, Content = "TSBUNDLE09", ReferenceCode = "FTBUNDLE09"
+        }), CancellationToken.None);
+
+        var stored = await context.EscrowTransactions.FindAsync(escrow.Id);
+        Assert.Equal(EscrowStatus.Locked, stored!.Status);
+        Assert.NotNull(sellerCodes);
+        Assert.Contains("TCK12345", sellerCodes);
+        Assert.Contains("TCKCHILD9", sellerCodes);
+        foreach (var buyerCode in stored.NewTicketCode!.Split(','))
+        {
+            Assert.DoesNotContain(buyerCode, sellerCodes);
+        }
+    }
+
+    [Fact]
     public async Task Handle_LatePaymentWebhook_WithBundle_ShouldQueueRefundAndMarkAllListingsVerified()
     {
         // Arrange
