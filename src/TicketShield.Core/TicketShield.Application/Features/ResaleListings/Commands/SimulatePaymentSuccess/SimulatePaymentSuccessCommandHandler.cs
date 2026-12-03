@@ -12,11 +12,13 @@ public class SimulatePaymentSuccessCommandHandler : IRequestHandler<SimulatePaym
 {
     private readonly ITicketShieldDbContext _dbContext;
     private readonly IMediator _mediator;
+    private readonly ICurrentUserService? _currentUser;
 
-    public SimulatePaymentSuccessCommandHandler(ITicketShieldDbContext dbContext, IMediator mediator)
+    public SimulatePaymentSuccessCommandHandler(ITicketShieldDbContext dbContext, IMediator mediator, ICurrentUserService? currentUser = null)
     {
         _dbContext = dbContext;
         _mediator = mediator;
+        _currentUser = currentUser;
     }
 
     public async Task<ApiResponse<ProcessSePayWebhookResponse>> Handle(SimulatePaymentSuccessCommand request, CancellationToken cancellationToken)
@@ -39,11 +41,18 @@ public class SimulatePaymentSuccessCommandHandler : IRequestHandler<SimulatePaym
             throw new BadRequestException("No pending payment reservation session found for this ticket.");
         }
 
+        // D11: only the buyer holding this order can pretend to pay for it.
+        if (_currentUser?.UserId is not { } userId || userId != escrow.BuyerId)
+        {
+            throw new ForbiddenAccessException("Only the buyer holding this ticket can simulate its payment.");
+        }
+
         var payload = new SePayWebhookRequest
         {
             Id = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             Gateway = "DEV_MOCK_SEPAY",
-            TransactionDate = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm:ss"),
+            // SePay sends Vietnam local time.
+            TransactionDate = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).ToString("yyyy-MM-dd HH:mm:ss"),
             AccountNumber = "TICKETSHIELD_ESCROW",
             Content = escrow.PaymentReference,
             TransferType = "in",
@@ -53,6 +62,7 @@ public class SimulatePaymentSuccessCommandHandler : IRequestHandler<SimulatePaym
             Description = $"Simulated successful payment for reference {escrow.PaymentReference}"
         };
 
-        return await _mediator.Send(new ProcessSePayWebhookCommand(payload), cancellationToken);
+        // Flagged as simulated: not checked with SePay (D15), marked on the ledger and in the admin figures.
+        return await _mediator.Send(new ProcessSePayWebhookCommand(payload) { IsSimulated = true }, cancellationToken);
     }
 }

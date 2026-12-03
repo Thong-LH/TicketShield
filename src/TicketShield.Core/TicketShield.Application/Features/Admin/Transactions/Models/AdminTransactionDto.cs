@@ -61,6 +61,8 @@ public class AdminTransactionDto
     // References
     public string? PaymentReference { get; set; }
     public string? BankTransactionReference { get; set; }
+    /// <summary>D11: paid with the dev "simulate payment" button (bank reference SIM_...), not real money.</summary>
+    public bool IsSimulated { get; set; }
 
     // Status & Milestones (enum trả dạng chữ, giống các API cũ)
     [JsonConverter(typeof(JsonStringEnumConverter))]

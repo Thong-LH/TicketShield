@@ -85,6 +85,7 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
                 MoneyRevenue = money.Revenue,
                 PaymentReference = e.PaymentReference,
                 BankTransactionReference = e.BankTransactionReference,
+                IsSimulated = e.BankTransactionReference != null && e.BankTransactionReference.StartsWith("SIM_"),
                 Status = e.Status,
                 InSettlementBuffer = e.InSettlementBuffer,
                 TransferredAt = e.TransferredAt,
