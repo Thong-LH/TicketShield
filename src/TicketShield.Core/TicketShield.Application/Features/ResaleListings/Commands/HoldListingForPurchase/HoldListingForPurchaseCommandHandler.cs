@@ -241,7 +241,9 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 {
                     Id = Guid.NewGuid(),
                     EscrowId = escrow.Id,
-                    ListingId = listing.Id
+                    ListingId = listing.Id,
+                    BuyerFee = escrow.BuyerFee,
+                    SellerFee = escrow.SellerFee
                 });
             }
 
@@ -577,6 +579,8 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             decimal totalBuyerPaid = 0m;
             decimal totalNetSellerPayout = 0m;
             var bundleItems = new List<BundleHeldItemDto>();
+            // A7: each ticket's own fees, stored on the order's link rows.
+            var ticketFees = new Dictionary<Guid, (decimal BuyerFee, decimal SellerFee)>();
 
             foreach (var listing in selectedListings)
             {
@@ -586,6 +590,7 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 totalSellerFee += feeResult.SellerFee;
                 totalBuyerPaid += feeResult.TotalBuyerPaid;
                 totalNetSellerPayout += feeResult.NetSellerPayout;
+                ticketFees[listing.Id] = (feeResult.BuyerFee, feeResult.SellerFee);
 
                 bundleItems.Add(new BundleHeldItemDto
                 {
@@ -638,6 +643,13 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                     totalSellerFee = escrow.SellerFee;
                     totalBuyerPaid = escrow.TotalBuyerPaid;
                     totalNetSellerPayout = escrow.NetSellerPayout;
+                    var keptFees = await _dbContext.EscrowTransactionListings.AsNoTracking()
+                        .Where(etl => etl.EscrowId == escrow.Id && etl.BuyerFee != null && etl.SellerFee != null)
+                        .ToListAsync(cancellationToken);
+                    if (keptFees.Count == selectedListings.Count)
+                    {
+                        ticketFees = keptFees.ToDictionary(etl => etl.ListingId, etl => (etl.BuyerFee!.Value, etl.SellerFee!.Value));
+                    }
                 }
 
                 escrow.OriginalTicketPrice = totalOriginalPrice;
@@ -661,7 +673,9 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                     {
                         Id = Guid.NewGuid(),
                         EscrowId = escrow.Id,
-                        ListingId = selected.Id
+                        ListingId = selected.Id,
+                        BuyerFee = ticketFees[selected.Id].BuyerFee,
+                        SellerFee = ticketFees[selected.Id].SellerFee
                     }, cancellationToken);
                 }
             }
@@ -695,7 +709,9 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                     {
                         Id = Guid.NewGuid(),
                         EscrowId = escrow.Id,
-                        ListingId = selected.Id
+                        ListingId = selected.Id,
+                        BuyerFee = ticketFees[selected.Id].BuyerFee,
+                        SellerFee = ticketFees[selected.Id].SellerFee
                     }, cancellationToken);
                 }
             }

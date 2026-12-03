@@ -219,6 +219,8 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
         {
             entity.ToTable("escrow_transaction_listings");
             entity.HasKey(e => e.Id);
+            entity.Property(e => e.BuyerFee).HasPrecision(15, 2);
+            entity.Property(e => e.SellerFee).HasPrecision(15, 2);
             entity.HasIndex(e => new { e.EscrowId, e.ListingId }).IsUnique();
 
             entity.HasOne(e => e.Escrow)
