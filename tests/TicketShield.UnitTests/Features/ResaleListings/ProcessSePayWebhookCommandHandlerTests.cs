@@ -18,13 +18,14 @@ public class ProcessSePayWebhookCommandHandlerTests
         string paymentReference = "TS1A2B3C4D",
         decimal totalBuyerPaid = 550_000m,
         EscrowStatus escrowStatus = EscrowStatus.Pending,
-        ListingStatus listingStatus = ListingStatus.Transacting)
+        ListingStatus listingStatus = ListingStatus.Transacting,
+        Func<DbContextOptions<TicketShieldDbContext>, TicketShieldDbContext>? createContext = null)
     {
         var options = new DbContextOptionsBuilder<TicketShieldDbContext>()
             .UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString())
             .Options;
 
-        var context = new TicketShieldDbContext(options);
+        var context = createContext?.Invoke(options) ?? new TicketShieldDbContext(options);
 
         var seller = new ShadowUser { Id = Guid.NewGuid(), Email = "seller@test.com", FullName = "Seller User" };
         var buyer = new ShadowUser { Id = Guid.NewGuid(), Email = "buyer@test.com", FullName = "Buyer User" };
@@ -148,6 +149,42 @@ public class ProcessSePayWebhookCommandHandlerTests
 
         var dbListing = await context.ResaleListings.FindAsync(listing.Id);
         Assert.Equal(ListingStatus.Sold, dbListing!.ListingStatus);
+    }
+
+    [Fact]
+    public async Task Handle_WhenSavingTheSoldOrderFails_WritesOnlyTheReviewState()
+    {
+        // B6: the organizer moved the ticket, then the save of the Locked order failed. The rescue write must
+        // not repeat the failed changes (new buyer ticket, sold listing), or it fails the same way.
+        var (context, listing, escrow) = CreateTestFixture(createContext: options => new FailOnNewTicketContext(options));
+        var handler = new ProcessSePayWebhookCommandHandler(context);
+
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(new SePayWebhookRequest
+        {
+            Id = 10099, TransferType = "in", TransferAmount = 550_000m,
+            Content = "TS1A2B3C4D", ReferenceCode = "FTRESCUE0001"
+        }), CancellationToken.None);
+
+        Assert.Equal(nameof(EscrowStatus.TransferNeedsReview), result.Data.EscrowStatus);
+        context.ChangeTracker.Clear();
+        var saved = await context.EscrowTransactions.AsNoTracking().SingleAsync(e => e.Id == escrow.Id);
+        Assert.Equal(EscrowStatus.TransferNeedsReview, saved.Status);
+        Assert.Equal("FTRESCUE0001", saved.BankTransactionReference);
+        Assert.False(string.IsNullOrWhiteSpace(saved.NewTicketCode));
+        Assert.Equal(ListingStatus.Transacting, (await context.ResaleListings.AsNoTracking().SingleAsync(l => l.Id == listing.Id)).ListingStatus);
+        Assert.Equal(1, await context.Tickets.CountAsync());
+    }
+
+    private sealed class FailOnNewTicketContext(DbContextOptions<TicketShieldDbContext> options) : TicketShieldDbContext(options)
+    {
+        public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+        {
+            if (ChangeTracker.Entries<Ticket>().Any(e => e.State == EntityState.Added))
+            {
+                throw new DbUpdateException("simulated failure while saving the sold order");
+            }
+            return base.SaveChangesAsync(cancellationToken);
+        }
     }
 
     [Fact]

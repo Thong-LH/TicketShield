@@ -386,14 +386,23 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
                 "Phase 2 Persistence Failed for EscrowId {EscrowId} after successful Organizer transfer. Setting TransferNeedsReview for recovery worker.",
                 escrow.Id);
 
-            escrow.Status = EscrowStatus.TransferNeedsReview;
-            escrow.TransferReviewStartedAt = DateTimeOffset.UtcNow;
-            escrow.TransferReviewNote = "Organizer moved every ticket but saving the order failed. Asking the organizer again to finish it.";
-            escrow.BankTransactionReference = bankTxRef;
-            escrow.InSettlementBuffer = false;
-            escrow.UnlockAt = null;
-            escrow.NewTicketCode = string.Join(",", issuedTickets.Select(t => t.NewCode));
-            escrow.QrCodeData = string.Join(",", issuedTickets.Select(t => t.QrCodeData));
+            // B6: the failed save left its changes (sold listings, new tickets, Locked order) in the tracker.
+            // Saving again on top of them would fail the same way. Drop them, read the order fresh and write
+            // only the rescue state; TransferReviewWorker finishes the order once the organizer confirms.
+            _dbContext.ChangeTracker.Clear();
+            var rescued = await _dbContext.EscrowTransactions
+                .Include(e => e.Listing)
+                .FirstAsync(e => e.Id == escrow.Id, cancellationToken);
+            rescued.Status = EscrowStatus.TransferNeedsReview;
+            rescued.TransferReviewStartedAt = DateTimeOffset.UtcNow;
+            rescued.TransferReviewNote = "Organizer moved every ticket but saving the order failed. Asking the organizer again to finish it.";
+            rescued.BankTransactionReference = bankTxRef;
+            rescued.InSettlementBuffer = false;
+            rescued.UnlockAt = null;
+            rescued.NewTicketCode = string.Join(",", issuedTickets.Select(t => t.NewCode));
+            rescued.QrCodeData = string.Join(",", issuedTickets.Select(t => t.QrCodeData));
+            rescued.UpdatedAt = DateTimeOffset.UtcNow;
+            escrow = rescued;
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 

@@ -25,6 +25,9 @@ public interface ITicketShieldDbContext
 
     DatabaseFacade Database { get; }
 
+    /// <summary>Pending changes; cleared after a failed save so a rescue write does not repeat them (B6).</summary>
+    Microsoft.EntityFrameworkCore.ChangeTracking.ChangeTracker ChangeTracker { get; }
+
     Task<IDbContextTransactionProxy?> BeginAdvisoryLockTransactionAsync(long lockKey, CancellationToken cancellationToken = default);
 
     // Leader lock for background workers. It lives on its own connection, so the caller's
