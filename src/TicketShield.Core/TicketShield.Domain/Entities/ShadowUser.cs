@@ -17,6 +17,8 @@ public class ShadowUser : BaseEntity
     public string PayoutBankCode { get; set; } = string.Empty;
     public string PayoutAccountNumber { get; set; } = string.Empty;
     public string PayoutAccountName { get; set; } = string.Empty;
+    /// <summary>D16: last time this seller was emailed because money is waiting and no payout account is linked.</summary>
+    public DateTimeOffset? PayoutAccountReminderSentAt { get; set; }
 
     // Navigation properties phục vụ query Marketplace & Escrow trong Core
     public ICollection<ResaleListing> ResaleListings { get; set; } = new List<ResaleListing>();

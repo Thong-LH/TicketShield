@@ -1130,6 +1130,10 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("payout_account_number");
 
+                    b.Property<DateTimeOffset?>("PayoutAccountReminderSentAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("payout_account_reminder_sent_at");
+
                     b.Property<string>("PayoutBankCode")
                         .IsRequired()
                         .HasColumnType("text")
