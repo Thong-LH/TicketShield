@@ -57,12 +57,12 @@ public class WebhookSecurityQATests
         return (controller, mediatorMock);
     }
 
-    private static (OrganizerWebhooksController controller, Mock<ISender> mediatorMock) CreateOrganizerController()
+    private static (OrganizerWebhooksController controller, Mock<ISender> mediatorMock) CreateOrganizerController(
+        bool secretConfigured = true)
     {
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            { "OrganizerWebhook:Secret", OrganizerValidSecret }
-        };
+        var inMemorySettings = secretConfigured
+            ? new Dictionary<string, string?> { { "OrganizerWebhook:Secret", OrganizerValidSecret } }
+            : new Dictionary<string, string?>();
         IConfiguration configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(inMemorySettings)
             .Build();
@@ -220,6 +220,20 @@ public class WebhookSecurityQATests
         Assert.Equal(StatusCodes.Status401Unauthorized, unauthorizedResult.StatusCode);
         var apiResponse = Assert.IsType<ApiResponse<object>>(unauthorizedResult.Value);
         Assert.Contains("Invalid", apiResponse.Message);
+    }
+
+    [Fact]
+    public async Task OrganizerWebhook_NoSecretConfigured_RejectsEvenTheOldBuiltInSecret()
+    {
+        // D12: there is no fallback secret in code any more; without configuration nothing is accepted.
+        var (controller, mediatorMock) = CreateOrganizerController(secretConfigured: false);
+        controller.HttpContext.Request.Headers["X-Organizer-Secret"] = "TicketShieldDevelopmentApiKeyForCapstone2026!";
+
+        var result = await controller.HandleTicketUsedWebhook(new OrganizerTicketUsedWebhookRequest { TicketCode = "TCK-QA-001" });
+
+        var rejected = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, rejected.StatusCode);
+        mediatorMock.Verify(m => m.Send(It.IsAny<ProcessTicketUsedWebhookCommand>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

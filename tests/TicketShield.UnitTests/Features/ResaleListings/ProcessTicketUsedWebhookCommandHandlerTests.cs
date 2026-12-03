@@ -126,8 +126,9 @@ public class ProcessTicketUsedWebhookCommandHandlerTests
     }
 
     [Fact]
-    public async Task Handle_OriginalTicketCodeFallback_ShouldSettleTheLockedEscrow()
+    public async Task Handle_SellersOldTicketCode_DoesNotReleaseThePayout()
     {
+        // D12: the seller's old code was revoked at the hand-over; only the buyer's new code counts.
         var (context, escrow) = CreateTestFixture(null);
         escrow.Listing.OriginalTicketCode = "OLD-TCK";
         await context.SaveChangesAsync();
@@ -135,11 +136,10 @@ public class ProcessTicketUsedWebhookCommandHandlerTests
         var settler = new RecordingSettler();
         var handler = new ProcessTicketUsedWebhookCommandHandler(context, settler);
 
-        var result = await handler.Handle(
+        await Assert.ThrowsAsync<NotFoundException>(() => handler.Handle(
             new ProcessTicketUsedWebhookCommand(new OrganizerTicketUsedWebhookRequest { TicketCode = "OLD-TCK" }),
-            CancellationToken.None);
+            CancellationToken.None));
 
-        Assert.True(result.Success);
-        Assert.Equal(escrow.Id, settler.SettledEscrowId);
+        Assert.Null(settler.SettledEscrowId);
     }
 }

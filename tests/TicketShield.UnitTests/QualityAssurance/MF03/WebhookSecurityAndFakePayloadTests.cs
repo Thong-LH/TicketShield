@@ -697,12 +697,8 @@ public class WebhookSecurityAndFakePayloadTests
             TicketCode = origCode
         });
 
-        // Act: Webhook ghi nhận nhưng không giải ngân vì Escrow chưa Locked
-        var response = await handler.Handle(command, CancellationToken.None);
-
-        // Assert
-        Assert.True(response.Success);
-        Assert.Contains("Pending", response.Message);
+        // Act: the original code is not a code issued to a buyer (D12), so no order is found.
+        await Assert.ThrowsAsync<NotFoundException>(() => handler.Handle(command, CancellationToken.None));
 
         // TrySettle TUYỆT ĐỐI không được gọi
         mockSettler.Verify(s => s.TrySettleAsync(escrow.Id, It.IsAny<CancellationToken>()), Times.Never);

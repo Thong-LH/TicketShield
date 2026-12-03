@@ -162,13 +162,8 @@ public class ProcessTicketUsedWebhookCommandHandler : IRequestHandler<ProcessTic
             return activeEscrow;
         }
 
-        if (matchingEscrows.Count > 0)
-        {
-            return matchingEscrows[0];
-        }
-
-        return await _dbContext.EscrowTransactions.AsNoTracking()
-            .Include(row => row.Listing)
-            .FirstOrDefaultAsync(row => row.Listing.OriginalTicketCode == ticketCode, cancellationToken);
+        // D12: only the code issued to the buyer counts. The seller's old code was revoked at the hand-over,
+        // so a report about it must never release the seller's money early.
+        return matchingEscrows.Count > 0 ? matchingEscrows[0] : null;
     }
 }

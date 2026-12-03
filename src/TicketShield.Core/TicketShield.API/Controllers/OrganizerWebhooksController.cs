@@ -30,10 +30,34 @@ public class OrganizerWebhooksController : ApiControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> HandleTicketUsedWebhook([FromBody] OrganizerTicketUsedWebhookRequest payload)
     {
-        // FIX Lỗi 07: Xác thực Secret Key của Ban tổ chức gửi webhook
-        var secret = _configuration["OrganizerWebhook:Secret"]
-                     ?? _configuration["OrganizerGrpc:ApiKey"]
-                     ?? "TicketShieldDevelopmentApiKeyForCapstone2026!";
+        var denied = CheckOrganizerSecret();
+        if (denied != null)
+        {
+            return denied;
+        }
+
+        var result = await Mediator.Send(new ProcessTicketUsedWebhookCommand(payload));
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// FIX Lỗi 07 / D12: the organizer proves it is the organizer with the shared secret
+    /// (OrganizerWebhook:Secret, else OrganizerGrpc:ApiKey). No secret configured means no webhook is
+    /// accepted (fail closed): there is no built-in fallback secret any more.
+    /// </summary>
+    private IActionResult? CheckOrganizerSecret()
+    {
+        var secret = _configuration["OrganizerWebhook:Secret"];
+        if (string.IsNullOrWhiteSpace(secret))
+        {
+            secret = _configuration["OrganizerGrpc:ApiKey"];
+        }
+        if (string.IsNullOrWhiteSpace(secret))
+        {
+            _logger.LogError("Organizer webhook rejected: neither OrganizerWebhook:Secret nor OrganizerGrpc:ApiKey is configured.");
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                ApiResponse<object>.FailureResponse("Organizer webhook is not configured."));
+        }
 
         var providedSecret = Request.Headers["X-Organizer-Secret"].FirstOrDefault()
             ?? Request.Headers["X-Organizer-ApiKey"].FirstOrDefault();
@@ -50,13 +74,14 @@ public class OrganizerWebhooksController : ApiControllerBase
             }
         }
 
-        if (string.IsNullOrWhiteSpace(providedSecret) || !string.Equals(providedSecret, secret, StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(providedSecret) ||
+            !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                System.Text.Encoding.UTF8.GetBytes(providedSecret), System.Text.Encoding.UTF8.GetBytes(secret)))
         {
             _logger.LogWarning("Organizer webhook unauthorized. Missing or invalid secret.");
             return Unauthorized(ApiResponse<object>.FailureResponse("Access denied: Invalid Organizer Webhook secret."));
         }
 
-        var result = await Mediator.Send(new ProcessTicketUsedWebhookCommand(payload));
-        return Ok(result);
+        return null;
     }
 }
