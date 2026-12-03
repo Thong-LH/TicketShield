@@ -61,7 +61,12 @@ public class GetAdminPlatformAnalyticsQueryHandler : IRequestHandler<GetAdminPla
             TotalRefundedAmount = money.Refunded,
             TotalInflow = money.Inflow,
             TotalPayout = money.PaidOut,
-            TotalHeldInEscrow = money.Held
+            TotalHeldInEscrow = money.Held,
+            TotalUnmatchedMoney = (await TicketShield.Application.Features.IncomingTransfers.IncomingMoney.TotalsAsync(_dbContext, cancellationToken)).Unmatched,
+            TotalSimulatedInflow = await escrowQuery
+                .Where(e => e.BankTransactionReference != null && e.BankTransactionReference.StartsWith("SIM_") &&
+                            e.Status != EscrowStatus.Pending && e.Status != EscrowStatus.Expired && e.Status != EscrowStatus.Cancelled)
+                .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m
         };
 
         // Revenue per day for the trend chart (SCRUM-391 / SCRUM-393): the same per-order numbers of the closed

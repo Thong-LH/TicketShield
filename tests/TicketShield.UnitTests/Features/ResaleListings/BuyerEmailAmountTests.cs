@@ -50,8 +50,8 @@ public class BuyerEmailAmountTests
         var html = ProcessSePayWebhookCommandHandler.LatePaymentEmailHtml("An", "TS1A2B3C4D", 550_000m, 550_000m);
 
         Assert.Contains("We received 550,000 VNĐ", html);
-        Assert.Contains("refunding the full order amount, 550,000 VNĐ", html);
-        Assert.DoesNotContain("more than the order amount", html);
+        Assert.Contains("refunding everything we received, 550,000 VNĐ", html);
+        Assert.DoesNotContain("you sent above it", html);
     }
 
     [Fact]
@@ -59,8 +59,27 @@ public class BuyerEmailAmountTests
     {
         var html = ProcessSePayWebhookCommandHandler.LatePaymentEmailHtml("<b>An</b>", "TS1A2B3C4D", 600_000m, 550_000m);
 
-        Assert.Contains("refunding the full order amount, 550,000 VNĐ", html);
-        Assert.Contains("You sent 50,000 VNĐ more than the order amount", html);
+        Assert.Contains("refunding everything we received, 600,000 VNĐ", html);
+        Assert.Contains("plus 50,000 VNĐ you sent above it", html);
         Assert.Contains("&lt;b&gt;An&lt;/b&gt;", html);
     }
+
+    [Theory]
+    [InlineData("2026-12-03 10:15:00", "2026-12-03T03:15:00Z")]
+    [InlineData("2026-12-03T10:15:00+07:00", "2026-12-03T03:15:00Z")]
+    [InlineData("2026-12-03T03:15:00Z", "2026-12-03T03:15:00Z")]
+    public void Bank_time_is_read_as_Vietnam_time_and_kept_in_UTC(string text, string utc)
+    {
+        var time = ProcessSePayWebhookCommandHandler.BankTime(text);
+
+        Assert.Equal(DateTimeOffset.Parse(utc), time);
+        Assert.Equal(TimeSpan.Zero, time!.Value.Offset);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("not a date")]
+    public void Missing_bank_time_is_null(string? text) =>
+        Assert.Null(ProcessSePayWebhookCommandHandler.BankTime(text));
 }

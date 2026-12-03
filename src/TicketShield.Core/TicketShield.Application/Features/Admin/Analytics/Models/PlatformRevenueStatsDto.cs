@@ -59,4 +59,17 @@ public class PlatformRevenueStatsDto
     /// Disputed, RefundQueued, TransferNeedsReview), i.e. what the buyer paid minus any payout already done.
     /// </summary>
     public decimal TotalHeldInEscrow { get; set; }
+
+    /// <summary>
+    /// Unmatched money (BR-E07): money received that belongs to no order: transfers waiting for an admin match
+    /// or for SePay's confirmation, plus amounts queued to go back to senders. Kept apart from the order cards
+    /// above (Inflow counts order amounts only) and not filtered by date: it is what is on hand now.
+    /// </summary>
+    public decimal TotalUnmatchedMoney { get; set; }
+
+    /// <summary>
+    /// Money of the development "simulate payment" button (bank reference SIM_...): included in the cards
+    /// above, shown here so it can be told apart. Always 0 on the VPS, where the button is off.
+    /// </summary>
+    public decimal TotalSimulatedInflow { get; set; }
 }

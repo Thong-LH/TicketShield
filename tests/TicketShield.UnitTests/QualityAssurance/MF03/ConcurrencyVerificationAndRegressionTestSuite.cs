@@ -301,10 +301,10 @@ public class ConcurrencyVerificationAndRegressionTestSuite
         // Báº¯n webhook thiáº¿u 1.000Ä‘
         var underpaidPayload = CreateSePayPayload(paymentRef, 2_099_000m);
 
-        var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            webhookHandler.Handle(new ProcessSePayWebhookCommand(underpaidPayload), CancellationToken.None));
-
-        Assert.Contains("is less than total required amount", ex.Message);
+        // BR-E07: underpayment is not confirmed; everything received is returned
+        var result = await webhookHandler.Handle(new ProcessSePayWebhookCommand(underpaidPayload), CancellationToken.None);
+        Assert.Equal("Underpaid", result.Data.MatchStatus);
+        Assert.Equal(2_099_000m, result.Data.RefundAmount);
 
         // XĂ¡c minh Escrow váº«n Pending, vĂ© váº«n Transacting, gRPC khĂ´ng Ä‘Æ°á»£c gá»i
         db.ChangeTracker.Clear();

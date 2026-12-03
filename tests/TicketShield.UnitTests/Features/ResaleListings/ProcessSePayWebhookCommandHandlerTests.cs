@@ -14,7 +14,7 @@ namespace TicketShield.UnitTests.Features.ResaleListings;
 
 public class ProcessSePayWebhookCommandHandlerTests
 {
-    private static (TicketShieldDbContext dbContext, ResaleListing listing, EscrowTransaction escrow) CreateTestFixture(
+    internal static (TicketShieldDbContext dbContext, ResaleListing listing, EscrowTransaction escrow) CreateTestFixture(
         string paymentReference = "TS1A2B3C4D",
         decimal totalBuyerPaid = 550_000m,
         EscrowStatus escrowStatus = EscrowStatus.Pending,
@@ -243,7 +243,7 @@ public class ProcessSePayWebhookCommandHandlerTests
     }
 
     [Fact]
-    public async Task Handle_InsufficientPaymentAmount_ShouldThrowBusinessRuleViolationException()
+    public async Task Handle_InsufficientPaymentAmount_ShouldReturnTheMoneyWithoutConfirming()
     {
         // Arrange
         var (context, _, _) = CreateTestFixture("TS99999999", 550_000m);
@@ -258,13 +258,15 @@ public class ProcessSePayWebhookCommandHandlerTests
             ReferenceCode = "FTFEW001"
         };
 
-        // Act & Assert
-        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None));
+        // Act & Assert (BR-E07)
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None);
+        Assert.Equal("Underpaid", result.Data.MatchStatus);
+        Assert.Equal(500_000m, result.Data.RefundAmount);
+        Assert.Equal("Pending", result.Data.EscrowStatus);
     }
 
     [Fact]
-    public async Task Handle_MissingOrInvalidPaymentReference_ShouldThrowBusinessRuleViolationException()
+    public async Task Handle_MissingOrInvalidPaymentReference_ShouldRecordUnmatched()
     {
         // Arrange
         var (context, _, _) = CreateTestFixture();
@@ -279,13 +281,13 @@ public class ProcessSePayWebhookCommandHandlerTests
             Code = null
         };
 
-        // Act & Assert
-        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None));
+        // Act & Assert (BR-E07)
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None);
+        Assert.Equal("Unmatched", result.Data.MatchStatus);
     }
 
     [Fact]
-    public async Task Handle_NonExistentPaymentReference_ShouldThrowNotFoundException()
+    public async Task Handle_NonExistentPaymentReference_ShouldRecordUnmatched()
     {
         // Arrange
         var (context, _, _) = CreateTestFixture();
@@ -299,9 +301,9 @@ public class ProcessSePayWebhookCommandHandlerTests
             Content = "TSNOTFOUND01 thanh toan ma khong ton tai"
         };
 
-        // Act & Assert
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None));
+        // Act & Assert (BR-E07)
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None);
+        Assert.Equal("Unmatched", result.Data.MatchStatus);
     }
 
     [Fact]

@@ -125,7 +125,8 @@ public sealed class ResaleFixture : IAsyncLifetime
             ["Refunds:SimulateQueuedRefunds"] = "false",
             // Payout retries and organizer re-asks are driven by hand too (PayoutRetryTests, TransferReviewTests).
             ["Payouts:RetryWorkerEnabled"] = "false",
-            ["TransferReview:WorkerEnabled"] = "false"
+            ["TransferReview:WorkerEnabled"] = "false",
+            ["IncomingTransfers:WorkerEnabled"] = "false"
         });
         coreBuilder.Services.AddSingleton<TimeProvider>(Clock);
         coreBuilder.Services.AddDbContext<TicketShieldDbContext>(o => o.UseNpgsql(Database.CoreConnection));

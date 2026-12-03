@@ -341,7 +341,7 @@ public class DuplicatePaymentReconciliationQATests
     }
 
     [Fact]
-    public async Task Webhook_Underpayment_ThrowsBusinessRuleViolation_EscrowRemainsPending()
+    public async Task Webhook_Underpayment_ReturnsTheMoney_EscrowRemainsPending()
     {
         // Arrange - TotalBuyerPaid is 1,050,000; buyer transfers only 500,000
         var (db, _, escrow) = CreateFixture(totalBuyerPaid: 1_050_000m);
@@ -356,10 +356,10 @@ public class DuplicatePaymentReconciliationQATests
             ReferenceCode = "FT_UNDER_001"
         };
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None));
-        Assert.Contains("is less than total required amount", ex.Message);
+        // Act & Assert (BR-E07)
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
+        Assert.Equal("Underpaid", result.Data.MatchStatus);
+        Assert.Equal(500_000m, result.Data.RefundAmount);
 
         db.ChangeTracker.Clear();
         var updatedEscrow = await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id);
@@ -419,7 +419,7 @@ public class DuplicatePaymentReconciliationQATests
     }
 
     [Fact]
-    public async Task Webhook_MissingPaymentReference_ThrowsBusinessRuleViolation()
+    public async Task Webhook_MissingPaymentReference_IsRecordedAsUnmatched()
     {
         // Arrange
         var (db, _, _) = CreateFixture();
@@ -433,14 +433,13 @@ public class DuplicatePaymentReconciliationQATests
             TransferAmount = 100_000m
         };
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None));
-        Assert.Contains("Unable to find a valid payment reference", ex.Message);
+        // Act & Assert (BR-E07)
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
+        Assert.Equal("Unmatched", result.Data.MatchStatus);
     }
 
     [Fact]
-    public async Task Webhook_NonExistentPaymentReference_ThrowsNotFoundException()
+    public async Task Webhook_NonExistentPaymentReference_IsRecordedAsUnmatched()
     {
         // Arrange
         var (db, _, _) = CreateFixture();
@@ -454,8 +453,9 @@ public class DuplicatePaymentReconciliationQATests
             TransferAmount = 500_000m
         };
 
-        // Act & Assert
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None));
+        // Act & Assert (BR-E07)
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
+        Assert.Equal("Unmatched", result.Data.MatchStatus);
+        Assert.Equal("TS99999999", (await db.IncomingTransfers.SingleAsync()).PaymentReference);
     }
 }

@@ -30,6 +30,7 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
     public DbSet<Commission> Commissions => Set<Commission>();
     public DbSet<CoreResaleRow> CoreResaleRecords => Set<CoreResaleRow>();
     public DbSet<ShadowUser> ShadowUsers => Set<ShadowUser>();
+    public DbSet<IncomingTransfer> IncomingTransfers => Set<IncomingTransfer>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -350,6 +351,30 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
                 .OnDelete(DeleteBehavior.Cascade);
 
             entity.HasIndex(e => new { e.EventId, e.IsActive, e.EffectiveFrom, e.EffectiveTo });
+        });
+
+        // BR-E07: incoming-money ledger, one row per bank transfer SePay reports.
+        modelBuilder.Entity<IncomingTransfer>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.BankReference).HasMaxLength(100).IsRequired();
+            entity.HasIndex(e => e.BankReference).IsUnique();
+            entity.Property(e => e.Amount).HasPrecision(15, 2);
+            entity.Property(e => e.RefundAmount).HasPrecision(15, 2);
+            entity.Property(e => e.Content).HasMaxLength(1000);
+            entity.Property(e => e.Gateway).HasMaxLength(100);
+            entity.Property(e => e.AccountNumber).HasMaxLength(50);
+            entity.Property(e => e.PaymentReference).HasMaxLength(32);
+            entity.Property(e => e.Resolution).HasMaxLength(1000);
+            entity.Property(e => e.LastVerificationError).HasMaxLength(1000);
+            entity.Property(e => e.MatchStatus).HasConversion<string>().HasMaxLength(32);
+            entity.Property(e => e.RefundStatus).HasConversion<string>().HasMaxLength(16);
+            entity.HasIndex(e => new { e.MatchStatus, e.CreatedAt });
+            entity.HasIndex(e => e.EscrowId);
+            entity.HasOne(e => e.Escrow)
+                .WithMany()
+                .HasForeignKey(e => e.EscrowId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         // Automatic snake_case naming for PostgreSQL

@@ -10,4 +10,9 @@ public class ProcessSePayWebhookResponse
     public decimal TransferAmount { get; set; }
     public string? BankTransactionReference { get; set; }
     public bool IsIdempotentDuplicate { get; set; }
+    /// <summary>BR-E07: the ledger row of this transfer and what it turned out to be (Matched, Overpaid, Duplicate...).</summary>
+    public Guid? IncomingTransferId { get; set; }
+    public string? MatchStatus { get; set; }
+    /// <summary>The part of the transfer being returned to the sender.</summary>
+    public decimal RefundAmount { get; set; }
 }

@@ -595,6 +595,145 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                     b.ToTable("events");
                 });
 
+            modelBuilder.Entity("TicketShield.Domain.Entities.IncomingTransfer", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AccountNumber")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("account_number");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(15, 2)
+                        .HasColumnType("numeric(15,2)")
+                        .HasColumnName("amount");
+
+                    b.Property<string>("BankReference")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("bank_reference");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("content");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("EscrowId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("escrow_id");
+
+                    b.Property<string>("Gateway")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("gateway");
+
+                    b.Property<bool>("IsSimulated")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_simulated");
+
+                    b.Property<string>("LastVerificationError")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("last_verification_error");
+
+                    b.Property<string>("MatchStatus")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("match_status");
+
+                    b.Property<DateTimeOffset?>("MatchedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("matched_at");
+
+                    b.Property<Guid?>("MatchedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("matched_by");
+
+                    b.Property<DateTimeOffset?>("NextVerificationAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_verification_at");
+
+                    b.Property<string>("PaymentReference")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("payment_reference");
+
+                    b.Property<string>("RawPayload")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("raw_payload");
+
+                    b.Property<decimal>("RefundAmount")
+                        .HasPrecision(15, 2)
+                        .HasColumnType("numeric(15,2)")
+                        .HasColumnName("refund_amount");
+
+                    b.Property<DateTimeOffset?>("RefundQueuedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("refund_queued_at");
+
+                    b.Property<string>("RefundStatus")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("refund_status");
+
+                    b.Property<DateTimeOffset?>("RefundedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("refunded_at");
+
+                    b.Property<string>("Resolution")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("resolution");
+
+                    b.Property<long>("SePayTransactionId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("se_pay_transaction_id");
+
+                    b.Property<DateTimeOffset?>("TransactionDate")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("transaction_date");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<int>("VerificationAttempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("verification_attempts");
+
+                    b.Property<DateTimeOffset?>("VerifiedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("verified_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_incoming_transfers");
+
+                    b.HasIndex("BankReference")
+                        .IsUnique()
+                        .HasDatabaseName("ix_incoming_transfers_bank_reference");
+
+                    b.HasIndex("EscrowId")
+                        .HasDatabaseName("ix_incoming_transfers_escrow_id");
+
+                    b.HasIndex("MatchStatus", "CreatedAt")
+                        .HasDatabaseName("ix_incoming_transfers_match_status_created_at");
+
+                    b.ToTable("incoming_transfers");
+                });
+
             modelBuilder.Entity("TicketShield.Domain.Entities.Organizer", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1319,6 +1458,17 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasConstraintName("fk_events_organizers_organizer_id");
 
                     b.Navigation("Organizer");
+                });
+
+            modelBuilder.Entity("TicketShield.Domain.Entities.IncomingTransfer", b =>
+                {
+                    b.HasOne("TicketShield.Domain.Entities.EscrowTransaction", "Escrow")
+                        .WithMany()
+                        .HasForeignKey("EscrowId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_incoming_transfers_escrow_transactions_escrow_id");
+
+                    b.Navigation("Escrow");
                 });
 
             modelBuilder.Entity("TicketShield.Domain.Entities.PayoutTransaction", b =>

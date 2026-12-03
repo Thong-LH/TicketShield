@@ -42,6 +42,7 @@ public static class DependencyInjection
         services.AddScoped<IEscrowPayoutSettler, Services.EscrowPayoutSettler>();
         services.AddScoped<IPayoutReportApplier, Services.PayoutReportApplier>();
         services.AddScoped<IPayoutRetryService, Services.PayoutRetryService>();
+        services.AddScoped<IAdminAlertService, Services.AdminAlertService>();
         services.AddDisputeEvidenceStore(configuration);
 
         // Media Storage Service (Cloudinary - Epic 15)
@@ -74,6 +75,12 @@ public static class DependencyInjection
         if (Services.PayoutRetrySettings.WorkerEnabled(configuration))
         {
             services.AddHostedService<Workers.PayoutRetryWorker>();
+        }
+
+        // BR-E07: unmatched transfers go back to the sender after 72 hours (tests drive it by hand).
+        if (Workers.IncomingTransferWorker.Enabled(configuration))
+        {
+            services.AddHostedService<Workers.IncomingTransferWorker>();
         }
 
         // Auto-Release Expired 10-Minute Listing Holds (BE-CORE-3.1.5 / BE-CORE-5.2.3)

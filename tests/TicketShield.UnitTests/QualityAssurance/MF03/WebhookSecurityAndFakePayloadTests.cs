@@ -375,7 +375,7 @@ public class WebhookSecurityAndFakePayloadTests
     #region 2. Fake & Malformed Payloads (Từ chối request webhook có nội dung giả mạo)
 
     [Fact]
-    public async Task SePayWebhook_FakePayload_MissingPaymentReference_ThrowsBusinessRuleViolation()
+    public async Task SePayWebhook_FakePayload_MissingPaymentReference_IsRecordedAsUnmatched()
     {
         // Arrange: Nội dung chuyển khoản rác không chứa mã thanh toán dạng TSXXXXXXXX
         var (db, _, _) = CreateDatabaseFixture();
@@ -393,17 +393,17 @@ public class WebhookSecurityAndFakePayloadTests
             ReferenceCode = "FAKE_NO_REF"
         };
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None));
-        Assert.Contains("Unable to find a valid payment reference", ex.Message);
+        // Act & Assert (BR-E07): the money is recorded as unmatched for admin review, nothing is locked
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
+        Assert.Equal("Unmatched", result.Data.MatchStatus);
+        Assert.Equal(1, await db.IncomingTransfers.CountAsync(t => t.BankReference == "FAKE_NO_REF"));
     }
 
     [Theory]
     [InlineData("THANH TOAN TS123")] // Quá ngắn (< 10 ký tự)
     [InlineData("THANH TOAN TS123456789012345")] // Regex chỉ match TS + 8 ký tự
     [InlineData("THANH TOAN TS!@#$%^&*")] // Chứa ký tự đặc biệt
-    public async Task SePayWebhook_FakePayload_MalformedPaymentReference_ThrowsBusinessRuleViolationOrNotFound(string fakeContent)
+    public async Task SePayWebhook_FakePayload_MalformedPaymentReference_IsRecordedAsUnmatched(string fakeContent)
     {
         // Arrange
         var (db, _, _) = CreateDatabaseFixture();
@@ -421,13 +421,14 @@ public class WebhookSecurityAndFakePayloadTests
             ReferenceCode = "MALFORMED_REF"
         };
 
-        // Act & Assert: Phải bị từ chối bằng BusinessRuleViolationException hoặc NotFoundException
-        await Assert.ThrowsAnyAsync<Exception>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None));
+        // Act & Assert (BR-E07): không khớp đơn nào -> ghi sổ "Unmatched", không khoá đơn nào
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
+        Assert.Equal("Unmatched", result.Data.MatchStatus);
+        Assert.DoesNotContain(await db.EscrowTransactions.ToListAsync(), e => e.Status == EscrowStatus.Locked);
     }
 
     [Fact]
-    public async Task SePayWebhook_FakePayload_NonExistentPaymentReference_ThrowsNotFoundException()
+    public async Task SePayWebhook_FakePayload_NonExistentPaymentReference_IsRecordedAsUnmatched()
     {
         // Arrange: Mã đúng định dạng TS + 8 ký tự nhưng không tồn tại trong hệ thống
         var (db, _, _) = CreateDatabaseFixture(paymentReference: "TSSECURE01");
@@ -445,14 +446,15 @@ public class WebhookSecurityAndFakePayloadTests
             ReferenceCode = "NON_EXISTENT_REF"
         };
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<NotFoundException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None));
-        Assert.Contains("TS99999999", ex.Message);
+        // Act & Assert (BR-E07)
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
+        Assert.Equal("Unmatched", result.Data.MatchStatus);
+        var row = await db.IncomingTransfers.SingleAsync(t => t.BankReference == "NON_EXISTENT_REF");
+        Assert.Equal("TS99999999", row.PaymentReference);
     }
 
     [Fact]
-    public async Task SePayWebhook_FakePayload_UnderpaymentAttack_ThrowsBusinessRuleViolationAndEscrowRemainsPending()
+    public async Task SePayWebhook_FakePayload_UnderpaymentAttack_ReturnsTheMoneyAndEscrowRemainsPending()
     {
         // Arrange: Tấn công trả thiếu tiền (ví dụ vé 1.050.000đ nhưng chỉ chuyển 10.000đ)
         const string paymentRef = "TSUNDER002";
@@ -472,10 +474,10 @@ public class WebhookSecurityAndFakePayloadTests
             ReferenceCode = "UNDERPAYMENT_ATTACK"
         };
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None));
-        Assert.Contains("is less than total required amount", ex.Message);
+        // Act & Assert (BR-E07): trả thiếu -> không xác nhận, trả lại đúng số đã nhận
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
+        Assert.Equal("Underpaid", result.Data.MatchStatus);
+        Assert.Equal(10_000m, result.Data.RefundAmount);
 
         // Verification DB: Escrow vẫn Pending, Listing vẫn Transacting, gRPC không được gọi
         db.ChangeTracker.Clear();
@@ -563,7 +565,7 @@ public class WebhookSecurityAndFakePayloadTests
     }
 
     [Fact]
-    public async Task SePayWebhook_FakePayload_TargetingInvalidEscrowStatus_ThrowsBusinessRuleViolation()
+    public async Task SePayWebhook_FakePayload_TargetingInvalidEscrowStatus_ReturnsTheMoneyWithoutTouchingTheOrder()
     {
         // Arrange: Escrow đang ở trạng thái Disputed hoặc Released không thể nhận thanh toán để Lock
         const string paymentRef = "TSDISPUTE1";
@@ -587,10 +589,13 @@ public class WebhookSecurityAndFakePayloadTests
             ReferenceCode = "DISPUTED_ESCROW_TARGET"
         };
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None));
-        Assert.Contains("cannot be locked", ex.Message);
+        // Act & Assert (BR-E07): đơn đã qua bước thanh toán -> coi là trả trùng, hoàn lại toàn bộ
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
+        Assert.Equal("Duplicate", result.Data.MatchStatus);
+        Assert.Equal(1_050_000m, result.Data.RefundAmount);
+        db.ChangeTracker.Clear();
+        Assert.Equal(EscrowStatus.Disputed, (await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id)).Status);
+        mockVerification.VerifyNoOtherCalls();
     }
 
     [Fact]

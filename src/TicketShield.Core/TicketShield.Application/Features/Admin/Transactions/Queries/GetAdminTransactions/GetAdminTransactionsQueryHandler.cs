@@ -129,7 +129,8 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
                 TotalLockedCount = totals.OpenCount,
                 TotalPayoutCompletedAmount = totals.PaidOut,
                 TotalRefundedAmount = totals.Refunded,
-                TotalDisputedCount = totalDisputedCount
+                TotalDisputedCount = totalDisputedCount,
+                TotalUnmatchedMoney = (await TicketShield.Application.Features.IncomingTransfers.IncomingMoney.TotalsAsync(_dbContext, cancellationToken)).Unmatched
             }
         };
 

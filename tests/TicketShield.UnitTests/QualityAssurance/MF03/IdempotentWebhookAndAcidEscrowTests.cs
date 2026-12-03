@@ -918,10 +918,10 @@ public class IdempotentWebhookAndAcidEscrowTests
             ReferenceCode = "BANK-UNDER-01"
         };
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None));
-        Assert.Contains("is less than total required amount", ex.Message);
+        // Act & Assert (BR-E07): không xác nhận, trả lại đúng số đã nhận
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
+        Assert.Equal("Underpaid", result.Data.MatchStatus);
+        Assert.Equal(500_000m, result.Data.RefundAmount);
 
         // Database không bị ảnh hưởng: Escrow vẫn Pending, Listing vẫn Transacting, không có vé mới
         db.ChangeTracker.Clear();

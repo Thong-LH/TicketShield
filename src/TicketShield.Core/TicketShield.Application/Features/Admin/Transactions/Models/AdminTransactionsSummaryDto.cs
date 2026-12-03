@@ -48,4 +48,7 @@ public class AdminTransactionsSummaryDto
     /// In dispute: number of escrows whose status is Disputed right now. Resolved disputes are not counted.
     /// </summary>
     public int TotalDisputedCount { get; set; }
+
+    /// <summary>Unmatched money (BR-E07), the same figure as the dashboard card. Not filtered by date.</summary>
+    public decimal TotalUnmatchedMoney { get; set; }
 }
