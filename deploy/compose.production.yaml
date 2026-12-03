@@ -221,6 +221,9 @@ services:
       VietQR__BankBin: ${VIETQR_BANK_BIN:-}
       VietQR__AccountNumber: ${VIETQR_ACCOUNT_NUMBER:-}
       VietQR__AccountName: ${VIETQR_ACCOUNT_NAME:-}
+      # D15: SePay user-API token. When set, every webhook is checked against SePay before its money is used.
+      SePay__ApiToken: ${SEPAY_API_TOKEN:-}
+      SePay__VerifyTransactions: ${SEPAY_VERIFY_TRANSACTIONS:-}
       SmtpSettings__Host: ${SMTP_HOST:-}
       SmtpSettings__Port: ${SMTP_PORT:-587}
       SmtpSettings__EnableSsl: ${SMTP_ENABLE_SSL:-true}

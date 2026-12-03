@@ -59,6 +59,15 @@ public static class DependencyInjection
             var baseUrl = configuration["Settlement:BaseUrl"] ?? "http://localhost:5005";
             client.BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/");
         });
+        // D15: every SePay webhook is checked against SePay's own API before its money is used.
+        services.AddHttpClient<ISePayTransactionVerifier, Services.SePayTransactionVerifier>(client =>
+        {
+            var baseUrl = configuration["SePay:ApiBaseUrl"];
+            client.BaseAddress = new Uri(string.IsNullOrWhiteSpace(baseUrl)
+                ? Services.SePayTransactionVerifier.DefaultBaseUrl
+                : baseUrl.TrimEnd('/') + "/");
+            client.Timeout = TimeSpan.FromSeconds(10);
+        });
         services.AddHttpClient<IGateAccessLogClient, Services.HttpGateAccessLogClient>(client =>
         {
             var baseUrl = configuration["Organizer:BaseUrl"] ?? "http://localhost:5001";

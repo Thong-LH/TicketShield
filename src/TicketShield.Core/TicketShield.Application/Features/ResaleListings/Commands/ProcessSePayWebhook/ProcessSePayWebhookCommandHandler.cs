@@ -27,6 +27,7 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
     private readonly IPaymentRealtimeNotifier? _paymentNotifier;
     private readonly IEscrowBufferSettings? _bufferSettings;
     private readonly IAdminAlertService? _adminAlerts;
+    private readonly ISePayTransactionVerifier? _sePayVerifier;
 
     public ProcessSePayWebhookCommandHandler(
         ITicketShieldDbContext dbContext,
@@ -36,9 +37,11 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
         ITicketVerificationService? ticketVerificationService = null,
         IPaymentRealtimeNotifier? paymentNotifier = null,
         IEscrowBufferSettings? bufferSettings = null,
-        IAdminAlertService? adminAlerts = null)
+        IAdminAlertService? adminAlerts = null,
+        ISePayTransactionVerifier? sePayVerifier = null)
     {
         _adminAlerts = adminAlerts;
+        _sePayVerifier = sePayVerifier;
         _dbContext = dbContext;
         _emailTemplates = emailTemplates;
         _emailService = emailService;
@@ -817,14 +820,89 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
     }
 
     /// <summary>D15: filled in by the SePay check; returns an answer when the money must not be used yet.</summary>
-    /// <summary>D15: filled in by the SePay check; returns an answer when the money must not be used yet.</summary>
-    private Task<ApiResponse<ProcessSePayWebhookResponse>?> VerifyWithSePayAsync(
+    /// <summary>
+    /// D15: ask SePay whether this transfer really exists with this amount before its money is used.
+    /// Not found or different: rejected (fail closed) and admins are told. SePay unreachable: kept as
+    /// "pending verification" and asked again by IncomingTransferWorker; its bank time still decides lateness.
+    /// </summary>
+    private async Task<ApiResponse<ProcessSePayWebhookResponse>?> VerifyWithSePayAsync(
         IncomingTransfer ledger,
         SePayWebhookRequest payload,
         ProcessSePayWebhookCommand request,
         string bankTxRef,
         CancellationToken cancellationToken)
-        => Task.FromResult<ApiResponse<ProcessSePayWebhookResponse>?>(null);
+    {
+        if (_sePayVerifier is not { Enabled: true } || request.IsSimulated || ledger.IsSimulated || ledger.VerifiedAt.HasValue)
+        {
+            return null;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var check = await _sePayVerifier.VerifyAsync(ledger.SePayTransactionId, bankTxRef, ledger.Amount, cancellationToken);
+        ledger.VerificationAttempts++;
+        ledger.UpdatedAt = now;
+        if (check.Result == SePayVerificationResult.Verified)
+        {
+            ledger.VerifiedAt = now;
+            ledger.NextVerificationAt = null;
+            ledger.LastVerificationError = null;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return null;
+        }
+
+        ledger.LastVerificationError = Truncate(check.Detail ?? check.Result.ToString(), 1000);
+        if (check.Result == SePayVerificationResult.Unavailable)
+        {
+            ledger.MatchStatus = IncomingTransferStatus.PendingVerification;
+            var wait = TimeSpan.FromMinutes(Math.Min(30, Math.Pow(2, Math.Min(ledger.VerificationAttempts - 1, 5))));
+            ledger.NextVerificationAt = now + wait;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            if (ledger.VerificationAttempts == 5)
+            {
+                await NotifyAdminsAsync(
+                    $"[TicketShield] SePay check still failing for transfer {bankTxRef}",
+                    $"<p>A transfer of {ledger.Amount:N0} VNĐ (bank reference {Html(bankTxRef)}, content \"{Html(ledger.Content)}\") " +
+                    $"could not be checked with SePay after {ledger.VerificationAttempts} tries: {Html(ledger.LastVerificationError)}.</p>" +
+                    "<p>The money is not used until SePay confirms it. The system keeps asking.</p>",
+                    cancellationToken);
+            }
+
+            return LedgerAnswer(ledger, payload, bankTxRef, duplicate: false,
+                "Payment received but SePay could not confirm it yet. It will be checked again before it is used.");
+        }
+
+        ledger.MatchStatus = IncomingTransferStatus.Rejected;
+        ledger.NextVerificationAt = null;
+        ledger.Resolution = "SePay does not confirm this transfer, so it was not used: " + ledger.LastVerificationError;
+        ledger.Resolution = Truncate(ledger.Resolution, 1000);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        _logger?.LogWarning("SePay webhook rejected: {BankTx} {Result} {Detail}", bankTxRef, check.Result, check.Detail);
+        await NotifyAdminsAsync(
+            $"[TicketShield] SePay webhook rejected: {bankTxRef}",
+            $"<p>A webhook said {ledger.Amount:N0} VNĐ arrived (bank reference {Html(bankTxRef)}, content \"{Html(ledger.Content)}\"), " +
+            $"but SePay does not confirm it: {Html(ledger.LastVerificationError)}.</p>" +
+            "<p>No order was changed. Check SePay and the webhook secret.</p>",
+            cancellationToken);
+        return LedgerAnswer(ledger, payload, bankTxRef, duplicate: false,
+            "Payment webhook rejected: SePay does not confirm this transaction.");
+    }
+
+    private async Task NotifyAdminsAsync(string subject, string html, CancellationToken cancellationToken)
+    {
+        if (_adminAlerts == null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _adminAlerts.NotifyAdminsAsync(subject, html, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Admin alert failed: {Subject}", subject);
+        }
+    }
 
     private static string Html(string? text) => System.Net.WebUtility.HtmlEncode(text ?? string.Empty);
 

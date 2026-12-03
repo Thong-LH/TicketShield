@@ -70,7 +70,48 @@ public class IncomingTransferWorker : BackgroundService
             return 0;
         }
 
-        return await ReturnUnmatchedAsync(db, ct);
+        var returned = await ReturnUnmatchedAsync(db, ct);
+        var rechecked = await RetryVerificationAsync(db, scope.ServiceProvider.GetRequiredService<ISender>(), _logger, ct);
+        return returned + rechecked;
+    }
+
+    /// <summary>
+    /// D15: transfers SePay could not confirm yet are applied again once their wait is over. The replay goes
+    /// through the normal webhook path (same ledger row), so the bank's time still decides whether it was late.
+    /// </summary>
+    public static async Task<int> RetryVerificationAsync(ITicketShieldDbContext db, ISender sender, ILogger? logger = null, CancellationToken ct = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var due = await db.IncomingTransfers.AsNoTracking()
+            .Where(t => t.MatchStatus == IncomingTransferStatus.PendingVerification &&
+                        (t.NextVerificationAt == null || t.NextVerificationAt <= now))
+            .OrderBy(t => t.CreatedAt)
+            .Take(50)
+            .ToListAsync(ct);
+        var done = 0;
+        foreach (var transfer in due)
+        {
+            try
+            {
+                var payload = JsonSerializer.Deserialize<SePayWebhookRequest>(transfer.RawPayload) ?? new SePayWebhookRequest();
+                payload.TransferType = "in";
+                payload.TransferAmount = transfer.Amount;
+                payload.ReferenceCode = transfer.BankReference;
+                await sender.Send(new ProcessSePayWebhookCommand(payload)
+                {
+                    IncomingTransferId = transfer.Id,
+                    MatchedBy = transfer.MatchedBy,
+                    IsSimulated = transfer.IsSimulated
+                }, ct);
+                done++;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger?.LogError(ex, "Re-checking incoming transfer {TransferId} failed.", transfer.Id);
+            }
+        }
+
+        return done;
     }
 
     /// <summary>Unmatched for 72 hours: queue the return of the whole amount to the sender.</summary>
