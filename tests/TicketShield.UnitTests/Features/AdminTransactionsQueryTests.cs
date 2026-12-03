@@ -42,8 +42,8 @@ public class AdminTransactionsQueryTests
         // In dispute: escrow2 has an open dispute row but its status is still Locked, so nothing is Disputed
         Assert.Equal(0, result.Data.Summary.TotalDisputedCount);
 
-        // Net revenue: fees of the only Released escrow, escrow3 5_000 + 5_000
-        Assert.Equal(10_000m, result.Data.Summary.TotalNetRevenue);
+        // Net revenue: what is left of the only Released escrow after its payout, escrow3 105_000 - 85_000
+        Assert.Equal(20_000m, result.Data.Summary.TotalNetRevenue);
     }
 
     [Fact]
@@ -145,7 +145,7 @@ public class AdminTransactionsQueryTests
     }
 
     [Fact]
-    public async Task Handle_ReleasedWithoutSuccessPayout_NetRevenueAddsOnlyItsFees()
+    public async Task Handle_ReleasedWithoutSuccessPayout_KeepsItsWholeAmountInNetRevenue()
     {
         await using var db = CreateDb();
         await AdminMoneyTestData.SeedAsync(db, DateTimeOffset.UtcNow.AddHours(-3));
@@ -172,11 +172,50 @@ public class AdminTransactionsQueryTests
         var handler = new GetAdminTransactionsQueryHandler(db);
         var summary = (await handler.Handle(new GetAdminTransactionsQuery(), CancellationToken.None)).Data!.Summary;
 
-        Assert.Equal(AdminMoneyTestData.ExpectedNetRevenue + 4_000m, summary.TotalNetRevenue);
-        // The subtraction would also count the 46_000 the seller never received.
+        // Nothing was paid out, so the whole 50_000 is still with the platform and the order is closed:
+        // it counts as revenue until a payout row says otherwise. The seed orders now get their payout row.
+        Assert.Equal(AdminMoneyTestData.ExpectedNetRevenue + 50_000m, summary.TotalNetRevenue);
+        Assert.Equal(AdminMoneyTestData.ExpectedPaidOut, summary.TotalPayoutCompletedAmount);
         Assert.Equal(
-            summary.TotalNetRevenue + 46_000m,
+            summary.TotalNetRevenue,
             summary.TotalInflowAmount - summary.TotalPayoutCompletedAmount - summary.TotalRefundedAmount - summary.TotalEscrowLockedAmount);
+    }
+
+    [Fact]
+    public async Task Handle_PartlyRefundedCombo_CountsTheApprovedRefundAndKeepsTheFeesOfThePaidTicket()
+    {
+        await using var db = CreateDb();
+        var order = await AdminMoneyTestData.SeedPartlyRefundedComboAsync(db, DateTimeOffset.UtcNow.AddHours(-3), EscrowStatus.Refunded);
+
+        var result = await new GetAdminTransactionsQueryHandler(db).Handle(new GetAdminTransactionsQuery(), CancellationToken.None);
+        var summary = result.Data!.Summary;
+
+        Assert.Equal(AdminMoneyTestData.ComboPaid, summary.TotalInflowAmount);
+        Assert.Equal(AdminMoneyTestData.ComboPaidOut, summary.TotalPayoutCompletedAmount);
+        // The refund of the approved dispute, not what the buyer paid for the whole combo.
+        Assert.Equal(AdminMoneyTestData.ComboRefund, summary.TotalRefundedAmount);
+        Assert.Equal(AdminMoneyTestData.ComboKept, summary.TotalNetRevenue);
+        Assert.Equal(0m, summary.TotalEscrowLockedAmount);
+        Assert.Equal(0, summary.TotalLockedCount);
+        Assert.Equal(order.Id, Assert.Single(result.Data.Transactions.Items).EscrowId);
+    }
+
+    [Fact]
+    public async Task Handle_RefundNotSentYet_HoldsWhatThePayoutLeft()
+    {
+        await using var db = CreateDb();
+        await AdminMoneyTestData.SeedPartlyRefundedComboAsync(db, DateTimeOffset.UtcNow.AddHours(-3), EscrowStatus.RefundQueued);
+
+        var summary = (await new GetAdminTransactionsQueryHandler(db)
+            .Handle(new GetAdminTransactionsQuery(), CancellationToken.None)).Data!.Summary;
+
+        // The seller of the scanned ticket was paid; the rest stays held until the refund is sent.
+        Assert.Equal(AdminMoneyTestData.ComboPaid, summary.TotalInflowAmount);
+        Assert.Equal(AdminMoneyTestData.ComboPaidOut, summary.TotalPayoutCompletedAmount);
+        Assert.Equal(AdminMoneyTestData.ComboPaid - AdminMoneyTestData.ComboPaidOut, summary.TotalEscrowLockedAmount);
+        Assert.Equal(1, summary.TotalLockedCount);
+        Assert.Equal(0m, summary.TotalRefundedAmount);
+        Assert.Equal(0m, summary.TotalNetRevenue);
     }
 
     [Fact]

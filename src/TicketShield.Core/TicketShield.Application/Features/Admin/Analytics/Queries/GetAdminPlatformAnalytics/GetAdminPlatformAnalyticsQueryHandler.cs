@@ -38,57 +38,43 @@ public class GetAdminPlatformAnalyticsQueryHandler : IRequestHandler<GetAdminPla
             escrowQuery = escrowQuery.Where(e => e.CreatedAt <= request.ToDate.Value);
         }
 
+        // Fee breakdown of the Released orders, and the fees still waiting in Locked orders.
         var releasedEscrows = escrowQuery.Where(e => e.Status == EscrowStatus.Released);
         var totalBuyerFees = await releasedEscrows.SumAsync(e => (decimal?)e.BuyerFee, cancellationToken) ?? 0m;
         var totalSellerFees = await releasedEscrows.SumAsync(e => (decimal?)e.SellerFee, cancellationToken) ?? 0m;
-        var totalGmv = await releasedEscrows.SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
-        var totalNetRevenue = totalBuyerFees + totalSellerFees;
 
         var lockedEscrows = escrowQuery.Where(e => e.Status == EscrowStatus.Locked);
         var pendingFeesInEscrow = (await lockedEscrows.SumAsync(e => (decimal?)(e.BuyerFee + e.SellerFee), cancellationToken)) ?? 0m;
 
-        var totalRefundedAmount = await escrowQuery
-            .Where(e => e.Status == EscrowStatus.Refunded)
-            .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
-
-        // Cashflow cards (SCRUM-392 / SCRUM-393). Same buckets as the Admin Transactions page,
-        // so Inflow - Payout - Refunded - Held in escrow equals Net revenue.
-        var totalInflow = await escrowQuery
-            .Where(EscrowMoneyBuckets.IsInflow)
-            .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
-        var totalHeldInEscrow = await escrowQuery
-            .Where(EscrowMoneyBuckets.IsHeld)
-            .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
-        var totalPayout = await escrowQuery
-            .Where(EscrowMoneyBuckets.HasSuccessfulPayout)
-            .SumAsync(e => (decimal?)e.PayoutTransaction!.Amount, cancellationToken) ?? 0m;
+        // Money cards (SCRUM-392 / SCRUM-393): the money of every order in range, split order by order the same
+        // way as on the Admin Transactions page, so Inflow = Held in escrow + Payout + Refunded + Net revenue.
+        var moneyRows = await escrowQuery.Select(OrderMoney.Columns).ToListAsync(cancellationToken);
+        var money = OrderMoney.Sum(moneyRows);
 
         var revenueStats = new PlatformRevenueStatsDto
         {
-            TotalNetRevenue = totalNetRevenue,
+            TotalNetRevenue = money.NetRevenue,
             TotalBuyerFees = totalBuyerFees,
             TotalSellerFees = totalSellerFees,
-            TotalGmv = totalGmv,
+            TotalGmv = money.Gmv,
             PendingFeesInEscrow = pendingFeesInEscrow,
-            TotalRefundedAmount = totalRefundedAmount,
-            TotalInflow = totalInflow,
-            TotalPayout = totalPayout,
-            TotalHeldInEscrow = totalHeldInEscrow
+            TotalRefundedAmount = money.Refunded,
+            TotalInflow = money.Inflow,
+            TotalPayout = money.PaidOut,
+            TotalHeldInEscrow = money.Held
         };
 
-        // Revenue per day for the trend chart (SCRUM-391 / SCRUM-393). Grouped in memory by the creation day in
-        // Vietnam time: only four columns of the Released escrows in range are loaded.
-        var releasedRows = await releasedEscrows
-            .Select(e => new { e.CreatedAt, e.BuyerFee, e.SellerFee, e.TotalBuyerPaid })
-            .ToListAsync(cancellationToken);
-        var dailyRevenue = releasedRows
-            .GroupBy(e => e.CreatedAt.ToOffset(VietnamOffset).Date)
+        // Revenue per day for the trend chart (SCRUM-391 / SCRUM-393): the same per-order numbers of the closed
+        // orders, grouped by their creation day in Vietnam time, so the days add up to Net revenue.
+        var dailyRevenue = moneyRows
+            .Where(row => OrderMoney.IsClosed(row.Status))
+            .GroupBy(row => row.CreatedAt.ToOffset(VietnamOffset).Date)
             .OrderBy(g => g.Key)
             .Select(g => new DailyRevenueDto
             {
                 Date = g.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                NetRevenue = g.Sum(e => e.BuyerFee + e.SellerFee),
-                Gmv = g.Sum(e => e.TotalBuyerPaid)
+                NetRevenue = g.Sum(row => OrderMoney.Split(row).Revenue),
+                Gmv = g.Where(row => row.Status == EscrowStatus.Released).Sum(row => row.TotalBuyerPaid)
             })
             .ToList();
 

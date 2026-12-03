@@ -185,7 +185,7 @@ public class AdminAnalyticsQueryTests
         var result = await handler.Handle(new GetAdminPlatformAnalyticsQuery(), CancellationToken.None);
         var days = result.Data!.DailyRevenue;
 
-        // Only days with revenue are returned, oldest first.
+        // Only days with a closed order are returned, oldest first.
         Assert.Equal(2, days.Count);
         Assert.Equal("2026-11-13", days[0].Date);
         Assert.Equal("2026-11-14", days[1].Date);
@@ -194,6 +194,33 @@ public class AdminAnalyticsQueryTests
             Assert.Equal(AdminMoneyTestData.ExpectedNetRevenue, day.NetRevenue);
             Assert.Equal(AdminMoneyTestData.ExpectedGmv, day.Gmv);
         });
+    }
+
+    [Fact]
+    public async Task Handle_DailyRevenue_AddsUpToNetRevenue()
+    {
+        await using var db = CreateDb();
+        await AdminMoneyTestData.SeedAsync(db, new DateTimeOffset(2026, 11, 13, 3, 0, 0, TimeSpan.Zero));
+        await AdminMoneyTestData.SeedAsync(db, new DateTimeOffset(2026, 11, 14, 3, 0, 0, TimeSpan.Zero));
+        // 15/11: a Refunded combo where only one ticket was refunded. The platform keeps the fees of the other.
+        await AdminMoneyTestData.SeedPartlyRefundedComboAsync(
+            db, new DateTimeOffset(2026, 11, 15, 3, 0, 0, TimeSpan.Zero), EscrowStatus.Refunded);
+
+        var result = await new GetAdminPlatformAnalyticsQueryHandler(db)
+            .Handle(new GetAdminPlatformAnalyticsQuery(), CancellationToken.None);
+        var revenue = result.Data!.Revenue;
+        var days = result.Data.DailyRevenue;
+
+        Assert.Equal(new[] { "2026-11-13", "2026-11-14", "2026-11-15" }, days.Select(d => d.Date));
+        Assert.Equal(AdminMoneyTestData.ComboKept, days[2].NetRevenue);
+        Assert.Equal(0m, days[2].Gmv);
+        Assert.Equal(2 * AdminMoneyTestData.ExpectedNetRevenue + AdminMoneyTestData.ComboKept, revenue.TotalNetRevenue);
+        Assert.Equal(revenue.TotalNetRevenue, days.Sum(d => d.NetRevenue));
+        Assert.Equal(revenue.TotalGmv, days.Sum(d => d.Gmv));
+        Assert.Equal(2 * AdminMoneyTestData.ExpectedRefunded + AdminMoneyTestData.ComboRefund, revenue.TotalRefundedAmount);
+        Assert.Equal(
+            revenue.TotalInflow,
+            revenue.TotalHeldInEscrow + revenue.TotalPayout + revenue.TotalRefundedAmount + revenue.TotalNetRevenue);
     }
 
     [Fact]
@@ -299,6 +326,20 @@ public class AdminAnalyticsQueryTests
             CreatedAt = DateTimeOffset.UtcNow.AddDays(-2)
         };
         listing1.EscrowTransactions.Add(escrow1);
+        // The seller of escrow1 was paid 95_000, so the platform keeps the 10_000 of fees.
+        var payout1 = new PayoutTransaction
+        {
+            Id = Guid.NewGuid(),
+            EscrowId = escrow1.Id,
+            SellerId = userB.Id,
+            PayoutCode = "PO-MS-01",
+            Amount = 95_000m,
+            Status = PayoutStatus.Success,
+            RecipientBankCode = "VCB",
+            RecipientAccountNumber = "1234567890",
+            RecipientAccountName = "USER B",
+            ProcessedAt = DateTimeOffset.UtcNow.AddDays(-1)
+        };
 
         // escrow2: Locked (Buyer userB, Seller userC) -> Pending fee = 15k
         var escrow2 = new EscrowTransaction
@@ -345,6 +386,7 @@ public class AdminAnalyticsQueryTests
         db.TicketTiers.AddRange(tier1, tier2);
         db.ResaleListings.AddRange(listing1, listing2);
         db.EscrowTransactions.AddRange(escrow1, escrow2, escrow3);
+        db.PayoutTransactions.Add(payout1);
         db.Tickets.AddRange(ticket1, ticket2, ticket3, ticket4, ticket5);
 
         await db.SaveChangesAsync();

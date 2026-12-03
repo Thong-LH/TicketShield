@@ -30,31 +30,9 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
         // 1. Every filter the table applies. The summary cards and the table read the same rows (SCRUM-394).
         var query = ApplyFilters(_dbContext.EscrowTransactions.AsNoTracking(), request);
 
-        // 2. Summary cards over the filtered rows, across all pages.
-        //    Money buckets are shared with the Admin Dashboard so Inflow - Paid out - Refunded - Held = Net revenue.
-        var totalInflowAmount = await query
-            .Where(EscrowMoneyBuckets.IsInflow)
-            .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
-
-        // Net revenue: fees of the Released escrows, same formula as the Admin Dashboard.
-        // Summed from the fees rather than subtracted from the other cards, so a Released escrow
-        // without a Success payout does not add the seller's money to it.
-        var totalNetRevenue = await query
-            .Where(e => e.Status == EscrowStatus.Released)
-            .SumAsync(e => (decimal?)(e.BuyerFee + e.SellerFee), cancellationToken) ?? 0m;
-
-        var heldQuery = query.Where(EscrowMoneyBuckets.IsHeld);
-        var totalEscrowLockedAmount = await heldQuery
-            .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
-        var totalLockedCount = await heldQuery.CountAsync(cancellationToken);
-
-        var totalPayoutCompletedAmount = await query
-            .Where(EscrowMoneyBuckets.HasSuccessfulPayout)
-            .SumAsync(e => (decimal?)e.PayoutTransaction!.Amount, cancellationToken) ?? 0m;
-
-        var totalRefundedAmount = await query
-            .Where(e => e.Status == EscrowStatus.Refunded)
-            .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
+        // 2. Summary cards over the filtered rows, across all pages. The money of each order is split the same
+        //    way as on the Admin Dashboard, so Inflow = Held in escrow + Paid out + Refunded + Net revenue.
+        var totals = OrderMoney.Sum(await query.Select(OrderMoney.Columns).ToListAsync(cancellationToken));
 
         var totalDisputedCount = await query
             .CountAsync(e => e.Status == EscrowStatus.Disputed, cancellationToken);
@@ -131,12 +109,12 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
             Transactions = paginatedList,
             Summary = new AdminTransactionsSummaryDto
             {
-                TotalInflowAmount = totalInflowAmount,
-                TotalNetRevenue = totalNetRevenue,
-                TotalEscrowLockedAmount = totalEscrowLockedAmount,
-                TotalLockedCount = totalLockedCount,
-                TotalPayoutCompletedAmount = totalPayoutCompletedAmount,
-                TotalRefundedAmount = totalRefundedAmount,
+                TotalInflowAmount = totals.Inflow,
+                TotalNetRevenue = totals.NetRevenue,
+                TotalEscrowLockedAmount = totals.Held,
+                TotalLockedCount = totals.OpenCount,
+                TotalPayoutCompletedAmount = totals.PaidOut,
+                TotalRefundedAmount = totals.Refunded,
                 TotalDisputedCount = totalDisputedCount
             }
         };

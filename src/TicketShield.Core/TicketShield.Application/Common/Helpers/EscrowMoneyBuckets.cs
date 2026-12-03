@@ -5,8 +5,8 @@ using TicketShield.Domain.Enums;
 namespace TicketShield.Application.Common.Helpers;
 
 /// <summary>
-/// Groups escrow statuses by where the buyer's money sits, so the Admin Transactions page and the
-/// Admin Dashboard count money the same way and Inflow - Payout - Refunded - Held equals Net revenue.
+/// Groups escrow statuses by where the buyer's money sits, as filters for EF queries.
+/// The admin money figures no longer sum these buckets: they split each order with <see cref="OrderMoney"/>.
 /// Written as explicit comparisons so EF translates them on the string-converted status column.
 /// </summary>
 public static class EscrowMoneyBuckets
