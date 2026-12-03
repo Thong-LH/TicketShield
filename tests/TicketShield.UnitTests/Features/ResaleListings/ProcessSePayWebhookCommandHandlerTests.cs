@@ -1155,6 +1155,49 @@ public class ProcessSePayWebhookCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_WhenTheComboBuyerDidNotPickTheOrdersFirstTicket_ThatTicketGoesBackOnSale()
+    {
+        // D13: the order row points at listing1 (its anchor), but the buyer picked listing2 and listing3.
+        var (context, listing1, escrow) = CreateTestFixture("TSFLEX0002", 1_100_000m);
+        var bundleId = Guid.NewGuid();
+        listing1.BundleId = bundleId;
+        listing1.BundleTotalTickets = 3;
+        escrow.BundleId = bundleId;
+        ResaleListing Sibling(string code)
+        {
+            var ticket = new Ticket
+            {
+                Id = Guid.NewGuid(), TicketCode = code, EventId = listing1.EventId, TierId = listing1.TierId,
+                CurrentOwnerId = listing1.SellerId, OriginalPrice = 500_000m, Status = TicketStatus.LockedForResale
+            };
+            context.Tickets.Add(ticket);
+            return new ResaleListing
+            {
+                Id = Guid.NewGuid(), EventId = listing1.EventId, TierId = listing1.TierId, SellerId = listing1.SellerId,
+                TicketId = ticket.Id, Ticket = ticket, OriginalTicketCode = code, OriginalPrice = 500_000m, ResalePrice = 500_000m,
+                ListingStatus = ListingStatus.Transacting, BundleId = bundleId, BundleTotalTickets = 3
+            };
+        }
+        var listing2 = Sibling("TCK-BND-012");
+        var listing3 = Sibling("TCK-BND-013");
+        context.ResaleListings.AddRange(listing2, listing3);
+        context.EscrowTransactionListings.AddRange(
+            new EscrowTransactionListing { EscrowId = escrow.Id, ListingId = listing2.Id },
+            new EscrowTransactionListing { EscrowId = escrow.Id, ListingId = listing3.Id });
+        await context.SaveChangesAsync();
+
+        var result = await new ProcessSePayWebhookCommandHandler(context).Handle(new ProcessSePayWebhookCommand(new SePayWebhookRequest
+        {
+            Id = 10199, TransferType = "in", TransferAmount = 1_100_000m, Content = "TSFLEX0002", ReferenceCode = "FTFLEX02"
+        }), CancellationToken.None);
+
+        Assert.Equal("Locked", result.Data!.EscrowStatus);
+        Assert.Equal(ListingStatus.Sold, (await context.ResaleListings.FindAsync(listing2.Id))!.ListingStatus);
+        Assert.Equal(ListingStatus.Sold, (await context.ResaleListings.FindAsync(listing3.Id))!.ListingStatus);
+        Assert.Equal(ListingStatus.Verified, (await context.ResaleListings.FindAsync(listing1.Id))!.ListingStatus);
+    }
+
+    [Fact]
     public async Task Handle_WhenBuyerPaidForTwoOfThreeTicketsInBundle_MarksTwoSoldAndRevertsThirdToVerified()
     {
         // Arrange: 3-ticket flexible bundle where buyer held 2 tickets (listing1 + listing2)

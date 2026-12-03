@@ -144,7 +144,9 @@ public sealed class OrderTransferCompleter
             await _dbContext.Tickets.AddAsync(buyerTicket, cancellationToken);
         }
 
-        if (escrow.Listing != null)
+        // D13: the order's own listing is only its anchor. In a combo the buyer may not have picked it, and then
+        // it goes back on the market with the other unpicked tickets below instead of being marked sold.
+        if (escrow.Listing != null && listingsToTransfer.Any(l => l.Id == escrow.Listing.Id))
         {
             escrow.Listing.ListingStatus = ListingStatus.Sold;
         }
