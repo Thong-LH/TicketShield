@@ -21,6 +21,8 @@ public class DisputeListItemDto
     public decimal RefundAmount { get; set; }
     public decimal? BuyerRefundAmount { get; set; }
     public decimal? SellerPayoutAmount { get; set; }
+    /// <summary>D10: status of the seller payout behind SellerPayoutAmount (Pending, Processing, Success, Failed); null when there is none.</summary>
+    public string? SellerPayoutStatus { get; set; }
     public bool IsPartialRefund { get; set; }
     public string? DisputedTicketCode { get; set; }
     public string? AdminNotes { get; set; }

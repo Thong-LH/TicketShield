@@ -261,6 +261,13 @@ public class ResolveDisputeCommandHandlerTests
         Assert.Equal(665_000m, payoutTx.Amount);
         Assert.Equal(PayoutStatus.Processing, payoutTx.Status);
 
+        // D10: the dispute list shows the payout amount together with its status.
+        var decided = Assert.Single((await new GetDisputesQueryHandler(db, currentUser)
+            .Handle(new GetDisputesQuery(), CancellationToken.None)).Data!.Items);
+        Assert.Equal(665_000m, decided.SellerPayoutAmount);
+        Assert.Equal("Processing", decided.SellerPayoutStatus);
+        Assert.Null(preview.SellerPayoutStatus);
+
         organizerGateway.Verify(gateway => gateway.InvalidateTicket(
             It.Is<InvalidateTicketRequest>(request => request.Ticket.TicketCode == "TCK-BUNDLE-01"),
             It.IsAny<CancellationToken>()), Times.Once);

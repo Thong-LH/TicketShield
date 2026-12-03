@@ -155,6 +155,7 @@ public class GetDisputesQueryHandler : IRequestHandler<GetDisputesQuery, ApiResp
                 SellerPayoutAmount = d.Status == DisputeStatus.Open
                     ? (ticketCodes.Length == 0 ? null : settlement?.SellerPayoutAmount)
                     : d.Escrow.PayoutTransaction?.Amount ?? 0m,
+                SellerPayoutStatus = d.Escrow.PayoutTransaction?.Status.ToString(),
                 IsPartialRefund = isPartial,
                 DisputedTicketCode = d.DisputedTicketCode,
                 AdminNotes = d.AdminNotes,

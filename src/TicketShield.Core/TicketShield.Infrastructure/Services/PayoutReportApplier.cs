@@ -170,6 +170,7 @@ public class PayoutReportApplier : IPayoutReportApplier
         var retryMinutes = PayoutRetrySettings.RetryInterval(_configuration).TotalMinutes;
         var orderCode = escrow.PaymentReference ?? payout.PayoutCode;
         var reason = System.Net.WebUtility.HtmlEncode(payout.LastErrorMessage ?? UnknownFailureReason);
+        var ticketCodes = System.Net.WebUtility.HtmlEncode(await SellerTicketCodesAsync(escrow, cancellationToken));
         try
         {
             var sellerEmail = escrow.Seller?.Email;
@@ -180,7 +181,9 @@ public class PayoutReportApplier : IPayoutReportApplier
                     sellerEmail,
                     $"TicketShield — Payout {payout.PayoutCode} failed, we will try again",
                     $"<p>Hello {sellerName},</p>" +
-                    $"<p>We could not pay out <strong>{payout.Amount:N0} VNĐ</strong> for order {orderCode} to your bank account.</p>" +
+                    $"<p>We could not pay out <strong>{payout.Amount:N0} VNĐ</strong> for order {orderCode} " +
+                    $"(tickets: {ticketCodes}) to your bank account.</p>" +
+                    "<p>Payout status: <strong>Failed, will be retried</strong>.</p>" +
                     $"<p>Reason: {reason}</p>" +
                     $"<p>Your money is safe and stays held by TicketShield. We try again automatically every {retryMinutes:0} minutes. " +
                     "If your bank account number is wrong, update it in your profile: we try again right away.</p>",

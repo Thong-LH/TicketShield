@@ -41,6 +41,54 @@ public class GetMyPayoutsQueryHandlerTests
         Assert.Equal("Success", result.Data[0].Status);
     }
 
+    [Fact]
+    public async Task Handle_ComboPayout_ListsEveryTicketOfTheOrder()
+    {
+        // D10: a combo payout used to show only the order's first ticket.
+        await using var db = CreateDb();
+        var sellerId = Guid.NewGuid();
+        var payoutId = await SeedPayoutAsync(db, sellerId, "PO-COMBO", "Concert", DateTimeOffset.UtcNow);
+        var escrow = await db.EscrowTransactions.Include(e => e.Listing).SingleAsync();
+        var second = new ResaleListing
+        {
+            Id = Guid.NewGuid(),
+            EventId = escrow.Listing.EventId,
+            TierId = escrow.Listing.TierId,
+            SellerId = sellerId,
+            OriginalTicketCode = "TCK-ZZ-SECOND",
+            OriginalPrice = 100_000m,
+            ResalePrice = 100_000m,
+            ListingStatus = ListingStatus.Sold
+        };
+        db.ResaleListings.Add(second);
+        db.EscrowTransactionListings.AddRange(
+            new EscrowTransactionListing { Id = Guid.NewGuid(), EscrowId = escrow.Id, ListingId = escrow.ListingId },
+            new EscrowTransactionListing { Id = Guid.NewGuid(), EscrowId = escrow.Id, ListingId = second.Id });
+        await db.SaveChangesAsync();
+
+        var result = await new GetMyPayoutsQueryHandler(db, new MockCurrentUserService(sellerId))
+            .Handle(new GetMyPayoutsQuery(), CancellationToken.None);
+
+        var payout = Assert.Single(result.Data!);
+        Assert.Equal(payoutId, payout.PayoutId);
+        Assert.Equal(new[] { escrow.Listing.OriginalTicketCode, "TCK-ZZ-SECOND" }, payout.TicketCodes);
+        Assert.Equal("Success", payout.Status);
+    }
+
+    [Fact]
+    public async Task Handle_SingleTicketPayoutWithoutLinkRows_ListsItsTicket()
+    {
+        await using var db = CreateDb();
+        var sellerId = Guid.NewGuid();
+        await SeedPayoutAsync(db, sellerId, "PO-ONE", "Concert", DateTimeOffset.UtcNow);
+
+        var result = await new GetMyPayoutsQueryHandler(db, new MockCurrentUserService(sellerId))
+            .Handle(new GetMyPayoutsQuery(), CancellationToken.None);
+
+        var payout = Assert.Single(result.Data!);
+        Assert.Equal(new[] { payout.OriginalTicketCode }, payout.TicketCodes);
+    }
+
     private static async Task<Guid> SeedPayoutAsync(
         TicketShieldDbContext db,
         Guid sellerId,

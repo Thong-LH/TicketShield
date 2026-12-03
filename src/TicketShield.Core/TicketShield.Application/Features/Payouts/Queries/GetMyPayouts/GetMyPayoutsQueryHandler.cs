@@ -38,6 +38,10 @@ public class GetMyPayoutsQueryHandler : IRequestHandler<GetMyPayoutsQuery, ApiRe
                 UnlockAt = payout.Escrow.UnlockAt,
                 EventName = payout.Escrow.Listing.Event.Name,
                 OriginalTicketCode = payout.Escrow.Listing.OriginalTicketCode,
+                TicketCodes = payout.Escrow.EscrowListings
+                    .Select(link => link.Listing.OriginalTicketCode)
+                    .OrderBy(code => code)
+                    .ToList(),
                 Amount = payout.Amount,
                 Status = payout.Status.ToString(),
                 RecipientBankCode = payout.RecipientBankCode,
@@ -50,6 +54,10 @@ public class GetMyPayoutsQueryHandler : IRequestHandler<GetMyPayoutsQuery, ApiRe
                 CreatedAt = payout.CreatedAt
             })
             .ToListAsync(cancellationToken);
+        foreach (var payout in payouts.Where(p => p.TicketCodes.Count == 0 && !string.IsNullOrWhiteSpace(p.OriginalTicketCode)))
+        {
+            payout.TicketCodes.Add(payout.OriginalTicketCode);
+        }
 
         return ApiResponse<List<MyPayoutDto>>.SuccessResponse(payouts, "Payout history retrieved successfully.");
     }
