@@ -813,11 +813,8 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
     }
 
     /// <summary>BR-L04: how long before the event the market closes (admin Escrow Buffer setting, default 2 hours).</summary>
-    private async Task<TimeSpan> CutoffAsync(CancellationToken cancellationToken)
-    {
-        var config = _bufferSettings == null ? new EscrowBufferConfig() : await _bufferSettings.GetAsync(cancellationToken);
-        return TimeSpan.FromSeconds(config.CutoffSeconds > 0 ? config.CutoffSeconds : EscrowBufferConfig.DefaultCutoffSeconds);
-    }
+    private Task<TimeSpan> CutoffAsync(CancellationToken cancellationToken)
+        => TicketShield.Application.Features.ResaleListings.Common.ResaleCutoff.GetAsync(_bufferSettings, cancellationToken);
 
     /// <summary>D15: filled in by the SePay check; returns an answer when the money must not be used yet.</summary>
     /// <summary>

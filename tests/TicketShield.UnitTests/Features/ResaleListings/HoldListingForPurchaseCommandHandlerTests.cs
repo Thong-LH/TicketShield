@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Moq;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Features.Admin.FeeSettings.Models;
 using TicketShield.Application.Features.ResaleListings.Commands.HoldListingForPurchase;
@@ -482,6 +483,41 @@ public class HoldListingForPurchaseCommandHandlerTests
         var saved = await dbContext.ResaleListings.Include(l => l.EscrowTransactions).FirstAsync(l => l.Id == listing.Id);
         Assert.Equal(ListingStatus.Verified, saved.ListingStatus);
         Assert.Empty(saved.EscrowTransactions);
+    }
+
+    [Theory]
+    [InlineData(600, 30, true)]    // admin set the cutoff to 10 minutes: an event in 30 minutes can still be bought
+    [InlineData(3600, 30, false)]  // 1 hour: an event in 30 minutes is closed
+    [InlineData(10800, 150, false)] // 3 hours: an event in 2.5 hours is closed although it is past the old 2 hours
+    public async Task Handle_UsesTheAdminCutoffSetting(int cutoffSeconds, int eventInMinutes, bool allowed)
+    {
+        var (dbContext, seller, buyer) = CreateInMemoryDbContext();
+        var ev = await dbContext.Events.FirstAsync();
+        ev.EventStartAt = DateTimeOffset.UtcNow.AddMinutes(eventInMinutes);
+        var listing = new ResaleListing
+        {
+            Id = Guid.NewGuid(), EventId = ev.Id, TierId = (await dbContext.TicketTiers.FirstAsync()).Id, SellerId = seller.Id,
+            OriginalTicketCode = "TCK-CUTOFF-SET", OriginalPrice = 1_000_000m, ResalePrice = 1_000_000m,
+            ListingStatus = ListingStatus.Verified, CreatedAt = DateTimeOffset.UtcNow
+        };
+        dbContext.ResaleListings.Add(listing);
+        await dbContext.SaveChangesAsync();
+        var settings = new Mock<IEscrowBufferSettings>();
+        settings.Setup(s => s.GetAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TicketShield.Application.Features.Admin.EscrowBuffer.Models.EscrowBufferConfig { CutoffSeconds = cutoffSeconds });
+        var handler = new HoldListingForPurchaseCommandHandler(dbContext, new MockResaleFeeCalculator(), new MockCurrentUserService(buyer.Id),
+            bufferSettings: settings.Object);
+
+        if (allowed)
+        {
+            Assert.True((await handler.Handle(new HoldListingForPurchaseCommand(listing.Id), CancellationToken.None)).Success);
+        }
+        else
+        {
+            var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+                handler.Handle(new HoldListingForPurchaseCommand(listing.Id), CancellationToken.None));
+            Assert.Contains(cutoffSeconds == 3600 ? "1 hour before" : "3 hours before", ex.Message);
+        }
     }
 
     [Fact]

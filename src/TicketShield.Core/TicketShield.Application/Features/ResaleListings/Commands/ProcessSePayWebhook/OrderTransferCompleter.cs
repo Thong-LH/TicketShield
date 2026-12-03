@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Features.Admin.EscrowBuffer.Models;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
@@ -160,12 +161,12 @@ public sealed class OrderTransferCompleter
                 .Where(l => l.BundleId == escrow.BundleId && !transferredListingIds.Contains(l.Id))
                 .ToListAsync(cancellationToken);
 
+            var cutoff = await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken);
             foreach (var remaining in remainingBundleListings)
             {
                 if (remaining.ListingStatus == ListingStatus.Transacting)
                 {
-                    var pastResaleCutoff = remaining.Event != null &&
-                        remaining.Event.EventStartAt.AddHours(-2) <= now;
+                    var pastResaleCutoff = ResaleCutoff.IsPast(remaining.Event?.EventStartAt, cutoff, now);
                     remaining.ListingStatus = pastResaleCutoff ? ListingStatus.Expired : ListingStatus.Verified;
                     releasedSiblingListingIds.Add(remaining.Id);
                 }

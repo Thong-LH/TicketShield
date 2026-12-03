@@ -4,6 +4,8 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
+using TicketShield.Application.Features.Admin.FeeSettings.Models;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
@@ -18,14 +20,17 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
     private readonly IVietQrService? _vietQrService;
     private readonly IMessageSchedulerService? _messageSchedulerService;
     private readonly IPaymentRealtimeNotifier? _paymentNotifier;
+    private readonly IEscrowBufferSettings? _bufferSettings;
 
     public HoldListingForPurchaseCommandHandler(
         ITicketShieldDbContext dbContext,
         IResaleFeeCalculator feeCalculator,
         ICurrentUserService? currentUserService = null,
         IVietQrService? vietQrService = null,
-        IMessageSchedulerService? messageSchedulerService = null, IPaymentRealtimeNotifier? paymentNotifier = null)
+        IMessageSchedulerService? messageSchedulerService = null, IPaymentRealtimeNotifier? paymentNotifier = null,
+        IEscrowBufferSettings? bufferSettings = null)
     {
+        _bufferSettings = bufferSettings;
         _dbContext = dbContext;
         _feeCalculator = feeCalculator;
         _currentUserService = currentUserService;
@@ -138,10 +143,11 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
 
             // BR-L04: Enforce Event Resale Deadline — chặn nếu sự kiện cận giờ (< 2h) hoặc đã qua
             var eventStartAt = listing.Event?.EventStartAt;
-            if (eventStartAt.HasValue && eventStartAt.Value.AddHours(-2) <= now)
+            var cutoff = await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken);
+            if (ResaleCutoff.IsPast(eventStartAt, cutoff, now))
             {
                 throw new BusinessRuleViolationException(
-                    $"Cannot purchase ticket. The event starts at {eventStartAt.Value:dd/MM/yyyy HH:mm} UTC and the purchase deadline has passed (2 hours before event start).");
+                    $"Cannot purchase ticket. The event starts at {eventStartAt!.Value:dd/MM/yyyy HH:mm} UTC and the purchase deadline has passed ({ResaleCutoff.Describe(cutoff)} before event start).");
             }
 
             // BE-12.1.6: Chặn đặt mua mới nếu vé có Escrow đang đối soát hoặc đã khóa thanh toán
@@ -490,10 +496,10 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 }
 
                 var eventStartAt = listing.Event?.EventStartAt;
-                if (eventStartAt.HasValue && eventStartAt.Value.AddHours(-2) <= now)
+                if (ResaleCutoff.IsPast(eventStartAt, await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken), now))
                 {
                     throw new BusinessRuleViolationException(
-                        $"Cannot purchase ticket bundle. The event starts at {eventStartAt.Value:dd/MM/yyyy HH:mm} UTC and the purchase deadline has passed.");
+                        $"Cannot purchase ticket bundle. The event starts at {eventStartAt!.Value:dd/MM/yyyy HH:mm} UTC and the purchase deadline has passed.");
                 }
 
                 if (listing.ListingStatus == ListingStatus.Transacting)

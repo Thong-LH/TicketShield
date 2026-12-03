@@ -12,10 +12,12 @@ namespace TicketShield.Application.Features.ResaleListings.Queries.GetResaleList
 public class GetResaleListingByPrivateTokenQueryHandler : IRequestHandler<GetResaleListingByPrivateTokenQuery, ApiResponse<ResaleListingDetailDto>>
 {
     private readonly ITicketShieldDbContext _dbContext;
+    private readonly IEscrowBufferSettings? _bufferSettings;
 
-    public GetResaleListingByPrivateTokenQueryHandler(ITicketShieldDbContext dbContext)
+    public GetResaleListingByPrivateTokenQueryHandler(ITicketShieldDbContext dbContext, IEscrowBufferSettings? bufferSettings = null)
     {
         _dbContext = dbContext;
+        _bufferSettings = bufferSettings;
     }
 
     public async Task<ApiResponse<ResaleListingDetailDto>> Handle(GetResaleListingByPrivateTokenQuery request, CancellationToken cancellationToken)
@@ -38,7 +40,8 @@ public class GetResaleListingByPrivateTokenQueryHandler : IRequestHandler<GetRes
             throw new NotFoundException("Invalid or cancelled private share link.");
         }
 
-        var detailDto = listing.ToDetailDto();
+        var cutoff = await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken);
+        var detailDto = listing.ToDetailDto(cutoff: cutoff);
 
         // An old link still explains that the ticket was withdrawn (agreed with FE),
         // but it no longer exposes the price, the seller or the ticket (TC-MKT-07).
@@ -62,7 +65,7 @@ public class GetResaleListingByPrivateTokenQueryHandler : IRequestHandler<GetRes
 
             if (bundleListings.Count > 1)
             {
-                detailDto.BundleItems = bundleListings.Select(b => b.ToDetailDto()).ToList();
+                detailDto.BundleItems = bundleListings.Select(b => b.ToDetailDto(cutoff: cutoff)).ToList();
             }
         }
 

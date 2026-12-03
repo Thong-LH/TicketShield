@@ -10,10 +10,12 @@ namespace TicketShield.Application.Features.ResaleListings.Queries.GetResaleList
 public class GetResaleListingDetailQueryHandler : IRequestHandler<GetResaleListingDetailQuery, ApiResponse<ResaleListingDetailDto>>
 {
     private readonly ITicketShieldDbContext _dbContext;
+    private readonly IEscrowBufferSettings? _bufferSettings;
 
-    public GetResaleListingDetailQueryHandler(ITicketShieldDbContext dbContext)
+    public GetResaleListingDetailQueryHandler(ITicketShieldDbContext dbContext, IEscrowBufferSettings? bufferSettings = null)
     {
         _dbContext = dbContext;
+        _bufferSettings = bufferSettings;
     }
 
     public async Task<ApiResponse<ResaleListingDetailDto>> Handle(GetResaleListingDetailQuery request, CancellationToken cancellationToken)
@@ -41,6 +43,6 @@ public class GetResaleListingDetailQueryHandler : IRequestHandler<GetResaleListi
             }
         }
 
-        return ApiResponse<ResaleListingDetailDto>.SuccessResponse(listing.ToDetailDto(), "Ticket details retrieved successfully.");
+        return ApiResponse<ResaleListingDetailDto>.SuccessResponse(listing.ToDetailDto(cutoff: await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken)), "Ticket details retrieved successfully.");
     }
 }

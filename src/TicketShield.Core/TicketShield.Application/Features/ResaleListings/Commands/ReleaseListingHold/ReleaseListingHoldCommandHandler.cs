@@ -4,6 +4,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
@@ -15,11 +16,14 @@ public class ReleaseListingHoldCommandHandler : IRequestHandler<ReleaseListingHo
     private readonly ITicketShieldDbContext _dbContext;
     private readonly ICurrentUserService? _currentUserService;
     private readonly IPaymentRealtimeNotifier? _paymentNotifier;
+    private readonly IEscrowBufferSettings? _bufferSettings;
 
     public ReleaseListingHoldCommandHandler(
         ITicketShieldDbContext dbContext,
-        ICurrentUserService? currentUserService = null, IPaymentRealtimeNotifier? paymentNotifier = null)
+        ICurrentUserService? currentUserService = null, IPaymentRealtimeNotifier? paymentNotifier = null,
+        IEscrowBufferSettings? bufferSettings = null)
     {
+        _bufferSettings = bufferSettings;
         _dbContext = dbContext;
         _currentUserService = currentUserService;
         _paymentNotifier = paymentNotifier;
@@ -119,8 +123,8 @@ public class ReleaseListingHoldCommandHandler : IRequestHandler<ReleaseListingHo
 
             // 5. Update Status & Release Hold Immediately
             var now = DateTimeOffset.UtcNow;
-            var pastResaleCutoff = listing.Event != null &&
-                listing.Event.EventStartAt.AddHours(-2) <= now;
+            var pastResaleCutoff = ResaleCutoff.IsPast(listing.Event?.EventStartAt,
+                await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken), now);
             listing.ListingStatus = pastResaleCutoff
                 ? ListingStatus.Expired
                 : ListingStatus.Verified;
@@ -238,12 +242,12 @@ public class ReleaseListingHoldCommandHandler : IRequestHandler<ReleaseListingHo
 
             // Release all listings
             var now = DateTimeOffset.UtcNow;
+            var cutoff = await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken);
             foreach (var listing in bundleListings)
             {
                 if (listing.ListingStatus == ListingStatus.Transacting)
                 {
-                    var pastResaleCutoff = listing.Event != null &&
-                        listing.Event.EventStartAt.AddHours(-2) <= now;
+                    var pastResaleCutoff = ResaleCutoff.IsPast(listing.Event?.EventStartAt, cutoff, now);
                     listing.ListingStatus = pastResaleCutoff
                         ? ListingStatus.Expired
                         : ListingStatus.Verified;

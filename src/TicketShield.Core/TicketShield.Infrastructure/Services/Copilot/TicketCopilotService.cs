@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models.Copilot;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 
@@ -19,6 +20,7 @@ public class TicketCopilotService : ITicketCopilotService
     private readonly AiAssistantOptions _options;
     private readonly HttpClient _httpClient;
     private readonly ILogger<TicketCopilotService> _logger;
+    private readonly IEscrowBufferSettings? _bufferSettings;
 
     private const string SystemInstructionText = """
         You are Ticky — the intelligent, premium AI concierge of the TicketShield ticket marketplace.
@@ -69,8 +71,10 @@ public class TicketCopilotService : ITicketCopilotService
         IPromptSanitizer sanitizer,
         IOptions<AiAssistantOptions> options,
         HttpClient httpClient,
-        ILogger<TicketCopilotService> logger)
+        ILogger<TicketCopilotService> logger,
+        IEscrowBufferSettings? bufferSettings = null)
     {
+        _bufferSettings = bufferSettings;
         _dbContext = dbContext;
         _sanitizer = sanitizer;
         _options = options.Value;
@@ -88,12 +92,13 @@ public class TicketCopilotService : ITicketCopilotService
         CancellationToken ct = default)
     {
         var now = DateTimeOffset.UtcNow;
+        var marketClosesForEventsBefore = now + await ResaleCutoff.GetAsync(_bufferSettings, ct);
         var query = _dbContext.ResaleListings
             .AsNoTracking()
             .Include(l => l.Event)
             .Include(l => l.Tier)
             .Where(l => l.ListingStatus == ListingStatus.Verified && !l.IsPrivate)
-            .Where(l => l.Event.EventStartAt.AddHours(-2) > now);
+            .Where(l => l.Event.EventStartAt > marketClosesForEventsBefore);
 
         if (!string.IsNullOrWhiteSpace(eventName))
         {
