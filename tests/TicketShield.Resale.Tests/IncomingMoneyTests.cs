@@ -218,6 +218,31 @@ public sealed class IncomingMoneyTests(ResaleFixture f) : IClassFixture<ResaleFi
         Assert.Equal(EscrowStatus.Pending, (await Order(other)).Status);
     }
 
+    [Fact]
+    public async Task Payment_codes_are_unique_and_the_migration_renames_older_duplicates()
+    {
+        var newer = await NewOpenOrder();
+        var older = await NewOpenOrder();
+        var code = newer.PaymentReference!;
+
+        // The unique index refuses a second order with the same code.
+        var refused = await Assert.ThrowsAnyAsync<Exception>(() => f.Sql(f.Database.CoreConnection,
+            "UPDATE escrow_transactions SET payment_reference=@c WHERE id=@i", ("c", code), ("i", older.Id)));
+        Assert.Contains("23505", refused.ToString());
+
+        // Data from before the index: drop it, make a duplicate, run the migration's clean-up and the index again.
+        await f.Sql(f.Database.CoreConnection, "DROP INDEX ix_escrow_transactions_payment_reference");
+        await f.Sql(f.Database.CoreConnection,
+            "UPDATE escrow_transactions SET payment_reference=@c, created_at = now() - interval '1 day' WHERE id=@i", ("c", code), ("i", older.Id));
+        await f.Sql(f.Database.CoreConnection,
+            TicketShield.Infrastructure.Persistence.Migrations.MakePaymentReferenceUnique.DeduplicateSql);
+        await f.Sql(f.Database.CoreConnection,
+            "CREATE UNIQUE INDEX ix_escrow_transactions_payment_reference ON escrow_transactions (payment_reference) WHERE payment_reference IS NOT NULL");
+
+        Assert.Equal(code, (await Order(newer.Id)).PaymentReference);
+        Assert.Equal(code + "-DUP1", (await Order(older.Id)).PaymentReference);
+    }
+
     private static string Vn(DateTimeOffset t) => t.ToOffset(TimeSpan.FromHours(7)).ToString("yyyy-MM-dd HH:mm:ss");
 
     private async Task<IncomingTransfer> Ledger(string bank)

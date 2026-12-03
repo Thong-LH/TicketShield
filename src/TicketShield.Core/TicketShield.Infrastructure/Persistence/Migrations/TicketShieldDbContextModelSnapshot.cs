@@ -457,7 +457,9 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_escrow_transactions_listing_id");
 
                     b.HasIndex("PaymentReference")
-                        .HasDatabaseName("ix_escrow_transactions_payment_reference");
+                        .IsUnique()
+                        .HasDatabaseName("ix_escrow_transactions_payment_reference")
+                        .HasFilter("payment_reference IS NOT NULL");
 
                     b.HasIndex("SellerId")
                         .HasDatabaseName("ix_escrow_transactions_seller_id");

@@ -34,8 +34,9 @@ public class HoldExpiredConsumer : IConsumer<IHoldExpiredEvent>
             return;
         }
 
-        // Only release if still Pending (has not been paid, verified, or cancelled)
-        if (escrow.Status == EscrowStatus.Pending)
+        // Only release if still Pending (has not been paid, verified, or cancelled) and its own hold time is over:
+        // a message scheduled before the hold was extended must not end the extended hold (D14).
+        if (escrow.Status == EscrowStatus.Pending && (escrow.UnlockAt == null || escrow.UnlockAt <= DateTimeOffset.UtcNow))
         {
             escrow.Status = EscrowStatus.Expired;
             var now = DateTimeOffset.UtcNow;

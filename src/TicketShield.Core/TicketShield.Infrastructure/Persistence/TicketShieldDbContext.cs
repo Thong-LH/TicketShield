@@ -201,7 +201,8 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
                 .IsUnique()
                 .HasFilter("bank_transaction_reference IS NOT NULL");
 
-            entity.HasIndex(e => e.PaymentReference);
+            // D14: one order per payment code, so a transfer can never pay the wrong order.
+            entity.HasIndex(e => e.PaymentReference).IsUnique().HasFilter("payment_reference IS NOT NULL");
             entity.HasIndex(e => new { e.Status, e.UnlockAt });
             entity.HasIndex(e => new { e.Status, e.InSettlementBuffer, e.UnlockAt })
                 .HasDatabaseName("idx_escrows_settlement_sweep")

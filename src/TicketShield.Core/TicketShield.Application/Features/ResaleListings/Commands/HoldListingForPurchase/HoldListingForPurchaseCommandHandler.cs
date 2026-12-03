@@ -290,7 +290,7 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
         const string chars = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // Clear alphanumeric chars
         string code;
         bool exists;
-        int maxAttempts = 10;
+        const int maxAttempts = 20;
         int attempts = 0;
 
         do
@@ -304,14 +304,17 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             }
 
             code = "TS" + new string(charArray);
-            exists = await _dbContext.EscrowTransactions.AnyAsync(e => e.PaymentReference == code, cancellationToken);
+            // D14: a code is never reused, also not one a bank transfer already mentioned.
+            exists = await _dbContext.EscrowTransactions.AnyAsync(e => e.PaymentReference == code, cancellationToken) ||
+                     await _dbContext.IncomingTransfers.AnyAsync(t => t.PaymentReference == code, cancellationToken);
             attempts++;
         }
         while (exists && attempts < maxAttempts);
 
         if (exists)
         {
-            code = $"TS{DateTimeOffset.UtcNow.Ticks.ToString()[^8..]}";
+            // 32^8 codes: twenty misses in a row means something is wrong. Never fall back to a guessable code.
+            throw new InvalidOperationException("Could not generate a unique payment code.");
         }
 
         return code;
