@@ -338,7 +338,7 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
                 Id = Guid.NewGuid(),
                 EscrowId = escrow.Id,
                 SellerId = escrow.SellerId,
-                PayoutCode = PayoutReleaseLetter.Code(escrow.Id),
+                PayoutCode = await PayoutReleaseLetter.UniqueCodeAsync(_db, escrow.Id, cancellationToken),
                 CreatedAt = now
             };
             _db.PayoutTransactions.Add(payout);
