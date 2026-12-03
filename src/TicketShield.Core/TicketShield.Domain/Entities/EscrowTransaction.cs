@@ -21,6 +21,8 @@ public class EscrowTransaction : BaseEntity
     /// </summary>
     public EscrowStatus Status { get; set; } = EscrowStatus.Pending;
     public DateTimeOffset? UnlockAt { get; set; }
+    /// <summary>D2: how many times the buyer extended this payment hold (limit: Hold_MaxExtensions, default 1).</summary>
+    public int HoldExtensionCount { get; set; }
     public DateTimeOffset? TransferredAt { get; set; }
     public DateTimeOffset? DisputeDeadline { get; set; }
     public string? RecipientName { get; set; }

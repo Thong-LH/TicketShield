@@ -339,6 +339,10 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("dispute_waived_at");
 
+                    b.Property<int>("HoldExtensionCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("hold_extension_count");
+
                     b.Property<bool>("InSettlementBuffer")
                         .HasColumnType("boolean")
                         .HasColumnName("in_settlement_buffer");

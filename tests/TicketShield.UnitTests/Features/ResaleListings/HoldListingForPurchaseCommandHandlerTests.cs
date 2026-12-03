@@ -102,6 +102,51 @@ public class HoldListingForPurchaseCommandHandlerTests
     }
 
     [Fact]
+    public async Task Extending_a_hold_keeps_the_order_amount_and_stops_after_the_allowed_number()
+    {
+        // D2: the price changes after the hold was made; the extension still asks for the original amount.
+        var (dbContext, seller, buyer) = CreateInMemoryDbContext();
+        var listing = new ResaleListing
+        {
+            Id = Guid.NewGuid(), EventId = (await dbContext.Events.FirstAsync()).Id, TierId = (await dbContext.TicketTiers.FirstAsync()).Id,
+            SellerId = seller.Id, OriginalTicketCode = "TCK-EXTEND-001", OriginalPrice = 1_000_000m, ResalePrice = 1_000_000m,
+            ListingStatus = ListingStatus.Verified, CreatedAt = DateTimeOffset.UtcNow
+        };
+        dbContext.ResaleListings.Add(listing);
+        await dbContext.SaveChangesAsync();
+        var qr = new Mock<IVietQrService>();
+        var handler = new HoldListingForPurchaseCommandHandler(dbContext, new MockResaleFeeCalculator(), new MockCurrentUserService(buyer.Id), qr.Object);
+
+        var first = (await handler.Handle(new HoldListingForPurchaseCommand(listing.Id), CancellationToken.None)).Data!;
+        var escrow = await dbContext.EscrowTransactions.SingleAsync();
+        escrow.UnlockAt = DateTimeOffset.UtcNow.AddMinutes(2);
+        listing.ResalePrice = 2_000_000m;
+        await dbContext.SaveChangesAsync();
+
+        var extended = (await handler.Handle(new HoldListingForPurchaseCommand(listing.Id), CancellationToken.None)).Data!;
+        Assert.Equal(first.PaymentReference, extended.PaymentReference);
+        Assert.Equal(1_050_000m, extended.TotalBuyerPaid);
+        Assert.Equal(1, extended.HoldExtensionCount);
+        Assert.Equal(1, extended.MaxHoldExtensions);
+        Assert.True(extended.UnlockAt > DateTimeOffset.UtcNow.AddMinutes(9));
+        qr.Verify(q => q.GenerateSystemQuickLink(1_050_000m, first.PaymentReference, It.IsAny<string?>()), Times.Exactly(2));
+
+        // The default allows one extension: a second request keeps the hold's own end time.
+        var endTime = extended.UnlockAt;
+        var again = (await handler.Handle(new HoldListingForPurchaseCommand(listing.Id), CancellationToken.None)).Data!;
+        Assert.Equal(endTime, again.UnlockAt);
+        Assert.Equal(1, again.HoldExtensionCount);
+        Assert.Equal(1_050_000m, again.TotalBuyerPaid);
+        Assert.Equal(1, await dbContext.EscrowTransactions.CountAsync());
+
+        // The admin can allow more.
+        dbContext.SystemSettings.Add(new SystemSetting { Id = Guid.NewGuid(), SettingKey = HoldListingForPurchaseCommandHandler.MaxHoldExtensionsKey, SettingValue = "2" });
+        await dbContext.SaveChangesAsync();
+        var third = (await handler.Handle(new HoldListingForPurchaseCommand(listing.Id), CancellationToken.None)).Data!;
+        Assert.Equal(2, third.HoldExtensionCount);
+    }
+
+    [Fact]
     public async Task Handle_ValidVerifiedListing_ShouldHoldSuccessfullyAndGeneratePaymentReference()
     {
         // Arrange

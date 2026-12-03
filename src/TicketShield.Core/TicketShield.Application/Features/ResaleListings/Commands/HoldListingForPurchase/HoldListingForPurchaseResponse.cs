@@ -18,6 +18,9 @@ public class HoldListingForPurchaseResponse
     public decimal NetSellerPayout { get; set; }
     public DateTimeOffset UnlockAt { get; set; }
     public int HoldDurationSeconds { get; set; }
+    /// <summary>D2: extensions already used and allowed for this hold.</summary>
+    public int HoldExtensionCount { get; set; }
+    public int MaxHoldExtensions { get; set; }
     /// <summary>Server clock captured with the hold response for client countdown synchronization.</summary>
     public DateTimeOffset ServerNow { get; set; }
 
