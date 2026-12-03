@@ -310,6 +310,101 @@ public sealed class AdminMoneyScenarioTests(ResaleFixture f) : IClassFixture<Res
         }
     }
 
+    [Fact]
+    public async Task Cancelled_event_refunds_held_money_and_lists_paid_out_orders()
+    {
+        await DemoReady();
+        var eventId = await EventOfItsOwn();
+        var from = Now();
+
+        var unsold = await ListSingle(60_000m, CancelTestEvent);
+        var heldListing = await ListSingle(60_000m, CancelTestEvent);
+        var (holdReference, _) = await Hold(heldListing);
+        var locked = await GateDemoCombo.Buy(f, await ListSingle(60_000m, CancelTestEvent), buyAsBundle: false);
+        var disputed = await GateDemoCombo.Buy(f, await ListSingle(60_000m, CancelTestEvent), buyAsBundle: false);
+        var dispute = await Report(disputed.Id);
+        var paidOut = await GateDemoCombo.Buy(f, await ListSingle(60_000m, CancelTestEvent), buyAsBundle: false);
+        await Scan(paidOut.NewTicketCode!);
+        await BankReport(paidOut.Id, succeeded: true);
+        Assert.All(new[] { locked, disputed, paidOut }, order =>
+            Assert.Equal(eventId, f.Sql(f.Database.CoreConnection,
+                "SELECT l.event_id FROM escrow_transactions e JOIN resale_listings l ON l.id = e.listing_id WHERE e.id=@id",
+                ("id", order.Id)).GetAwaiter().GetResult()));
+
+        try
+        {
+            // The organizer reports it through the webhook, with the shared secret.
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/v1/webhooks/organizer/event-cancelled")
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new { eventId = eventId.ToString("D"), reason = "Artist ill" })
+            };
+            request.Headers.TryAddWithoutValidation("Authorization", f.Headers.GetValue("authorization"));
+            using var response = await f.Http.SendAsync(request);
+            Assert.True(response.StatusCode == HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+            var answer = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement
+                .GetProperty("data")[0];
+            Assert.Equal(2, answer.GetProperty("refundedOrders").GetArrayLength());
+            Assert.Equal(paidOut.Id, Assert.Single(answer.GetProperty("paidOutOrders").EnumerateArray()).GetProperty("orderId").GetGuid());
+            Assert.Equal(1, answer.GetProperty("cancelledHolds").GetInt32());
+
+            Assert.Equal("CANCELLED", await f.Sql(f.Database.CoreConnection, "SELECT status FROM events WHERE id=@e", ("e", eventId)));
+            Assert.Equal("Cancelled", await f.Sql(f.Database.CoreConnection, "SELECT listing_status FROM resale_listings WHERE id=@l", ("l", unsold)));
+            Assert.Equal("Cancelled", await f.Sql(f.Database.CoreConnection,
+                "SELECT status FROM escrow_transactions WHERE payment_reference=@r", ("r", holdReference)));
+            Assert.Equal("RefundQueued", await StatusOf(locked.Id));
+            Assert.Equal("RefundQueued", await StatusOf(disputed.Id));
+            Assert.Equal("RefundBuyer", await f.Sql(f.Database.CoreConnection, "SELECT resolution FROM disputes WHERE id=@d", ("d", dispute)));
+            Assert.Equal(true, await f.Sql(f.Database.CoreConnection, "SELECT resolved_by_system FROM disputes WHERE id=@d", ("d", dispute)));
+            Assert.Equal("Released", await StatusOf(paidOut.Id));
+
+            await SendQueuedRefunds();
+
+            // Both buyers get everything back, service fee included; the paid-out order keeps its payout.
+            Assert.Equal("Refunded", await StatusOf(locked.Id));
+            Assert.Equal("Refunded", await StatusOf(disputed.Id));
+            await AssertMoney((from, Now()), inflow: 189_000m, paidOut: 54_000m, refunded: 126_000m, held: 0m, netRevenue: 9_000m, gmv: 63_000m);
+
+            // Unknown events and wrong secrets change nothing.
+            using var unknown = new HttpRequestMessage(HttpMethod.Post, "api/v1/webhooks/organizer/event-cancelled")
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new { eventId = "no-such-event", reason = "x" })
+            };
+            unknown.Headers.TryAddWithoutValidation("Authorization", f.Headers.GetValue("authorization"));
+            Assert.Equal(HttpStatusCode.NotFound, (await f.Http.SendAsync(unknown)).StatusCode);
+            using var forged = new HttpRequestMessage(HttpMethod.Post, "api/v1/webhooks/organizer/event-cancelled")
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new { eventId = eventId.ToString("D"), reason = "x" })
+            };
+            forged.Headers.TryAddWithoutValidation("X-Organizer-Secret", "TicketShieldDevelopmentApiKeyForCapstone2026!");
+            Assert.Equal(HttpStatusCode.Unauthorized, (await f.Http.SendAsync(forged)).StatusCode);
+        }
+        finally
+        {
+            await f.Sql(f.Database.CoreConnection, "UPDATE events SET status='UPCOMING' WHERE id=@e", ("e", eventId));
+        }
+    }
+
+    private const string CancelTestEvent = "concert-cancel";
+
+    /// <summary>A copy of the market event (own id, own organizer event id) so cancelling it leaves the demo alone.</summary>
+    private async Task<Guid> EventOfItsOwn()
+    {
+        var eventId = Guid.NewGuid();
+        var tierId = Guid.NewGuid();
+        await f.Sql(f.Database.CoreConnection, """
+            INSERT INTO events SELECT (jsonb_populate_record(NULL::events, to_jsonb(e) ||
+                jsonb_build_object('id', @id, 'external_event_id', @ext, 'name', 'Cancelled concert'))).* FROM events e WHERE e.id=@src;
+            INSERT INTO ticket_tiers SELECT (jsonb_populate_record(NULL::ticket_tiers, to_jsonb(t) ||
+                jsonb_build_object('id', @tier, 'event_id', @id))).* FROM ticket_tiers t WHERE t.id=@srcTier;
+            """, ("id", eventId), ("ext", CancelTestEvent + "-" + eventId.ToString("N")[..6]), ("src", MarketEvent),
+            ("tier", tierId), ("srcTier", Guid.Parse(ResaleFixture.Tier)));
+        f.Core.Services.GetRequiredService<OrganizerConnectionOptions>().Mappings["cancel-test"] = new CoreTicketMapping
+        {
+            ExternalEventId = CancelTestEvent, ExternalTierId = "vip", EventId = eventId, TierId = tierId
+        };
+        return eventId;
+    }
+
     private DisputeAutoResolveWorker AutoResolver() => new(
         f.Core.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<DisputeAutoResolveWorker>.Instance);
 
@@ -447,9 +542,15 @@ public sealed class AdminMoneyScenarioTests(ResaleFixture f) : IClassFixture<Res
     }
 
     /// <summary>A new wallet ticket of the seller, verified by OTP and listed alone at its face value.</summary>
-    private async Task<Guid> ListSingle(decimal price)
+    private async Task<Guid> ListSingle(decimal price, string? organizerEventId = null)
     {
-        var verificationId = await Verify(await f.Ticket(price: price));
+        var code = await f.Ticket(price: price);
+        if (organizerEventId != null)
+        {
+            f.Mock.Services.GetRequiredService<MockOrganizer.API.Resale.ResaleOptions>().TicketMappings[code] =
+                new() { EventId = organizerEventId, TierId = "vip" };
+        }
+        var verificationId = await Verify(code);
         var published = await f.Post("api/resale-listings", new { verificationId, resalePrice = price, isPrivate = false });
         Assert.True(published.Status == HttpStatusCode.OK, published.Body.ToString());
         return published.Body.GetProperty("data").GetProperty("listingId").GetGuid();

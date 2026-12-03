@@ -28,7 +28,8 @@ public class GetAllEventResaleMarkupsQueryHandler : IRequestHandler<GetAllEventR
             MaxResaleMarkupPercentage = ev.MaxResaleMarkupPercentage,
             Venue = ev.Venue,
             Category = ev.Category ?? "CONCERT",
-            EventStartAt = ev.EventStartAt
+            EventStartAt = ev.EventStartAt,
+            Status = ev.Status
         }).ToList();
 
         return ApiResponse<List<EventResaleMarkupDto>>.SuccessResponse(result, "Event resale markups retrieved successfully.");

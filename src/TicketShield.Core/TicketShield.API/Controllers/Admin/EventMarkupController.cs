@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using TicketShield.Application.Common.Models;
+using TicketShield.Application.Features.Events.Commands.CancelEvent;
 using TicketShield.Application.Features.Admin.EventMarkup.Commands.UpdateEventResaleMarkup;
 using TicketShield.Application.Features.Admin.EventMarkup.Models;
 using TicketShield.Application.Features.Admin.EventMarkup.Queries.GetAllEventResaleMarkups;
@@ -17,6 +18,28 @@ public class EventMarkupController : ApiControllerBase
     public async Task<IActionResult> GetAllEvents(CancellationToken ct)
     {
         var result = await Mediator.Send(new GetAllEventResaleMarkupsQuery(), ct);
+        return Ok(result);
+    }
+
+    public sealed class CancelEventBody
+    {
+        public string Reason { get; set; } = string.Empty;
+    }
+
+    /// <summary>
+    /// BR-L06: record that the organizer cancelled the event. Unlists its resale listings, cancels holds,
+    /// refunds 100% of paid orders whose money is still held, and lists the orders already paid out.
+    /// </summary>
+    [HttpPost("{eventId:guid}/cancel")]
+    [ProducesResponseType(typeof(ApiResponse<CancelEventResponse>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> CancelEvent(Guid eventId, [FromBody] CancelEventBody body, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(body.Reason))
+        {
+            return BadRequest(ApiResponse<object>.FailureResponse("A reason is required."));
+        }
+
+        var result = await Mediator.Send(new CancelEventCommand { EventId = eventId, Reason = body.Reason, Source = "admin" }, ct);
         return Ok(result);
     }
 

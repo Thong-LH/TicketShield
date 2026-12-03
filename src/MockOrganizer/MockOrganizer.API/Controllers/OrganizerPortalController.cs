@@ -18,6 +18,37 @@ public class OrganizerPortalController(
     private string Hash(string value) =>
         Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(options.HmacKey), Encoding.UTF8.GetBytes(value)));
 
+    public sealed class CancelEventRequest
+    {
+        public string? Reason { get; set; }
+    }
+
+    /// <summary>
+    /// BR-L06: the organizer cancels an event (by its event id, e.g. "concert-2026"). TicketShield is told at
+    /// once so it can refund the resale buyers. Needs the organizer API key (X-Organizer-ApiKey), so a
+    /// visitor of the demo portal cannot cancel events.
+    /// </summary>
+    [HttpPost("events/{eventId}/cancel")]
+    public async Task<IActionResult> CancelEvent(
+        [FromRoute] string eventId,
+        [FromBody] CancelEventRequest? request,
+        [FromServices] MockOrganizer.API.Gate.IEventCancelledNotifier notifier,
+        [FromServices] IConfiguration configuration)
+    {
+        var apiKey = configuration["OrganizerResale:ApiKey"];
+        var provided = Request.Headers["X-Organizer-ApiKey"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(apiKey) || string.IsNullOrWhiteSpace(provided) ||
+            !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(apiKey), Encoding.UTF8.GetBytes(provided)))
+        {
+            return Unauthorized(new { message = "Organizer API key required." });
+        }
+
+        var reason = string.IsNullOrWhiteSpace(request?.Reason) ? "The organizer cancelled the event." : request!.Reason!.Trim();
+        using var response = await notifier.NotifyAsync(eventId.Trim(), reason, HttpContext.RequestAborted);
+        var body = await response.Content.ReadAsStringAsync(HttpContext.RequestAborted);
+        return new ContentResult { StatusCode = (int)response.StatusCode, Content = body, ContentType = "application/json" };
+    }
+
     [HttpGet("tickets")]
     public async Task<IActionResult> GetTickets([FromQuery] string? search, [FromQuery] string? status)
     {
