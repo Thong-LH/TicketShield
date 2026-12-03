@@ -120,6 +120,12 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 throw new BadRequestException("You cannot purchase your own ticket.");
             }
 
+            // D8: a suspended seller's tickets cannot be bought, even if a listing slipped through.
+            if (await _dbContext.ShadowUsers.AnyAsync(u => u.Id == listing.SellerId && !u.IsActive, cancellationToken))
+            {
+                throw new BusinessRuleViolationException("This ticket is no longer for sale.");
+            }
+
             // Ensure Seller exists in ShadowUsers table to prevent FK violations
             await EnsureUserExistsInShadowUsersAsync(listing.SellerId, cancellationToken);
 
@@ -472,6 +478,13 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             if (bundleListings.Any(l => l.SellerId == buyerId))
             {
                 throw new BadRequestException("You cannot purchase your own ticket.");
+            }
+
+            // D8: a suspended seller's tickets cannot be bought.
+            var bundleSellerIds = bundleListings.Select(l => l.SellerId).Distinct().ToList();
+            if (await _dbContext.ShadowUsers.AnyAsync(u => bundleSellerIds.Contains(u.Id) && !u.IsActive, cancellationToken))
+            {
+                throw new BusinessRuleViolationException("This ticket is no longer for sale.");
             }
 
             foreach (var listing in selectedListings)
