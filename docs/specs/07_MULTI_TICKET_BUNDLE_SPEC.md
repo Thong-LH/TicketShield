@@ -145,8 +145,10 @@ await tx.CommitAsync(ct);
      - Hủy toàn bộ giao dịch mua gói.
      - Hoàn tiền 100% cho Người mua.
      - Khôi phục trạng thái vé về an toàn.
+   - **Khi chưa rõ kết quả hoặc chỉ sang tên một phần:** Đơn chuyển sang `TRANSFER_NEEDS_REVIEW`, hệ thống hỏi lại BTC mỗi phút trong tối đa 30 phút. Nếu vẫn chưa rõ hoặc chỉ một phần vé đã sang tên, hệ thống hoàn tiền 100% cho Người mua và yêu cầu BTC thu hồi phần vé đã sang tên trước khi mở bán lại (BR-E08).
 3. **Điều kiện Giải ngân (Release Escrow):**
-   - Tiền được giải ngân về tài khoản ngân hàng của Seller sau T+24h hoặc khi **toàn bộ các vé trong gói** đã được quét cổng (`ticket_status == 'USED'`).
+   - Tiền được giải ngân về tài khoản ngân hàng của Seller sau thời gian đệm (mặc định T+24h) hoặc khi **toàn bộ các vé trong gói** đã được quét cổng (`ticket_status == 'USED'`), điều kiện nào đến trước (BR-G03).
+   - Email gửi Seller và bảng kê chi trả chỉ in mã vé cũ của Seller, không in mã vé mới đã cấp cho Người mua. Email gửi Người mua cho từng vé trong gói ghi phần tiền của vé đó (chia theo giá bán lại, phần lẻ dồn vào vé cuối), để tổng các email bằng số tiền của đơn.
 
 ---
 

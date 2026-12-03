@@ -125,9 +125,10 @@ sequenceDiagram
     CoreCQRS->>Escrow: Tạo Escrow (Status: LOCKED, release_at = now + 24h)
 
     Note over CoreAPI,Seller: BƯỚC 4: GIẢI NGÂN ĐIỀU KIỆN KÉP & CHỐT CAS NGUYÊN TỬ (MF-04)
-    alt Kịch bản A: Sự kiện còn xa (> 24h) -> Hết 24h không khiếu nại
+    Note over CoreAPI,Seller: Áp dụng cho cả giao dịch xa và cận giờ G: điều kiện nào đến trước thì giải ngân (BR-G03)
+    alt Hết thời gian đệm (mặc định 24h) không khiếu nại
         CoreAPI->>CoreAPI: AutomaticSettlementWorker quét định kỳ release_at <= now()
-    else Kịch bản B: Cận giờ G (<= 24h) -> Quét cổng vào sự kiện thành công (USED)
+    else Vé được quét cổng thành công trước đó (USED)
         MockOrg->>CoreAPI: Webhook/Event quét cổng thành công (ticket_status = USED)
     end
     CoreAPI->>Escrow: Atomic CAS: UPDATE escrow_transactions SET status = 'Releasing' WHERE status = 'Locked' AND release_at <= now()
@@ -331,6 +332,7 @@ flowchart TB
     %% ======================= FLOW CONNECTIONS =======================
     B_Start --> C_Lock
     C_Lock --> B_CheckType
+    C_Lock -.->|"Cả 2 kịch bản: hết thời gian đệm (mặc định 24h) không khiếu nại"| C_WorkerScan
 
     %% Nhánh Kịch bản A: Sự kiện còn xa (> 24h)
     B_CheckType -->|"Sự kiện còn xa (> 24h)"| B_Verify
