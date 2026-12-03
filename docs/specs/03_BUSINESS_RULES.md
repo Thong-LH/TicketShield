@@ -4,9 +4,9 @@ Tài liệu quy định chi tiết toàn bộ các **Quy tắc Nghiệp vụ (Bu
 
 ---
 
-## 1. Bốn Quy Tắc Bất Biến Toàn Cục (Global Business Laws)
+## 1. Các Quy Tắc Bất Biến Toàn Cục (Global Business Laws)
 
-Đây là 4 định luật cốt lõi của hệ thống, vi phạm sẽ ném ngoại lệ `BusinessRuleViolationException` (HTTP 422):
+Đây là các định luật cốt lõi của hệ thống, vi phạm sẽ ném ngoại lệ `BusinessRuleViolationException` (HTTP 422):
 
 ### 1.1. BR-G01: Quy Tắc Trần Giá Linh Hoạt Có Biên Độ & Snapshot (Configurable Price Ceiling & Snapshot Law)
 - **Nội dung:** Giá bán lại vé thứ cấp bắt buộc phải tuân theo biên độ trần do Ban tổ chức cấu hình cho từng sự kiện:
@@ -40,7 +40,7 @@ Tài liệu quy định chi tiết toàn bộ các **Quy tắc Nghiệp vụ (Bu
   1. **Kịch bản A — Giao dịch khi sự kiện còn xa (Thời gian mua cách giờ G > 24h):**
      - **Khoảng đệm 24h đối soát giao nhận vé chính chủ (T+24h Verification Window):** `UnlockAt = TransferTime + 24h`.
      - Vì hệ thống đã gọi gRPC hủy vé cũ và cấp vé mới chính chủ đứng tên Buyer bên BTC, Seller không thể can thiệp hay gian lận vé được nữa. 24h này là thời gian để Buyer kiểm tra trên app/email của BTC (đúng họ tên, đúng sơ đồ/khán đài/hạng vé).
-     - Hết 24h kể từ thời điểm sang tên (`TransferTime`), nếu Buyer không có khiếu nại (`has_dispute = false`), hệ thống tự động Payout chuyển khoản NAPAS 247 cho Seller và gỡ cờ `IN_SETTLEMENT_BUFFER`.
+     - Hết thời gian đệm (mặc định 24h, Admin chỉnh được tại cấu hình Escrow Buffer) kể từ thời điểm sang tên (`TransferTime`), nếu Buyer không có khiếu nại (`has_dispute = false`), hệ thống tự động Payout chuyển khoản NAPAS 247 cho Seller và gỡ cờ `IN_SETTLEMENT_BUFFER`.
      - *Cơ chế chốt chặn tranh chấp 2 chiều nguyên tử (Bidirectional Atomic CAS):*
        - **Phía Giải ngân (Core Consumer / Sweeper):**
          `UPDATE escrow_transactions SET status = 'Releasing' WHERE id = @id AND status = 'Locked' AND release_at <= now();`
@@ -54,9 +54,11 @@ Tài liệu quy định chi tiết toàn bộ các **Quy tắc Nghiệp vụ (Bu
      - *Ngoại lệ quét cổng sớm:* Nếu sự kiện diễn ra sớm hơn hoặc Buyer vào cổng sớm trong 24h, ngay khi vé đổi sang `USED`, hệ thống giải ngân ngay lập tức.
   2. **Kịch bản B — Giao dịch cận giờ G (Thời gian mua cách giờ G <= 24h đến hạn cut-off 2h):**
      - **Hạn chót ngừng giao dịch (Cut-off Time):** Hệ thống đóng toàn bộ chức năng đăng bán và mua vé mới trước giờ khai mạc sự kiện **đúng 2 giờ** (`EventStartTime - 2h`) để Ban tổ chức chốt danh sách khách vào cổng.
-     - **Nguyên tắc bảo lưu ký quỹ tuyệt đối (Không giải ngân trước giờ diễn):** Tuyệt đối **KHÔNG** giải ngân tiền cho Seller trước giờ khai mạc để triệt tiêu rủi ro Người mua tới cổng bị từ chối vé mà Seller đã nhận tiền bỏ trốn.
-     - **Giải ngân tức thì theo Sự kiện vào cổng (Gate Entry Trigger):** Tiền ký quỹ được giữ an toàn 100% trong két cho đến khi Buyer đến sự kiện và máy quét tại cổng BTC chấp thuận mã vé thành công (`scannedAt` ghi nhận, vé chuyển sang `USED` với kết quả `VALID_ENTRY`) -> Hệ thống mới kích hoạt lệnh Payout giải ngân cho Seller.
-     - **Kênh dự phòng (Buyer không đi quét vé):** Nếu Buyer bận việc đột xuất không đến quét vé tại cổng, lệnh giải ngân sẽ được thực thi sau khi sự kiện kết thúc an toàn nếu không phát sinh bất kỳ khiếu nại nào.
+     - **Cùng một luật giải ngân với Kịch bản A:** Hệ thống KHÔNG chờ giờ khai mạc hay chờ sự kiện kết thúc. Tiền được giải ngân cho Seller khi xảy ra điều kiện nào đến trước:
+       - Vé mới được quét thành công tại cổng (`USED`) -> giải ngân ngay.
+       - Hết thời gian đệm (`UnlockAt = TransferredAt + thời gian đệm`) mà không có khiếu nại -> Worker tự động giải ngân.
+     - **Thời gian đệm:** Mặc định **24 giờ** tính từ lúc sang tên, Admin chỉnh được tại cấu hình Escrow Buffer. Đơn đang `DISPUTED` không bao giờ được giải ngân cho đến khi Admin phán quyết.
+- **Giới hạn đã biết (Known limitation):** Sau khi Seller đã nhận tiền (`RELEASED`), nếu vé mới được phát hiện lỗi (ví dụ Buyer tới cổng sau thời gian đệm và bị từ chối), hệ thống **không có cơ chế tự động thu hồi tiền** từ Seller. Admin phải xử lý thủ công ngoài hệ thống. Rủi ro này lớn nhất ở Kịch bản B khi thời gian đệm kết thúc trước giờ khai mạc.
 - **Xử lý khiếu nại sự cố:**
   - Trong vòng 24h (Kịch bản A) hoặc trước khi quét cổng thành công (Kịch bản B), nếu Buyer gửi khiếu nại -> Escrow lập tức chuyển sang `DISPUTED` và đình chỉ toàn bộ bộ đếm giải ngân. Tiền tiếp tục nằm an toàn 100% trong két ký quỹ của sàn.
 
@@ -80,8 +82,24 @@ Tài liệu quy định chi tiết toàn bộ các **Quy tắc Nghiệp vụ (Bu
 - **Nguyên tắc không thể tách rời (Indivisible / All-or-Nothing):** Người mua bắt buộc phải mua trọn gói toàn bộ các vé con trong Combo. Hệ thống tuyệt đối không cho phép xé lẻ mua từng vé đơn lẻ để bảo vệ người bán khỏi rủi ro bán được 1 vé và bị ế vé còn lại.
 - **Ràng buộc Trần giá Gói (Bundle Price Ceiling):** Tổng giá bán lại của cả gói phải tuân thủ nghiêm ngặt luật trần giá tổng:
   `TotalResalePrice <= Sum(PriceCeiling của từng vé con)`
-- **Toàn vẹn giao dịch All-or-Nothing qua gRPC:** Khi thanh toán thành công, hệ thống kích hoạt đổi chủ đồng thời cho tất cả các vé con trong gói. Nếu có bất kỳ vé nào bị lỗi bên Ban tổ chức, toàn bộ giao dịch mua gói vé phải được Rollback 100% và hoàn tiền cho Người mua.
+- **Toàn vẹn giao dịch All-or-Nothing qua gRPC:** Khi thanh toán thành công, hệ thống kích hoạt đổi chủ đồng thời cho tất cả các vé con trong gói. Nếu có bất kỳ vé nào bị lỗi bên Ban tổ chức, toàn bộ giao dịch mua gói vé phải được Rollback 100% và hoàn tiền cho Người mua. Khi chỉ một phần vé đã sang tên, hệ thống hoàn tiền 100% và yêu cầu BTC thu hồi phần đã sang tên (xem BR-E08).
 - **Phân kỳ triển khai (Roadmap):** Nghiệp vụ bán trọn gói Combo vé thuộc phạm vi mở rộng kiến trúc chuyển nhượng ở Sprint tiếp theo (hậu Hardening Sprint 2). Xem chi tiết tại [07_MULTI_TICKET_BUNDLE_SPEC.md](file:///d:/Capstone/docs/specs/07_MULTI_TICKET_BUNDLE_SPEC.md).
+
+### 1.7. BR-G07: Quy Tắc Tiền Không Bị Treo (No Stuck Money Law)
+- **Nội dung:** Mọi khoản tiền sàn đang giữ đều phải có **(1) hạn chót**, **(2) hành động mặc định** khi quá hạn và **(3) người được thông báo**. Không trạng thái nào được phép giữ tiền vô thời hạn chỉ vì chờ một người bấm nút.
+- **Đã áp dụng:**
+
+| Tiền đang ở đâu | Hạn chót | Hành động mặc định | Ai được báo |
+| :--- | :--- | :--- | :--- |
+| Ký quỹ `LOCKED` sau khi sang tên | Hết thời gian đệm (mặc định 24h) hoặc khi vé quét cổng | Tự động giải ngân cho Seller (BR-G03) | Seller (email nhận tiền) |
+| Lệnh chi `RELEASING` chưa có kết quả | 15 phút | Hỏi lại Settlement và áp kết quả thật | Không cần báo khi thành công |
+| Lệnh chi thất bại | Thử lại mỗi giờ, không giới hạn số lần | Thử lại tới khi thành công; thử ngay khi Seller đổi tài khoản (BR-E06) | Seller và Admin ở lần lỗi đầu tiên |
+| Đơn `TRANSFER_NEEDS_REVIEW` (chưa rõ BTC đã sang tên chưa) | 30 phút, hỏi lại BTC mỗi phút | Hoàn tiền 100% và yêu cầu BTC thu hồi vé (BR-E08) | Buyer thấy "Processing"; Admin thấy giờ tự quyết |
+| Đơn `REFUND_QUEUED` | Trong vòng 1 phút | Worker hoàn tiền cho Buyer | Buyer (email hoàn tiền) |
+
+- **Chưa áp dụng (giai đoạn sau):**
+  - Khiếu nại `DISPUTED` quá hạn **72 giờ** (BR-D06) chưa có hành động mặc định: tiền nằm chờ tới khi Admin phán quyết.
+  - Tiền vào không khớp đơn nào (sai nội dung chuyển khoản, chuyển dư) chưa có sổ theo dõi và chưa tự hoàn.
 
 ---
 
@@ -105,9 +123,10 @@ Tài liệu quy định chi tiết toàn bộ các **Quy tắc Nghiệp vụ (Bu
 | **BR-E01** | Khóa giữ chỗ (Purchase Hold Timeout) | Khi Buyer nhấn "Mua vé", Listing chuyển sang `TRANSACTING` và khóa giữ chỗ trong tối đa **10 phút** để Buyer quét mã thanh toán VietQR. Quá 10 phút không nhận được Webhook thanh toán, vé tự động nhả về trạng thái `VERIFIED`. |
 | **BR-E02** | Tính bất biến thanh toán (Payment Idempotency) | Mỗi Webhook thanh toán gửi kèm mã tham chiếu độc nhất (`transaction_reference`). Xử lý lặp lại Webhook cùng mã sẽ trả về kết quả thành công cũ mà không tạo thêm giao dịch ký quỹ mới. |
 | **BR-E03** | Đổi chủ trước khi giải ngân & Kích hoạt kép (Transfer-before-Release & Dual-Trigger Settlement) | Tiền ký quỹ chỉ được phép giải ngân (Status: `RELEASED`) khi mã vé mới đã được cấp thành công cho Buyer (`status = SOLD` và `owner_email = buyer_email`). Lệnh giải ngân được kích hoạt theo cơ chế kép độc lập với giờ bắt đầu sự kiện:<br>1. **Kích hoạt sớm tức thì:** Ngay khi nhận được Webhook từ Ban tổ chức xác nhận vé đã quét thành công tại cổng (`ticket_status == 'USED'`), hệ thống lập tức giải ngân tiền cho Seller mà không cần đợi hết 24h.<br>2. **Tự động giải ngân sau 24h (`T + 24h`):** Nếu sự kiện chưa diễn ra hoặc vé chưa quét, tiền ký quỹ được bảo lưu an toàn đúng **24 giờ (`UnlockAt = TransferredAt + 24h`)** kể từ thời điểm cấp vé mới để Buyer kiểm tra mã vé / thông tin ghế. Hết 24h không có khiếu nại -> Worker tự động giải ngân cho Seller. |
-| **BR-E04** | Quy tắc thụ hưởng ngân hàng (Payout Beneficiary) | Lệnh Payout giải ngân cho Seller chỉ được gửi đi khi Seller đã liên kết tài khoản ngân hàng hợp lệ (`UserBankAccount`), bao gồm: Mã ngân hàng (BankCode), Số tài khoản (AccountNumber), Tên chủ tài khoản (AccountHolderName) trùng khớp với danh tính tài khoản. |
+| **BR-E04** | Quy tắc thụ hưởng ngân hàng (Payout Beneficiary) | Lệnh Payout giải ngân cho Seller chỉ được gửi đi khi Seller đã liên kết tài khoản ngân hàng hợp lệ (`UserBankAccount`), bao gồm: Mã ngân hàng (BankCode), Số tài khoản (AccountNumber), Tên chủ tài khoản (AccountHolderName) trùng khớp với danh tính tài khoản.<br>• **Kiểm tra số tài khoản:** Số tài khoản chỉ gồm chữ số, dài **6–19 chữ số** (không khoảng trắng, không dấu gạch). Kiểm tra khi Seller thêm tài khoản hoặc đổi tài khoản mặc định (lỗi `INVALID_BANK_ACCOUNT_NUMBER`) và khi đăng bán vé (lỗi `PAYOUT_ACCOUNT_INVALID`, HTTP 422). |
 | **BR-E05** | Tách rời trách nhiệm giải ngân & Atomic CAS (Decoupling & Non-blocking) | Core sở hữu bộ đếm giờ nội bộ và ra quyết định bằng lệnh nguyên tử CAS. Việc thực thi chuyển tiền thực tế được bàn giao hoàn toàn cho `Settlement Service (STM)` xử lý độc lập qua NAPAS 247 (kèm snapshot, không gọi ngược Core), đảm bảo hệ thống phi phong tỏa và chống race condition ở giây cuối cùng. |
-| **BR-E06** | Tính bất biến & Thử lại lệnh Payout (Idempotency & Retry Policy) | Mỗi lệnh Payout bắt buộc gắn kèm `idempotency_key` duy nhất (dựa trên `payout_code` / quan hệ 1-1 `escrow_id` có Unique Index). Khi worker gặp sự cố timeout từ phía ngân hàng, áp dụng cơ chế Retry an toàn (tối đa 3 lần với Exponential Backoff, ghi vết `retry_count`), triệt tiêu 100% rủi ro giải ngân trùng tiền khi worker quét lại. |
+| **BR-E06** | Tính bất biến & Thử lại lệnh Payout (Idempotency & Retry Policy) | Mỗi lệnh Payout có đúng một bản ghi và một mã `PO-` cho mỗi đơn (quan hệ 1-1 `escrow_id` có Unique Index). Mỗi lần gửi sang ngân hàng mang `idempotency_key` riêng theo số lần thử (`retry_count`), nên ngân hàng không bao giờ chi trùng; báo cáo của lần thử cũ bị bỏ qua.<br>• **Thử lại không giới hạn:** Lệnh chi thất bại được thử lại **mỗi giờ** cho tới khi thành công (`Payouts:RetryIntervalMinutes`, mặc định 60), và thử lại **ngay** khi Seller cập nhật tài khoản ngân hàng.<br>• **Thông báo:** Ở lần lỗi đầu tiên, hệ thống gửi email cho Seller và mọi Admin đang hoạt động (kèm `Alerts:AdminEmail` nếu có cấu hình). Các lần lỗi sau không gửi lại.<br>• **Lý do lỗi:** Lý do thật từ ngân hàng được lưu lại, hiển thị cho Seller ("Payout retrying") và Admin. |
+| **BR-E08** | Xác minh lại khi chưa rõ kết quả sang tên (Organizer Re-check Before Refund) | Khi gọi BTC sang tên mà kết quả **không chắc chắn** (hết giờ chờ, mất kết nối, lỗi máy chủ BTC) hoặc combo chỉ sang tên **một phần**, hệ thống KHÔNG hoàn tiền ngay mà chuyển đơn sang `TRANSFER_NEEDS_REVIEW`.<br>• **Hỏi lại BTC:** Worker hỏi lại BTC trạng thái sang tên **mỗi phút** (`TransferReview:RecheckIntervalSeconds`, mặc định 60), tối đa **30 phút** (`TransferReview:DecisionMinutes`, mặc định 30).<br>• **BTC xác nhận đã sang tên đủ vé:** Đơn tiếp tục như một giao dịch bình thường (`LOCKED`, tính thời gian đệm, gửi email).<br>• **BTC xác nhận chưa sang tên:** Hoàn tiền 100% cho Buyer; lệnh sang tên cũ bị khóa vĩnh viễn để không thể chạy muộn.<br>• **Hết 30 phút vẫn chưa rõ, hoặc combo sang tên một phần:** Hoàn tiền 100% cho Buyer và yêu cầu BTC **thu hồi** phần vé đã sang tên (lệnh thu hồi idempotent, thử lại mỗi phút tới khi BTC xác nhận). Vé chỉ được mở bán lại sau khi BTC xác nhận thu hồi. Nếu BTC báo không thể thu hồi (vé mới đã được dùng), hệ thống ghi chú "ADMIN ACTION NEEDED" cho Admin xử lý.<br>• **Hiển thị:** Buyer thấy đơn "Processing" và chưa thấy mã vé; Admin thấy "Needs review" kèm đồng hồ đếm ngược tới lúc hệ thống tự quyết. |
 
 ---
 
