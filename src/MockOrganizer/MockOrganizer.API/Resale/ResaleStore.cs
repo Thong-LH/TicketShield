@@ -85,5 +85,9 @@ public sealed class OperationRecord
     public int Status { get; set; }
     public string SessionId { get; set; } = "";
     public string Requester { get; set; } = "";
+    /// <summary>BR-E08: Core was told this transfer never happened; a late call with this id is refused.</summary>
+    public bool Fenced { get; set; }
+    /// <summary>BR-E08: the transfer was undone after the buyer was refunded.</summary>
+    public DateTimeOffset? RevokedAt { get; set; }
 }
 public sealed class Quota { public DateTimeOffset Since { get; set; } public int Count { get; set; } }

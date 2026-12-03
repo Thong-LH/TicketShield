@@ -576,7 +576,7 @@ public class IdempotentWebhookAndAcidEscrowTests
                 It.IsAny<string?>(),
                 It.IsAny<string?>(),
                 It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("Organizer gRPC service is unavailable"));
+            .ThrowsAsync(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.FailedPrecondition, "TICKET_CHANGED")));
 
         var handler = new ProcessSePayWebhookCommandHandler(db, null, null, null, mockVerification.Object);
 

@@ -18,6 +18,13 @@ service OrganizerResaleService {
   rpc CloseVerification(CloseVerificationRequest) returns (VerificationView);
   rpc TransferOwnership(TransferOwnershipRequest) returns (TransferOwnershipResponse);
   rpc InvalidateTicket(InvalidateTicketRequest) returns (InvalidateTicketResponse);
+  // BR-E08: after a TransferOwnership call with an unclear outcome (timeout, network error, partial combo)
+  // Core asks what happened. NOT_TRANSFERRED is final: the operation is fenced, so a late TransferOwnership
+  // with the same operation_id is rejected with OPERATION_FENCED instead of moving the ticket.
+  rpc GetTransferStatus(GetTransferStatusRequest) returns (TransferStatusView);
+  // BR-E08: undo a transfer the buyer was refunded for. The buyer's new ticket is revoked and the seller's
+  // ticket goes back under the same resale lock. Fences the operation when nothing was transferred.
+  rpc RevokeTransfer(RevokeTransferRequest) returns (RevokeTransferResponse);
 }
 
 message OperationContext {
@@ -84,6 +91,15 @@ message TransferOwnershipRequest {
   string new_owner_email = 5;
   string new_owner_name = 6;
   optional string new_owner_phone = 7;
+}
+
+message GetTransferStatusRequest {
+  OperationContext transfer = 1; // The TransferOwnership operation being asked about.
+}
+
+message RevokeTransferRequest {
+  OperationContext transfer = 1; // The TransferOwnership operation to undo.
+  string lock_id = 2; // The resale lock the transfer used.
 }
 
 message InvalidateTicketRequest {
@@ -165,6 +181,16 @@ message InvalidateTicketResponse {
   google.protobuf.Timestamp invalidated_at = 3;
 }
 
+message TransferStatusView {
+  TransferStatus status = 1;
+  TransferOwnershipResponse transfer = 2; // Set when TRANSFERRED or REVOKED.
+}
+
+message RevokeTransferResponse {
+  RevokeOutcome outcome = 1;
+  google.protobuf.Timestamp revoked_at = 2;
+}
+
 message OperationView {
   OperationContext operation = 1;
   OperationKind kind = 2;
@@ -244,6 +270,18 @@ enum TransferOutcome {
   TRANSFER_OUTCOME_UNSPECIFIED = 0;
   TRANSFER_OUTCOME_TRANSFERRED = 1;
   TRANSFER_OUTCOME_ALREADY_TRANSFERRED = 2;
+}
+enum TransferStatus {
+  TRANSFER_STATUS_UNSPECIFIED = 0;
+  TRANSFER_STATUS_TRANSFERRED = 1;
+  TRANSFER_STATUS_NOT_TRANSFERRED = 2; // Final: the operation is fenced.
+  TRANSFER_STATUS_REVOKED = 3;
+}
+enum RevokeOutcome {
+  REVOKE_OUTCOME_UNSPECIFIED = 0;
+  REVOKE_OUTCOME_REVOKED = 1;
+  REVOKE_OUTCOME_ALREADY_REVOKED = 2;
+  REVOKE_OUTCOME_NOTHING_TRANSFERRED = 3; // Nothing moved; the operation is now fenced.
 }
 enum InvalidateOutcome {
   INVALIDATE_OUTCOME_UNSPECIFIED = 0;

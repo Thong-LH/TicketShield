@@ -44,6 +44,14 @@ public static class ResaleRegistration
 
         // Đăng ký Background Reconciliation Worker
         services.AddHostedService<ResaleRecoveryWorker>();
+
+        // BR-E08: orders whose ticket transfer had no clear answer are settled by asking the organizer again.
+        services.AddScoped<IOrganizerTransferReconciler, OrganizerTransferReconciler>();
+        services.AddScoped<ITransferReviewService, TransferReviewService>();
+        if (TransferReviewSettings.WorkerEnabled(configuration))
+        {
+            services.AddHostedService<Workers.TransferReviewWorker>();
+        }
         return true;
     }
 }

@@ -142,6 +142,7 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
                 EscrowStatus.Refunded => "Refunded to Buyer",
                 EscrowStatus.Cancelled => "Cancelled",
                 EscrowStatus.Expired => "Expired",
+                EscrowStatus.TransferNeedsReview => "Processing - Confirming the ticket transfer with the organizer",
                 _ => e.Status.ToString()
             };
             var tickets = BuildTickets(e, bundleListings);
@@ -220,7 +221,8 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
             : escrow.Listing != null ? new List<ResaleListing> { escrow.Listing } : new List<ResaleListing>();
 
         var refundApproved = escrow.Status is EscrowStatus.Refunded or EscrowStatus.RefundQueued;
-        if (string.IsNullOrWhiteSpace(escrow.NewTicketCode))
+        // BR-E08: while the transfer is being confirmed the buyer only sees masked codes.
+        if (string.IsNullOrWhiteSpace(escrow.NewTicketCode) || escrow.Status == EscrowStatus.TransferNeedsReview)
         {
             if (refundApproved) return [];
             return listings

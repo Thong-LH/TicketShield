@@ -484,7 +484,7 @@ public class Mf03EndToEndIntegrationTestSuite
     #region Pillar 2: gRPC Rollback End-to-End Flows
 
     [Fact]
-    public async Task Flow4_GrpcRollback_WhenMockOrganizerUnavailable_RollsBackListingToVerified_AndQueuesFullBuyerRefund()
+    public async Task Flow4_GrpcRollback_WhenMockOrganizerRefusesTransfer_RollsBackListingToVerified_AndQueuesFullBuyerRefund()
     {
         // Arrange: Giả lập MockOrganizer bị sập mạng khi sang tên
         var (db, _, seller, buyer1, _, ev, tier) = CreateFixture();
@@ -531,7 +531,7 @@ public class Mf03EndToEndIntegrationTestSuite
         var mockVerification = new Mock<ITicketVerificationService>();
         mockVerification.Setup(s => s.TransferOwnershipByListingId(
                 listing.Id, buyer1.Id, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new RpcException(new Status(StatusCode.Unavailable, "MockOrganizer server crash")));
+            .ThrowsAsync(new RpcException(new Status(StatusCode.FailedPrecondition, "TICKET_CHANGED")));
 
         var handler = new ProcessSePayWebhookCommandHandler(db, null, null, null, mockVerification.Object);
         var payload = CreateSePayPayload(paymentRef, 1_575_000m, bankRef: bankRef);

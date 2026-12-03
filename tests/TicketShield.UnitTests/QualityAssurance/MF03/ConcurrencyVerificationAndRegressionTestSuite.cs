@@ -348,7 +348,7 @@ public class ConcurrencyVerificationAndRegressionTestSuite
         var mockVerification = new Mock<ITicketVerificationService>();
         mockVerification.Setup(s => s.TransferOwnershipByListingId(
             It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "Organizer is Down")));
+            .ThrowsAsync(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.FailedPrecondition, "TICKET_CHANGED")));
 
         var webhookHandler = new ProcessSePayWebhookCommandHandler(db, null, null, null, mockVerification.Object);
         var payload = CreateSePayPayload(paymentRef, 2_100_000m);
@@ -845,7 +845,7 @@ public class ConcurrencyVerificationAndRegressionTestSuite
         var mockVerification = new Mock<ITicketVerificationService>();
         mockVerification.Setup(s => s.TransferOwnershipByListingId(
             listing.Id, buyer1.Id, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "gRPC MockOrganizer connection timeout")));
+            .ThrowsAsync(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.FailedPrecondition, "TICKET_CHANGED")));
 
         var webhookHandler = new ProcessSePayWebhookCommandHandler(db, null, null, null, mockVerification.Object);
         var webhookPayload = CreateSePayPayload(paymentRef, 2_100_000m);

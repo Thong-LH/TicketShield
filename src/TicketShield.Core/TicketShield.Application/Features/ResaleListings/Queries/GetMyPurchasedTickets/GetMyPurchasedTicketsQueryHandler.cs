@@ -61,6 +61,8 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
             e.Status == EscrowStatus.Locked ||
             e.Status == EscrowStatus.Releasing ||
             e.Status == EscrowStatus.Disputed ||
+            // BR-E08: paid, transfer being confirmed with the organizer. Shown as PROCESSING, without codes.
+            e.Status == EscrowStatus.TransferNeedsReview ||
             // Hoàn tiền nhờ khiếu nại vẫn hiện để người mua xem được kết quả.
             ((e.Status == EscrowStatus.Refunded || e.Status == EscrowStatus.RefundQueued) &&
                 e.Dispute != null && e.Dispute.Resolution == DisputeResolution.RefundBuyer) ||
@@ -113,8 +115,11 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
             var tierName = e.Listing?.Tier?.TierName ?? "Standard Pass";
             var rawSeatZone = !string.IsNullOrWhiteSpace(e.Listing?.SeatZone) ? e.Listing.SeatZone : tierName;
             var refundApproved = e.Status is EscrowStatus.Refunded or EscrowStatus.RefundQueued;
-            var passCode = refundApproved ? string.Empty : e.NewTicketCode?.Trim() ?? string.Empty;
-            var qrPayload = !refundApproved && !string.IsNullOrWhiteSpace(e.QrCodeData)
+            // BR-E08: no code reaches the buyer until the organizer confirms the transfer; if the order ends in
+            // a refund these tickets are revoked.
+            var underReview = e.Status == EscrowStatus.TransferNeedsReview;
+            var passCode = refundApproved || underReview ? string.Empty : e.NewTicketCode?.Trim() ?? string.Empty;
+            var qrPayload = !refundApproved && !underReview && !string.IsNullOrWhiteSpace(e.QrCodeData)
                 ? e.QrCodeData.Trim()
                 : passCode;
 
@@ -127,6 +132,7 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
                 EscrowStatus.Disputed => "DISPUTED",
                 EscrowStatus.Refunded => "REFUNDED",
                 EscrowStatus.RefundQueued => "REFUND_QUEUED",
+                EscrowStatus.TransferNeedsReview => "PROCESSING",
                 _ => e.Status.ToString()
             };
 
@@ -162,8 +168,8 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
             }
 
             // Mã vé được cấp theo đúng thứ tự listing đã sang tên ở SePay webhook.
-            var issuedCodes = SplitIssuedCodes(e.NewTicketCode);
-            var issuedQrCodes = SplitIssuedCodes(e.QrCodeData);
+            var issuedCodes = underReview ? new List<string>() : SplitIssuedCodes(e.NewTicketCode);
+            var issuedQrCodes = underReview ? new List<string>() : SplitIssuedCodes(e.QrCodeData);
             var refundedCode = refundApproved && issuedCodes.Count > 1
                 ? e.Dispute?.DisputedTicketCode
                 : null;

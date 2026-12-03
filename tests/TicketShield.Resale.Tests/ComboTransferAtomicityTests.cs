@@ -107,7 +107,7 @@ public sealed class ComboTransferAtomicityTests(ResaleFixture f) : IClassFixture
         var escrow = await PayCombo();
 
         Assert.Equal(EscrowStatus.TransferNeedsReview, escrow.Status);
-        Assert.StartsWith("ATSH-GA-001-TR-", escrow.NewTicketCode);
+        Assert.Null(escrow.NewTicketCode); // BR-E08: no code reaches the buyer until the review decides
         Assert.Equal("TRANSFERRED", await TicketStatusOf("ATSH-GA-001"));
         Assert.Equal("LOCKED_FOR_RESALE", await TicketStatusOf("ATSH-GA-002"));
         Assert.Equal(0L, await IssuedCount("ATSH-GA-002"));

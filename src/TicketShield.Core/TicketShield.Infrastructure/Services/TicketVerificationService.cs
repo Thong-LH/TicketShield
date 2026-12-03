@@ -1318,6 +1318,19 @@ public class TicketVerificationService : ITicketVerificationService
             return new TransferOwnershipResponse();
         }
 
+        // BR-E08: the operation belongs to one order. If the organizer is later told "this never happened"
+        // the operation is fenced for good, and the same buyer must still be able to buy this listing again.
+        var escrowId = await _db.EscrowTransactions
+            .AsNoTracking()
+            .Where(e => e.BuyerId == buyerId &&
+                        (e.Status == EscrowStatus.Pending || e.Status == EscrowStatus.TransferNeedsReview) &&
+                        (e.ListingId == listingId ||
+                         e.EscrowListings.Any(x => x.ListingId == listingId) ||
+                         (e.BundleId != null && _db.ResaleListings.Any(l => l.Id == listingId && l.BundleId == e.BundleId))))
+            .OrderByDescending(e => e.CreatedAt)
+            .Select(e => (Guid?)e.Id)
+            .FirstOrDefaultAsync(ct);
+
         try
         {
             // Organizer is the source of truth and provides its own durable
@@ -1330,7 +1343,9 @@ public class TicketVerificationService : ITicketVerificationService
                     // Stable across webhook/reconciliation retries so the
                     // Organizer returns the original transfer result instead
                     // of attempting a second ownership mutation.
-                    OperationId = DeterministicTransferOperationId(listingId, buyerId),
+                    OperationId = escrowId.HasValue
+                        ? TransferOperationIds.ForOrder(listingId, buyerId, escrowId.Value)
+                        : TransferOperationIds.Legacy(listingId, buyerId),
                     VerificationId = binding.OrganizerVerificationId,
                     RequesterRef = binding.SellerId.ToString("D")
                 },
@@ -1350,15 +1365,6 @@ public class TicketVerificationService : ITicketVerificationService
         }
     }
 
-    private static string DeterministicTransferOperationId(Guid listingId, Guid buyerId)
-    {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes($"ticketshield-transfer:{listingId:D}:{buyerId:D}"));
-        Span<byte> guidBytes = stackalloc byte[16];
-        bytes.AsSpan(0, 16).CopyTo(guidBytes);
-        guidBytes[7] = (byte)((guidBytes[7] & 0x0F) | 0x50);
-        guidBytes[8] = (byte)((guidBytes[8] & 0x3F) | 0x80);
-        return new Guid(guidBytes).ToString("D");
-    }
 
     /// <summary>
     /// Sang tên vé chính chủ từ Seller sang Buyer qua gRPC với 100% Rollback Protection.

@@ -357,6 +357,10 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(255)")
                         .HasColumnName("new_ticket_code");
 
+                    b.Property<bool>("OrganizerRevokePending")
+                        .HasColumnType("boolean")
+                        .HasColumnName("organizer_revoke_pending");
+
                     b.Property<decimal>("OriginalTicketPrice")
                         .HasPrecision(15, 2)
                         .HasColumnType("numeric(15,2)")
@@ -408,6 +412,19 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasPrecision(15, 2)
                         .HasColumnType("numeric(15,2)")
                         .HasColumnName("total_buyer_paid");
+
+                    b.Property<DateTimeOffset?>("TransferReviewDecideAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("transfer_review_decide_at");
+
+                    b.Property<string>("TransferReviewNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("transfer_review_note");
+
+                    b.Property<DateTimeOffset?>("TransferReviewStartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("transfer_review_started_at");
 
                     b.Property<DateTimeOffset?>("TransferredAt")
                         .HasColumnType("timestamp with time zone")

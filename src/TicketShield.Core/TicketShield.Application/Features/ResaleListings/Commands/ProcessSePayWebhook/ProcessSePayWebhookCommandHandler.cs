@@ -235,52 +235,8 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
         }
 
         var issuedTickets = new List<IssuedTicket>();
-        List<ResaleListing> listingsToTransfer;
-
-        // Query EscrowTransactionListings to get the exact listings held for this escrow
-        var escrowSelectedListingIds = await _dbContext.EscrowTransactionListings
-            .Where(etl => etl.EscrowId == escrow.Id)
-            .Select(etl => etl.ListingId)
-            .ToListAsync(cancellationToken);
-
-        if (escrowSelectedListingIds.Count > 0)
-        {
-            listingsToTransfer = await _dbContext.ResaleListings
-                .Include(l => l.Event)
-                .Where(l => escrowSelectedListingIds.Contains(l.Id))
-                .OrderBy(l => l.CreatedAt)
-                .ThenBy(l => l.Id)
-                .ToListAsync(cancellationToken);
-        }
-        else if (escrow.BundleId.HasValue)
-        {
-            var bundleListings = await _dbContext.ResaleListings
-                .Include(l => l.Event)
-                .Where(l => l.BundleId == escrow.BundleId)
-                .OrderBy(l => l.CreatedAt)
-                .ThenBy(l => l.Id)
-                .ToListAsync(cancellationToken);
-
-            if (bundleListings.Count < 2 || bundleListings.Count > ResaleListing.MaxBundleTickets)
-            {
-                throw new BusinessRuleViolationException(
-                    $"Invalid ticket bundle: requires 2 to {ResaleListing.MaxBundleTickets} actual tickets, but found {bundleListings.Count} tickets. Transaction rejected.");
-            }
-
-            listingsToTransfer = bundleListings;
-        }
-        else
-        {
-            listingsToTransfer = new List<ResaleListing> { escrow.Listing };
-        }
-
-        foreach (var l in listingsToTransfer)
-        {
-            if (l.Ticket == null && l.TicketId != Guid.Empty)
-            {
-                l.Ticket = await _dbContext.Tickets.FirstOrDefaultAsync(t => t.Id == l.TicketId, cancellationToken);
-            }
-        }
+        var listingsToTransfer = await OrderTransferCompleter.LoadOrderListingsAsync(_dbContext, escrow, cancellationToken);
+        var completer = new OrderTransferCompleter(_dbContext, _emailTemplates, _emailService, _logger, _paymentNotifier, _bufferSettings);
 
         // =========================================================================
         // PHA 1 (External Only): Gọi gRPC BTC Organizer hoàn toàn trong bộ nhớ.
@@ -296,26 +252,27 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
         }
         catch (Exception ex)
         {
-            var isAmbiguousTimeout = IsAmbiguousTimeout(ex);
+            var uncertain = IsUncertainTransferError(ex);
 
-            if (isAmbiguousTimeout || issuedTickets.Count > 0)
+            if (uncertain || issuedTickets.Count > 0)
             {
                 _logger?.LogError(ex,
                     "Partial Transfer or Ambiguous Timeout for EscrowId {EscrowId}. TransferredCount={Count}. Moving to TransferNeedsReview (NO AUTO-REFUND).",
                     escrow.Id, issuedTickets.Count);
 
                 escrow.Status = EscrowStatus.TransferNeedsReview;
+                escrow.TransferReviewStartedAt = DateTimeOffset.UtcNow;
+                escrow.TransferReviewNote = issuedTickets.Count > 0
+                    ? $"Organizer moved {issuedTickets.Count} of {listingsToTransfer.Count} tickets, then: {ex.GetType().Name}. Asking the organizer again."
+                    : $"No clear answer from the organizer ({ex.GetType().Name}). Asking the organizer again.";
                 escrow.BankTransactionReference = bankTxRef;
                 escrow.InSettlementBuffer = false;
                 escrow.UnlockAt = null;
-                if (issuedTickets.Count > 0)
-                {
-                    escrow.NewTicketCode = string.Join(",", issuedTickets.Select(t => t.NewCode));
-                    escrow.QrCodeData = string.Join(",", issuedTickets.Select(t => t.QrCodeData));
-                }
+                // BR-E08: no ticket code reaches the buyer while the order is undecided. If the order ends in a
+                // refund the organizer revokes these tickets, and a code already used at the gate cannot be.
+                // TransferReviewWorker reads the codes back from the organizer when it confirms the transfer.
 
-                // Vé đã sang tên thành công tại BTC Organizer tuyệt đối KHÔNG rollback về Verified.
-                // Các vé còn lại giữ nguyên Transacting để bảo toàn trạng thái chờ đối soát.
+                // Các vé còn lại giữ nguyên Transacting (không lên chợ) cho tới khi TransferReviewWorker quyết định.
                 await _dbContext.SaveChangesAsync(cancellationToken);
 
                 if (_paymentNotifier != null)
@@ -331,7 +288,7 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
                             listingStatus = listing.ListingStatus.ToString(),
                             paymentReceived = true,
                             refundRequired = false,
-                            statusMessage = "Payment received — transfer requires manual review. Funds remain protected in escrow."
+                            statusMessage = "Payment received — confirming the ticket transfer with the organizer. Funds remain protected in escrow."
                         }, cancellationToken);
                     }
                 }
@@ -421,74 +378,7 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
         var releasedSiblingListingIds = new List<Guid>();
         try
         {
-            foreach (var listing in listingsToTransfer)
-            {
-                var issued = issuedTickets.First(t => t.ListingId == listing.Id);
-                listing.ListingStatus = ListingStatus.Sold;
-
-                if (listing.Ticket != null)
-                {
-                    listing.Ticket.Status = TicketStatus.Transferred;
-                    listing.Ticket.UpdatedAt = now;
-                }
-
-                var buyerTicket = new Ticket
-                {
-                    Id = Guid.NewGuid(),
-                    EventId = listing.EventId,
-                    TierId = listing.TierId,
-                    CurrentOwnerId = escrow.BuyerId,
-                    TicketCode = issued.NewCode,
-                    OriginalPrice = listing.OriginalPrice,
-                    SeatZone = listing.SeatZone,
-                    Status = TicketStatus.Valid,
-                    PreviousTicketId = listing.TicketId,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-                await _dbContext.Tickets.AddAsync(buyerTicket, cancellationToken);
-            }
-
-            if (escrow.Listing != null)
-            {
-                escrow.Listing.ListingStatus = ListingStatus.Sold;
-            }
-
-            // Release remaining listings in the bundle that were held but not purchased
-            if (escrow.BundleId.HasValue)
-            {
-                var transferredListingIds = listingsToTransfer.Select(l => l.Id).ToList();
-                var remainingBundleListings = await _dbContext.ResaleListings
-                    .Include(l => l.Event)
-                    .Where(l => l.BundleId == escrow.BundleId && !transferredListingIds.Contains(l.Id))
-                    .ToListAsync(cancellationToken);
-
-                foreach (var remaining in remainingBundleListings)
-                {
-                    if (remaining.ListingStatus == ListingStatus.Transacting)
-                    {
-                        var pastResaleCutoff = remaining.Event != null &&
-                            remaining.Event.EventStartAt.AddHours(-2) <= now;
-                        remaining.ListingStatus = pastResaleCutoff ? ListingStatus.Expired : ListingStatus.Verified;
-                        releasedSiblingListingIds.Add(remaining.Id);
-                    }
-                }
-            }
-
-            escrow.Status = EscrowStatus.Locked;
-            escrow.BankTransactionReference = bankTxRef;
-            escrow.InSettlementBuffer = true;
-            var clocks = _bufferSettings == null
-                ? new EscrowBufferConfig()
-                : await _bufferSettings.GetAsync(cancellationToken);
-            escrow.UnlockAt = EscrowTransaction.ComputeSettlementUnlockAt(
-                now,
-                TimeSpan.FromSeconds(clocks.BufferSeconds));
-            escrow.TransferredAt = now;
-            escrow.NewTicketCode = string.Join(",", issuedTickets.Select(t => t.NewCode));
-            escrow.QrCodeData = string.Join(",", issuedTickets.Select(t => t.QrCodeData));
-
-            await _dbContext.SaveChangesAsync(cancellationToken);
+            releasedSiblingListingIds = await completer.PersistAsync(escrow, listingsToTransfer, issuedTickets, bankTxRef, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -497,6 +387,8 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
                 escrow.Id);
 
             escrow.Status = EscrowStatus.TransferNeedsReview;
+            escrow.TransferReviewStartedAt = DateTimeOffset.UtcNow;
+            escrow.TransferReviewNote = "Organizer moved every ticket but saving the order failed. Asking the organizer again to finish it.";
             escrow.BankTransactionReference = bankTxRef;
             escrow.InSettlementBuffer = false;
             escrow.UnlockAt = null;
@@ -519,39 +411,7 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
                 },
                 "Transaction requires review (TransferNeedsReview): Ticket transferred at Organizer but database save failed. Data preserved for recovery worker.");
         }
-        await TrySendLockEmailsAsync(escrow, listingsToTransfer, issuedTickets, cancellationToken);
-
-        if (_paymentNotifier != null)
-        {
-            foreach (var listing in listingsToTransfer)
-            {
-                var issued = issuedTickets.First(t => t.ListingId == listing.Id);
-                var notificationPayload = new
-                {
-                    listingId = listing.Id,
-                    sellerId = listing.SellerId,
-                    escrowId = escrow.Id,
-                    paymentReference = escrow.PaymentReference ?? paymentReference,
-                    escrowStatus = escrow.Status.ToString(),
-                    listingStatus = listing.ListingStatus.ToString(),
-                    totalBuyerPaid = escrow.TotalBuyerPaid,
-                    newTicketCode = issued.NewCode,
-                    qrCodeData = issued.QrCodeData
-                };
-                await _paymentNotifier.NotifyPaymentApprovedAsync(listing.Id, notificationPayload, cancellationToken);
-                await _paymentNotifier.NotifyOrderSettledAsync(listing.Id, notificationPayload, cancellationToken);
-            }
-            await _paymentNotifier.NotifyMarketplaceListingChangedAsync(
-                new { listingId = escrow.ListingId, bundleId = escrow.BundleId, listingStatus = ListingStatus.Sold.ToString() },
-                cancellationToken);
-
-            foreach (var releasedId in releasedSiblingListingIds)
-            {
-                await _paymentNotifier.NotifyMarketplaceListingChangedAsync(
-                    new { listingId = releasedId, bundleId = escrow.BundleId, listingStatus = ListingStatus.Verified.ToString() },
-                    cancellationToken);
-            }
-        }
+        await completer.AnnounceAsync(escrow, listingsToTransfer, issuedTickets, releasedSiblingListingIds, paymentReference, cancellationToken);
 
         var response = new ProcessSePayWebhookResponse
         {
@@ -570,89 +430,9 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
             "Payment webhook processed successfully! Escrow locked and ticket purchase confirmed.");
     }
 
-    private async Task TrySendLockEmailsAsync(
-        EscrowTransaction escrow,
-        IReadOnlyList<ResaleListing> soldListings,
-        IReadOnlyList<IssuedTicket> issuedTickets,
-        CancellationToken cancellationToken)
-    {
-        if (_emailService is null || _emailTemplates is null)
-        {
-            return;
-        }
-
-        try
-        {
-            var ev = escrow.Listing.Event;
-            var buyerTo = string.IsNullOrWhiteSpace(escrow.RecipientEmail)
-                ? escrow.Buyer.Email
-                : escrow.RecipientEmail;
-
-            // Gửi MỘT email cho MỖI vé thật: mỗi vé có mã và QR riêng, không gộp chuỗi.
-            for (var issuedIndex = 0; issuedIndex < issuedTickets.Count; issuedIndex++)
-            {
-                var issued = issuedTickets[issuedIndex];
-
-                // Gmail chặn ảnh base64 inline; qrserver.com trả về PNG qua HTTPS mọi client đều hiển thị được.
-                var qrImageUrlForEmail = string.IsNullOrWhiteSpace(issued.QrCodeData)
-                    ? string.Empty
-                    : $"https://api.qrserver.com/v1/create-qr-code/?size=200x200&data={Uri.EscapeDataString(issued.QrCodeData)}";
-
-                var buyerHtml = _emailTemplates.GetBuyerTicketIssuedEmailHtml(
-                    escrow.Buyer.FullName,
-                    ev.Name,
-                    ev.EventStartAt.ToString("dd/MM/yyyy HH:mm"),
-                    ev.Venue,
-                    escrow.Listing.Tier?.TierName ?? string.Empty,
-                    issued.SeatZone ?? string.Empty,
-                    issued.NewCode,
-                    qrImageUrlForEmail,
-                    escrow.PaymentReference ?? string.Empty,
-                    escrow.TotalBuyerPaid);
-
-                await _emailService.SendEmailAsync(
-                    buyerTo,
-                    issuedTickets.Count > 1
-                        ? $"TicketShield — Ticket {issuedIndex + 1}/{issuedTickets.Count} issued"
-                        : "TicketShield — Ticket Payment Confirmation",
-                    buyerHtml,
-                    cancellationToken);
-            }
-
-            // The seller only ever sees their own old codes. The new codes belong to the buyer: whoever
-            // holds one can walk through the gate with it, and a gate scan pays the seller at once.
-            var originalTicketCodes = SellerTicketCodes(escrow, soldListings);
-
-            var sellerHtml = _emailTemplates.GetSellerEscrowLockedEmailHtml(
-                escrow.Seller.FullName,
-                escrow.Buyer.FullName,
-                originalTicketCodes,
-                ev.Name,
-                escrow.NetSellerPayout,
-                escrow.PaymentReference ?? string.Empty);
-            await _emailService.SendEmailAsync(
-                escrow.Seller.Email,
-                "TicketShield — Escrow Funds Secured",
-                sellerHtml,
-                cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogWarning(ex, "Failed to send escrow confirmation emails for EscrowId {EscrowId}", escrow.Id);
-        }
-    }
-
     /// <summary>The seller's own original ticket codes for the tickets sold in this order, never the buyer's new codes.</summary>
     public static string SellerTicketCodes(EscrowTransaction escrow, IReadOnlyList<ResaleListing> soldListings)
-    {
-        var codes = soldListings
-            .Select(l => l.OriginalTicketCode)
-            .Where(code => !string.IsNullOrWhiteSpace(code))
-            .ToList();
-        return codes.Count > 0
-            ? string.Join(", ", codes)
-            : escrow.Listing?.OriginalTicketCode ?? string.Empty;
-    }
+        => OrderTransferCompleter.SellerTicketCodes(escrow, soldListings);
 
     private async Task TrySendLatePaymentEmailAsync(EscrowTransaction escrow, decimal transferAmount, CancellationToken cancellationToken)
     {
@@ -741,25 +521,26 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
         return new IssuedTicket(listing.Id, currentNewCode, currentQrCode ?? currentNewCode, listing.SeatZone);
     }
 
-    private static bool IsAmbiguousTimeout(Exception ex)
+    /// <summary>
+    /// BR-E08 / A8: only a clear "no" from the organizer is a failure. A timeout, a dropped connection, a
+    /// server crash or any error we cannot read may have moved the ticket anyway, so the order waits in
+    /// TransferNeedsReview and Core asks the organizer again instead of refunding a ticket the buyer may own.
+    /// </summary>
+    public static bool IsUncertainTransferError(Exception ex)
     {
-        if (ex is RpcException rpcEx &&
-            (rpcEx.StatusCode == StatusCode.DeadlineExceeded ||
-             rpcEx.StatusCode == StatusCode.Cancelled))
+        switch (ex)
         {
-            return true;
+            case BusinessRuleViolationException:
+                return false; // Core refused the organizer's answer (no Transferred outcome, no new code).
+            case RpcException rpc:
+                return rpc.StatusCode is not (StatusCode.FailedPrecondition or StatusCode.NotFound or
+                    StatusCode.PermissionDenied or StatusCode.InvalidArgument or StatusCode.Aborted or
+                    StatusCode.AlreadyExists or StatusCode.Unauthenticated or StatusCode.ResourceExhausted or
+                    StatusCode.Unimplemented or StatusCode.OutOfRange);
+            case AggregateException { InnerExceptions.Count: 1 } aggregate:
+                return IsUncertainTransferError(aggregate.InnerExceptions[0]);
+            default:
+                return true;
         }
-
-        if (ex is OperationCanceledException or TimeoutException)
-        {
-            return true;
-        }
-
-        if (ex.InnerException != null)
-        {
-            return IsAmbiguousTimeout(ex.InnerException);
-        }
-
-        return false;
     }
 }

@@ -898,7 +898,7 @@ public class ProcessSePayWebhookCommandHandlerTests
 
         var dbEscrow = await context.EscrowTransactions.FindAsync(escrow.Id);
         Assert.Equal(EscrowStatus.TransferNeedsReview, dbEscrow!.Status);
-        Assert.Equal("NEW1", dbEscrow.NewTicketCode);
+        Assert.Null(dbEscrow.NewTicketCode); // BR-E08: hidden until the organizer review decides the order
 
         // Crucial 2-Phase Saga guarantee: ChangeTracker was clean during Phase 1,
         // so NO orphan buyer ticket was persisted to DB despite ticket 1 succeeding at Organizer.

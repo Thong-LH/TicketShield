@@ -72,6 +72,21 @@ public class AdminTransactionDto
     public bool DisputeWaived { get; set; }
     public DateTimeOffset? DisputeWaivedAt { get; set; }
     public DateTimeOffset? RefundedAt { get; set; }
+
+    /// <summary>BR-E08: when the order entered TransferNeedsReview (null on rows from before this field).</summary>
+    public DateTimeOffset? TransferReviewStartedAt { get; set; }
+
+    /// <summary>
+    /// BR-E08: when Core stops asking the organizer and refunds the buyer in full. Null until the review worker
+    /// has looked at the order once (within a minute).
+    /// </summary>
+    public DateTimeOffset? TransferReviewDecideAt { get; set; }
+
+    /// <summary>BR-E08: what the last check with the organizer found.</summary>
+    public string? TransferReviewNote { get; set; }
+
+    /// <summary>BR-E08: the buyer was refunded and Core is still asking the organizer to revoke the ticket.</summary>
+    public bool OrganizerRevokePending { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 

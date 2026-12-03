@@ -141,7 +141,7 @@ public class GrpcMockOrganizerRollbackTests
     #region 1. gRPC StatusCode Failures (Unavailable, DeadlineExceeded, Internal, FailedPrecondition, Aborted)
 
     [Fact]
-    public async Task MockOrganizer_ThrowsUnavailable_RollsBackListingToVerified_AndEscrowToRefundQueued_100PercentSafe()
+    public async Task MockOrganizer_ThrowsUnavailable_HoldsOrderForOrganizerRecheck_WithoutAutoRefund()
     {
         // Arrange: Giả lập MockOrganizer trả lỗi Unavailable (Server gRPC sập hoặc đang restart)
         const string paymentRef = "TSUNAVAIL1"; // Đúng định dạng 10 ký tự: TS + 8 ký tự
@@ -159,28 +159,22 @@ public class GrpcMockOrganizerRollbackTests
         // Act
         var response = await handler.Handle(new ProcessSePayWebhookCommand(CreatePayload(paymentRef, bankRef: bankRef)), CancellationToken.None);
 
-        // Assert Response
+        // BR-E08 (A8): the organizer may have moved the ticket before the error, so nothing is refunded yet.
+        // TransferReviewWorker asks the organizer again and decides within 30 minutes.
         Assert.True(response.Success);
-        Assert.False(response.Data!.IsIdempotentDuplicate);
-        Assert.Equal(nameof(EscrowStatus.RefundQueued), response.Data.EscrowStatus);
-        Assert.Equal(ListingStatus.Verified.ToString(), response.Data.ListingStatus);
-        Assert.Contains("Saga Compensation", response.Message);
+        Assert.Equal(nameof(EscrowStatus.TransferNeedsReview), response.Data!.EscrowStatus);
 
-        // Assert Database Rollback 100% An toàn:
         db.ChangeTracker.Clear();
-        var rolledBackListing = await db.ResaleListings.SingleAsync(l => l.Id == listing.Id);
-        var rolledBackEscrow = await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id);
+        var heldListing = await db.ResaleListings.SingleAsync(l => l.Id == listing.Id);
+        var heldEscrow = await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id);
 
-        // 1. Listing được trả về Verified an toàn (không bị kẹt ở Sold hay Transacting)
-        Assert.Equal(ListingStatus.Verified, rolledBackListing.ListingStatus);
-        Assert.Equal("TCK-ORIG-MOCK-001", rolledBackListing.OriginalTicketCode); // Vé gốc của seller không bị mất
-
-        // 2. Escrow được đưa vào hàng đợi hoàn tiền 100% cho buyer
-        Assert.Equal(EscrowStatus.RefundQueued, rolledBackEscrow.Status);
-        Assert.False(rolledBackEscrow.InSettlementBuffer); // Tiền không bị treo để giải ngân cho seller
-        Assert.Equal(bankRef, rolledBackEscrow.BankTransactionReference);
-        Assert.Null(rolledBackEscrow.NewTicketCode); // TUYỆT ĐỐI không có vé mới mồ côi
-        Assert.Null(rolledBackEscrow.TransferredAt);
+        Assert.NotEqual(ListingStatus.Verified, heldListing.ListingStatus);
+        Assert.Equal(EscrowStatus.TransferNeedsReview, heldEscrow.Status);
+        Assert.NotNull(heldEscrow.TransferReviewStartedAt);
+        Assert.False(heldEscrow.InSettlementBuffer);
+        Assert.Null(heldEscrow.NewTicketCode);
+        Assert.Null(heldEscrow.TransferredAt);
+        Assert.Equal(bankRef, heldEscrow.BankTransactionReference);
     }
 
     [Fact]
@@ -218,7 +212,7 @@ public class GrpcMockOrganizerRollbackTests
     }
 
     [Fact]
-    public async Task MockOrganizer_ThrowsInternalError_RollsBackListingToVerified_AndEscrowToRefundQueued_100PercentSafe()
+    public async Task MockOrganizer_ThrowsInternalError_HoldsOrderForOrganizerRecheck_WithoutAutoRefund()
     {
         // Arrange: Giả lập MockOrganizer gặp lỗi nội bộ (Crash database bên BTC / StatusCode.Internal)
         const string paymentRef = "TSINTERNL1";
@@ -235,18 +229,21 @@ public class GrpcMockOrganizerRollbackTests
         // Act
         var response = await handler.Handle(new ProcessSePayWebhookCommand(CreatePayload(paymentRef)), CancellationToken.None);
 
-        // Assert
+        // BR-E08 (A8): the organizer may have moved the ticket before the error, so nothing is refunded yet.
+        // TransferReviewWorker asks the organizer again and decides within 30 minutes.
         Assert.True(response.Success);
-        Assert.Equal(nameof(EscrowStatus.RefundQueued), response.Data!.EscrowStatus);
-        Assert.Equal(ListingStatus.Verified.ToString(), response.Data.ListingStatus);
+        Assert.Equal(nameof(EscrowStatus.TransferNeedsReview), response.Data!.EscrowStatus);
 
         db.ChangeTracker.Clear();
-        var rolledBackListing = await db.ResaleListings.SingleAsync(l => l.Id == listing.Id);
-        var rolledBackEscrow = await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id);
+        var heldListing = await db.ResaleListings.SingleAsync(l => l.Id == listing.Id);
+        var heldEscrow = await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id);
 
-        Assert.Equal(ListingStatus.Verified, rolledBackListing.ListingStatus);
-        Assert.Equal(EscrowStatus.RefundQueued, rolledBackEscrow.Status);
-        Assert.Null(rolledBackEscrow.NewTicketCode);
+        Assert.NotEqual(ListingStatus.Verified, heldListing.ListingStatus);
+        Assert.Equal(EscrowStatus.TransferNeedsReview, heldEscrow.Status);
+        Assert.NotNull(heldEscrow.TransferReviewStartedAt);
+        Assert.False(heldEscrow.InSettlementBuffer);
+        Assert.Null(heldEscrow.NewTicketCode);
+        Assert.Null(heldEscrow.TransferredAt);
     }
 
     [Fact]
@@ -391,7 +388,7 @@ public class GrpcMockOrganizerRollbackTests
     #region 3. Network Drop (SocketException)
 
     [Fact]
-    public async Task MockOrganizer_ThrowsNetworkSocketException_RollsBackListingAndEscrowSafely()
+    public async Task MockOrganizer_ThrowsNetworkSocketException_HoldsOrderForOrganizerRecheck_WithoutAutoRefund()
     {
         // Arrange: Rớt mạng vật lý / ngắt kết nối socket giữa TicketShield và MockOrganizer
         const string paymentRef = "TSSOCKET01";
@@ -408,18 +405,21 @@ public class GrpcMockOrganizerRollbackTests
         // Act
         var response = await handler.Handle(new ProcessSePayWebhookCommand(CreatePayload(paymentRef)), CancellationToken.None);
 
-        // Assert
+        // BR-E08 (A8): the organizer may have moved the ticket before the error, so nothing is refunded yet.
+        // TransferReviewWorker asks the organizer again and decides within 30 minutes.
         Assert.True(response.Success);
-        Assert.Equal(nameof(EscrowStatus.RefundQueued), response.Data!.EscrowStatus);
-        Assert.Equal(ListingStatus.Verified.ToString(), response.Data.ListingStatus);
+        Assert.Equal(nameof(EscrowStatus.TransferNeedsReview), response.Data!.EscrowStatus);
 
         db.ChangeTracker.Clear();
-        var rolledBackListing = await db.ResaleListings.SingleAsync(l => l.Id == listing.Id);
-        var rolledBackEscrow = await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id);
+        var heldListing = await db.ResaleListings.SingleAsync(l => l.Id == listing.Id);
+        var heldEscrow = await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id);
 
-        Assert.Equal(ListingStatus.Verified, rolledBackListing.ListingStatus);
-        Assert.Equal(EscrowStatus.RefundQueued, rolledBackEscrow.Status);
-        Assert.Null(rolledBackEscrow.NewTicketCode);
+        Assert.NotEqual(ListingStatus.Verified, heldListing.ListingStatus);
+        Assert.Equal(EscrowStatus.TransferNeedsReview, heldEscrow.Status);
+        Assert.NotNull(heldEscrow.TransferReviewStartedAt);
+        Assert.False(heldEscrow.InSettlementBuffer);
+        Assert.Null(heldEscrow.NewTicketCode);
+        Assert.Null(heldEscrow.TransferredAt);
     }
 
     #endregion
@@ -496,7 +496,8 @@ public class GrpcMockOrganizerRollbackTests
         var updatedEscrow = await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id);
         Assert.Equal(EscrowStatus.TransferNeedsReview, updatedEscrow.Status);
         Assert.False(updatedEscrow.InSettlementBuffer);
-        Assert.Equal("NEW-TCK-BUNDLE-01", updatedEscrow.NewTicketCode);
+        // BR-E08: the code of the moved ticket is not shown while the order is undecided.
+        Assert.Null(updatedEscrow.NewTicketCode);
     }
 
     #endregion
@@ -513,7 +514,7 @@ public class GrpcMockOrganizerRollbackTests
         var mockVerification = new Mock<ITicketVerificationService>();
         mockVerification.Setup(s => s.TransferOwnershipByListingId(
                 listing.Id, escrow.BuyerId, It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new RpcException(new Status(StatusCode.Unavailable, "MockOrganizer connection dropped")));
+            .ThrowsAsync(new RpcException(new Status(StatusCode.FailedPrecondition, "TICKET_CHANGED")));
 
         var handler = new ProcessSePayWebhookCommandHandler(
             db, null, null, NullLogger<ProcessSePayWebhookCommandHandler>.Instance, mockVerification.Object);
@@ -550,7 +551,7 @@ public class GrpcMockOrganizerRollbackTests
         var mockVerification = new Mock<ITicketVerificationService>();
         mockVerification.Setup(s => s.TransferOwnershipByListingId(
                 listing.Id, escrow.BuyerId, It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new RpcException(new Status(StatusCode.Unavailable, "BTC gateway down")));
+            .ThrowsAsync(new RpcException(new Status(StatusCode.FailedPrecondition, "TICKET_CHANGED")));
 
         var mockNotifier = new Mock<IPaymentRealtimeNotifier>();
         var mockEmailService = new Mock<IEmailService>();
@@ -592,7 +593,7 @@ public class GrpcMockOrganizerRollbackTests
         var mockVerification = new Mock<ITicketVerificationService>();
         mockVerification.Setup(s => s.TransferOwnershipByListingId(
                 listing.Id, escrow.BuyerId, It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new RpcException(new Status(StatusCode.Unavailable, "BTC gateway timeout")));
+            .ThrowsAsync(new RpcException(new Status(StatusCode.FailedPrecondition, "TICKET_CHANGED")));
 
         var handler = new ProcessSePayWebhookCommandHandler(
             db, null, null, NullLogger<ProcessSePayWebhookCommandHandler>.Instance, mockVerification.Object);

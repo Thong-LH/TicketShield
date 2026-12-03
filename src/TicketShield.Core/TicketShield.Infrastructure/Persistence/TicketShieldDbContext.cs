@@ -179,6 +179,7 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
             entity.Property(e => e.NetSellerPayout).HasPrecision(15, 2);
             entity.Property(e => e.Status).HasConversion<string>();
             entity.Property(e => e.NewTicketCode).HasMaxLength(255);
+            entity.Property(e => e.TransferReviewNote).HasMaxLength(1000);
 
             entity.HasOne(e => e.Listing)
                 .WithMany(l => l.EscrowTransactions)
