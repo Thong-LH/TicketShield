@@ -31,7 +31,8 @@ public class UpdateEventResaleMarkupCommandHandler : IRequestHandler<UpdateEvent
             MaxResaleMarkupPercentage = ev.MaxResaleMarkupPercentage,
             Venue = ev.Venue,
             Category = ev.Category ?? "CONCERT",
-            EventStartAt = ev.EventStartAt
+            EventStartAt = ev.EventStartAt,
+            Status = ev.Status
         }, "Event resale markup updated successfully.");
     }
 }
