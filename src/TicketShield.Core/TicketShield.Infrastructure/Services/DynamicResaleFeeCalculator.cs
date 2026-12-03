@@ -76,10 +76,12 @@ public class DynamicResaleFeeCalculator : IResaleFeeCalculator
             minimumSellerFee = feeConfig.MinimumSellerFee;
         }
 
-        if (resalePrice < minimumSellerFee)
+        // BR-L07: the price must be strictly above the minimum seller fee, so the seller always receives money.
+        // Checked again here because the minimum (global or the event's commission) can change after publishing.
+        if (resalePrice <= minimumSellerFee)
         {
             throw new BusinessRuleViolationException(
-                $"Resale price ({resalePrice:N0} VNĐ) must be greater than or equal to the minimum platform fee ({minimumSellerFee:N0} VNĐ).");
+                $"Resale price ({resalePrice:N0} VNĐ) must be greater than the minimum seller fee ({minimumSellerFee:N0} VNĐ).");
         }
 
         // UNIFORM FEE CALCULATION FORMULA (Applies identically for both Public & Private Resale)

@@ -30,6 +30,24 @@ public class EscrowSettlementCasTests
     }
 
     [Fact]
+    public async Task TryBeginRelease_WhenThereIsNothingToPay_ClosesTheOrderWithoutAPayout()
+    {
+        await using var db = CreateDb();
+        var escrowId = await SeedEscrowAsync(db, EscrowStatus.Locked);
+        await db.EscrowTransactions.Where(e => e.Id == escrowId)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.NetSellerPayout, 0m));
+        var cas = new EscrowSettlementCas(db);
+
+        var won = await cas.TryBeginReleaseAsync(escrowId);
+
+        // BR-L07 safety net: no payout of 0 is ever sent.
+        Assert.False(won);
+        Assert.Equal(EscrowStatus.Released, await CurrentStatusAsync(db, escrowId));
+        Assert.False(await db.PayoutTransactions.AnyAsync());
+        Assert.False(await db.OutboxMessages.AnyAsync());
+    }
+
+    [Fact]
     public async Task TryBeginRelease_WhenDisputeAlreadyWon_LeavesStatusDisputed()
     {
         await using var db = CreateDb();
@@ -176,6 +194,7 @@ public class EscrowSettlementCasTests
             ListingId = listing.Id,
             BuyerId = buyer.Id,
             SellerId = seller.Id,
+            NetSellerPayout = 54_000m,
             Status = status,
             InSettlementBuffer = true
         };

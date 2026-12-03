@@ -229,7 +229,7 @@ public class PayoutFeesAndIdempotencyTests
         var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             calculator.CalculateFeeAsync(4_000m, isPrivate: false));
 
-        Assert.Contains("minimum platform fee", ex.Message);
+        Assert.Contains("minimum seller fee", ex.Message);
     }
 
     [Theory]
@@ -344,18 +344,17 @@ public class PayoutFeesAndIdempotencyTests
     }
 
     [Fact]
-    public async Task NetPayout_BoundaryCondition_ResalePriceEqualsMinimumSellerFee_NetPayoutIsZero()
+    public async Task NetPayout_BoundaryCondition_ResalePriceEqualsMinimumSellerFee_IsRejected()
     {
-        // Arrange - Giá bán đúng bằng phí sàn tối thiểu (5.000đ)
+        // BR-L07: giá bằng đúng phí sàn thì người bán nhận 0đ, nên bị chặn; cao hơn 1đ thì người bán nhận 1đ.
         var config = new ResaleFeeConfig { MinimumSellerFee = 5_000m };
         var calculator = CreateCalculator(config);
 
-        // Act
-        var result = await calculator.CalculateFeeAsync(5_000m, isPrivate: false);
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() => calculator.CalculateFeeAsync(5_000m, isPrivate: false));
+        var result = await calculator.CalculateFeeAsync(5_001m, isPrivate: false);
 
-        // Assert - Seller nhận 0đ, không bị âm tiền
         Assert.Equal(5_000m, result.SellerFee);
-        Assert.Equal(0m, result.NetSellerPayout);
+        Assert.Equal(1m, result.NetSellerPayout);
     }
 
     [Fact]

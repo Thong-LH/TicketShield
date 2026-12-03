@@ -42,6 +42,19 @@ public class EscrowSettlementCas : IEscrowSettlementCas
             .Include(row => row.Seller)
             .SingleAsync(row => row.Id == escrowId, cancellationToken);
 
+        if (escrow.NetSellerPayout <= 0)
+        {
+            // BR-L07 safety net: never send a payout of 0 (or less). The order is closed with nothing to pay.
+            var closedAt = DateTimeOffset.UtcNow;
+            await _db.EscrowTransactions
+                .Where(row => row.Id == escrowId && row.Status == EscrowStatus.Releasing)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.Status, EscrowStatus.Released)
+                    .SetProperty(row => row.UpdatedAt, closedAt), cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return false;
+        }
+
         var now = DateTimeOffset.UtcNow;
         var payout = await _db.PayoutTransactions.FirstOrDefaultAsync(row => row.EscrowId == escrow.Id, cancellationToken);
         // BR-E06: the last payout failed, so this is a retry. Only the winner of the Locked → Releasing

@@ -316,6 +316,12 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
 
     private async Task AddPayoutAsync(EscrowTransaction escrow, DateTimeOffset now, CancellationToken cancellationToken, decimal? payoutAmount = null)
     {
+        if ((payoutAmount ?? escrow.NetSellerPayout) <= 0)
+        {
+            // BR-L07 safety net: nothing to pay, so no payout row and no bank call.
+            return;
+        }
+
         var existing = await _db.PayoutTransactions
             .FirstOrDefaultAsync(row => row.EscrowId == escrow.Id, cancellationToken);
         // An order whose payout failed before the report: the new payout needs a new key.

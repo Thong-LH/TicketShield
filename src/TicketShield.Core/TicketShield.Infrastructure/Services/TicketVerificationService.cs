@@ -733,8 +733,9 @@ public class TicketVerificationService : ITicketVerificationService
             throw Error("INVALID_VND_PRICE", 422);
         }
 
+        // BR-L07: strictly above the minimum seller fee, otherwise the seller would be paid nothing.
         var feeConfig = await _settingRepository.GetResaleFeeConfigAsync(ct);
-        if (body.ResalePrice < feeConfig.MinimumSellerFee)
+        if (body.ResalePrice <= feeConfig.MinimumSellerFee)
         {
             throw Error("PRICE_BELOW_MINIMUM_SELLER_FEE", 422);
         }

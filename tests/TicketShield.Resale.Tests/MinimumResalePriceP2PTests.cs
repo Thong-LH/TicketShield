@@ -22,7 +22,12 @@ public sealed class MinimumResalePriceP2PTests(ResaleFixture f) : IClassFixture<
         Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.Status);
         Assert.Equal("PRICE_BELOW_MINIMUM_SELLER_FEE", rejected.Body.GetProperty("message").GetString());
 
-        var published = await PublishAsync(5000);
+        // BR-L07: equal to the minimum would pay the seller 0, so it is rejected too.
+        var equal = await PublishAsync(5000);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, equal.Status);
+        Assert.Equal("PRICE_BELOW_MINIMUM_SELLER_FEE", equal.Body.GetProperty("message").GetString());
+
+        var published = await PublishAsync(5001);
         Assert.Equal(HttpStatusCode.OK, published.Status);
         var listingId = published.Body.GetProperty("data").GetProperty("listingId").GetGuid();
 
