@@ -28,11 +28,18 @@ public class AcceptResult
 public interface ICorePayoutReporter
 {
     Task<bool> ReportAsync(Guid escrowId, string idempotencyKey, bool succeeded, string? bankReference, CancellationToken cancellationToken);
+
+    /// <summary>Same report, plus the real reason when the payout failed so Core can show it.</summary>
+    Task<bool> ReportAsync(Guid escrowId, string idempotencyKey, bool succeeded, string? bankReference, string? failureReason, CancellationToken cancellationToken)
+        => ReportAsync(escrowId, idempotencyKey, succeeded, bankReference, cancellationToken);
 }
 
 public class SettlementPayoutService
 {
     public const int MaxAttempts = 3;
+    public const string InvalidAccountReason = "Invalid bank account number: the bank rejected the account.";
+    public const string TimeoutReason = "Bank timeout";
+    public static readonly string ExhaustedReason = $"The bank did not answer after {MaxAttempts} attempts (timeout).";
 
     private readonly SettlementDbContext _db;
     private readonly ISettlementGateway _gateway;
@@ -129,7 +136,7 @@ public class SettlementPayoutService
     public async Task<int> RedeliverReportsAsync(CancellationToken cancellationToken = default)
     {
         var pending = await _db.TransferOrders
-            .Where(row => row.ReportDeliveredAt == null && (row.State == TransferState.Succeeded || row.State == TransferState.Failed))
+            .Where(row => row.ReportDeliveredAt == null && (row.State == TransferState.Succeeded || row.State == TransferState.Failed || row.State == TransferState.Exhausted))
             .ToListAsync(cancellationToken);
         var sent = 0;
         foreach (var order in pending)
@@ -176,15 +183,16 @@ public class SettlementPayoutService
         if (transfer.Outcome == GatewayOutcome.InvalidAccount)
         {
             order.State = TransferState.Failed;
-            order.LastError = "Invalid bank account number";
+            order.LastError = InvalidAccountReason;
             order.NextAttemptAt = null;
             return true;
         }
 
-        order.LastError = "Bank timeout";
+        order.LastError = TimeoutReason;
         if (order.AttemptCount >= MaxAttempts)
         {
             order.State = TransferState.Exhausted;
+            order.LastError = ExhaustedReason;
             order.NextAttemptAt = null;
             return true;
         }
@@ -201,11 +209,13 @@ public class SettlementPayoutService
             return false;
         }
 
+        var succeeded = order.State == TransferState.Succeeded;
         var delivered = await _reporter.ReportAsync(
             order.EscrowId,
             order.IdempotencyKey,
-            order.State == TransferState.Succeeded,
+            succeeded,
             order.BankReference,
+            succeeded ? null : order.LastError ?? "The bank did not accept the payout.",
             cancellationToken);
         if (!delivered)
         {

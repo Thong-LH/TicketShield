@@ -20,6 +20,18 @@ public static class PayoutReleaseLetter
         };
     }
 
+    /// <summary>
+    /// A new attempt after a failed payout must not reuse the failed idempotency key: Settlement answers an
+    /// old failed key with "Failed" again without calling the bank. Bump the attempt number first.
+    /// </summary>
+    public static void NextAttemptAfterFailure(EscrowTransaction escrow, PayoutTransaction? payout)
+    {
+        if (payout?.Status == PayoutStatus.Failed)
+        {
+            escrow.RetryCount = Math.Max(escrow.RetryCount, payout.RetryCount) + 1;
+        }
+    }
+
     public static string Code(Guid escrowId) => $"PO-{escrowId.ToString("N")[..8].ToUpperInvariant()}";
 
     public static void Apply(PayoutTransaction payout, PayoutRequestedEvent letter, DateTimeOffset now)

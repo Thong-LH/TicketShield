@@ -41,7 +41,8 @@ public class PayoutsController : ControllerBase
             order.IdempotencyKey,
             state = order.State.ToString(),
             order.BankReference,
-            order.AttemptCount
+            order.AttemptCount,
+            order.LastError
         });
     }
 }

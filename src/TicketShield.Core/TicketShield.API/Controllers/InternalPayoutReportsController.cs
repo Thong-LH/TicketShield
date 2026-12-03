@@ -25,7 +25,8 @@ public class InternalPayoutReportsController : ApiControllerBase
             return Unauthorized();
         }
 
-        await Mediator.Send(new ApplyPayoutReportCommand(request.EscrowId, request.Succeeded, request.BankReference));
+        await Mediator.Send(new ApplyPayoutReportCommand(
+            request.EscrowId, request.Succeeded, request.BankReference, request.IdempotencyKey, request.FailureReason));
         return Ok();
     }
 
@@ -35,5 +36,6 @@ public class InternalPayoutReportsController : ApiControllerBase
         public string? IdempotencyKey { get; set; }
         public bool Succeeded { get; set; }
         public string? BankReference { get; set; }
+        public string? FailureReason { get; set; }
     }
 }

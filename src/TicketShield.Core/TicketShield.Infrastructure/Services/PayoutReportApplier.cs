@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using TicketShield.Application.Common.Interfaces;
+using TicketShield.Application.Common.Models;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 
@@ -9,6 +10,9 @@ namespace TicketShield.Infrastructure.Services;
 
 public class PayoutReportApplier : IPayoutReportApplier
 {
+    /// <summary>Shown when Settlement did not say why (reports from before the reason was sent).</summary>
+    public const string UnknownFailureReason = "The bank did not accept the payout (no reason given).";
+
     private readonly ITicketShieldDbContext _db;
     private readonly IPayoutRealtimeNotifier? _payoutNotifier;
     private readonly IEmailService? _emailService;
@@ -32,8 +36,14 @@ public class PayoutReportApplier : IPayoutReportApplier
         _logger = logger ?? new LoggerFactory().CreateLogger<PayoutReportApplier>();
     }
 
-    public async Task<bool> ApplyAsync(Guid escrowId, bool succeeded, string? bankReference, CancellationToken cancellationToken = default)
+    public Task<bool> ApplyAsync(Guid escrowId, bool succeeded, string? bankReference, CancellationToken cancellationToken = default)
+        => ApplyAsync(new PayoutReport(escrowId, succeeded, bankReference), cancellationToken);
+
+    public async Task<bool> ApplyAsync(PayoutReport report, CancellationToken cancellationToken = default)
     {
+        var escrowId = report.EscrowId;
+        var succeeded = report.Succeeded;
+        var bankReference = report.BankReference;
         var escrow = await _db.EscrowTransactions
             .Include(row => row.Seller)
             .Include(row => row.Dispute)
@@ -53,6 +63,17 @@ public class PayoutReportApplier : IPayoutReportApplier
         var payout = await _db.PayoutTransactions.FirstOrDefaultAsync(row => row.EscrowId == escrowId, cancellationToken);
         if (payout == null)
         {
+            return false;
+        }
+
+        // A late answer about an older attempt must not touch the attempt in flight (BR-E06 retries use a
+        // new key each time). Without a key (old callers) the report is about the current attempt.
+        if (!string.IsNullOrWhiteSpace(report.IdempotencyKey) &&
+            !string.Equals(report.IdempotencyKey, PayoutIdempotency.Key(escrowId, payout.RetryCount), StringComparison.Ordinal))
+        {
+            _logger.LogWarning(
+                "Ignored payout report for an older attempt. EscrowId={EscrowId} Key={Key} CurrentAttempt={Attempt}",
+                escrowId, report.IdempotencyKey, payout.RetryCount);
             return false;
         }
 
@@ -108,8 +129,12 @@ public class PayoutReportApplier : IPayoutReportApplier
             return false;
         }
 
+        var firstFailure = payout.RetryCount == 0;
         payout.Status = PayoutStatus.Failed;
-        payout.LastErrorMessage = "Invalid bank account number";
+        payout.LastErrorMessage = string.IsNullOrWhiteSpace(report.FailureReason)
+            ? UnknownFailureReason
+            : report.FailureReason.Trim();
+        // UpdatedAt of a failed payout is when it failed: PayoutRetryWorker asks again one interval later.
         payout.UpdatedAt = now;
 
         // FIX Lỗi 02: Khôi phục escrow.Status về Locked và tắt InSettlementBuffer
@@ -123,7 +148,79 @@ public class PayoutReportApplier : IPayoutReportApplier
         }
 
         await _db.SaveChangesAsync(cancellationToken);
+        _logger.LogWarning(
+            "Payout failed and will be retried. EscrowId={EscrowId} PayoutCode={PayoutCode} Attempt={Attempt} Reason={Reason}",
+            escrow.Id, payout.PayoutCode, payout.RetryCount, payout.LastErrorMessage);
+
+        // BR-E06: the seller and the admins hear about it once, on the first failure. Later failures only
+        // update the reason shown on the seller and admin pages.
+        if (firstFailure && _emailService != null)
+        {
+            await TrySendPayoutFailedEmailsAsync(escrow, payout, cancellationToken);
+        }
+
         return true;
+    }
+
+    private async Task TrySendPayoutFailedEmailsAsync(
+        EscrowTransaction escrow,
+        PayoutTransaction payout,
+        CancellationToken cancellationToken)
+    {
+        var retryMinutes = PayoutRetrySettings.RetryInterval(_configuration).TotalMinutes;
+        var orderCode = escrow.PaymentReference ?? payout.PayoutCode;
+        var reason = System.Net.WebUtility.HtmlEncode(payout.LastErrorMessage ?? UnknownFailureReason);
+        try
+        {
+            var sellerEmail = escrow.Seller?.Email;
+            if (!string.IsNullOrWhiteSpace(sellerEmail))
+            {
+                var sellerName = System.Net.WebUtility.HtmlEncode(escrow.Seller?.FullName ?? "there");
+                await _emailService!.SendEmailAsync(
+                    sellerEmail,
+                    $"TicketShield — Payout {payout.PayoutCode} failed, we will try again",
+                    $"<p>Hello {sellerName},</p>" +
+                    $"<p>We could not pay out <strong>{payout.Amount:N0} VNĐ</strong> for order {orderCode} to your bank account.</p>" +
+                    $"<p>Reason: {reason}</p>" +
+                    $"<p>Your money is safe and stays held by TicketShield. We try again automatically every {retryMinutes:0} minutes. " +
+                    "If your bank account number is wrong, update it in your profile: we try again right away.</p>",
+                    cancellationToken);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to send the payout-failed email to the seller for EscrowId {EscrowId}", escrow.Id);
+        }
+
+        try
+        {
+            var adminEmails = await _db.ShadowUsers
+                .AsNoTracking()
+                .Where(user => user.Role == UserRole.Admin && user.IsActive && user.Email != "")
+                .Select(user => user.Email)
+                .ToListAsync(cancellationToken);
+            var configured = _configuration["Alerts:AdminEmail"];
+            if (!string.IsNullOrWhiteSpace(configured))
+            {
+                adminEmails.Add(configured.Trim());
+            }
+
+            foreach (var adminEmail in adminEmails.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                await _emailService!.SendEmailAsync(
+                    adminEmail,
+                    $"[TicketShield admin] Payout {payout.PayoutCode} failed",
+                    $"<p>The payout of <strong>{payout.Amount:N0} VNĐ</strong> for order {orderCode} failed.</p>" +
+                    $"<p>Reason: {reason}</p>" +
+                    $"<p>The money stays held. TicketShield retries every {retryMinutes:0} minutes and at once when the seller changes the bank account. " +
+                    "The order shows as \"Payout retrying\" in Admin Transactions.</p>",
+                    cancellationToken);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to send the payout-failed alert to the admins for EscrowId {EscrowId}", escrow.Id);
+        }
     }
 
     private async Task TrySendPayoutStatementEmailAsync(

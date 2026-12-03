@@ -316,6 +316,10 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
 
     private async Task AddPayoutAsync(EscrowTransaction escrow, DateTimeOffset now, CancellationToken cancellationToken, decimal? payoutAmount = null)
     {
+        var existing = await _db.PayoutTransactions
+            .FirstOrDefaultAsync(row => row.EscrowId == escrow.Id, cancellationToken);
+        // An order whose payout failed before the report: the new payout needs a new key.
+        PayoutReleaseLetter.NextAttemptAfterFailure(escrow, existing);
         var letter = PayoutReleaseLetter.Create(escrow, escrow.Seller, payoutAmount);
         _db.OutboxMessages.Add(new OutboxMessage
         {
@@ -326,8 +330,7 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
             UpdatedAt = now
         });
 
-        var payout = await _db.PayoutTransactions
-            .FirstOrDefaultAsync(row => row.EscrowId == escrow.Id, cancellationToken);
+        var payout = existing;
         if (payout == null)
         {
             payout = new PayoutTransaction

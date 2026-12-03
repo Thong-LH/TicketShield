@@ -765,6 +765,21 @@ public class TicketVerificationService : ITicketVerificationService
             throw Error("PAYOUT_ACCOUNT_REQUIRED", 422);
         }
 
+        // BR-E04: a malformed account number would only fail at payout time, after the sale. Re-read it
+        // from Identity once (the seller may have just fixed it), then refuse the listing.
+        if (!PayoutAccountRules.IsValidAccountNumber(sellerProfile.PayoutAccountNumber.Trim()))
+        {
+            if (await IdentityBankSyncHelper.TrySyncUserBankFromIdentityAsync(_db, sellerProfile, ct))
+            {
+                await _db.SaveChangesAsync(ct);
+            }
+
+            if (!PayoutAccountRules.IsValidAccountNumber(sellerProfile.PayoutAccountNumber.Trim()))
+            {
+                throw Error("PAYOUT_ACCOUNT_INVALID", 422);
+            }
+        }
+
         var (s, op) = await Begin(seller, key, "Publish", body.VerificationId, body, null, ct);
         if (op.State == "Succeeded")
         {

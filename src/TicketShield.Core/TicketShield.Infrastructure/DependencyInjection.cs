@@ -41,6 +41,7 @@ public static class DependencyInjection
 
         services.AddScoped<IEscrowPayoutSettler, Services.EscrowPayoutSettler>();
         services.AddScoped<IPayoutReportApplier, Services.PayoutReportApplier>();
+        services.AddScoped<IPayoutRetryService, Services.PayoutRetryService>();
         services.AddDisputeEvidenceStore(configuration);
 
         // Media Storage Service (Cloudinary - Epic 15)
@@ -69,6 +70,11 @@ public static class DependencyInjection
 
         services.AddHostedService<Workers.AutomaticSettlementWorker>();
         services.AddHostedService<Workers.StuckSettlementWorker>();
+        // BR-E06: a failed payout is retried every hour, never given up (tests that drive it by hand turn it off).
+        if (Services.PayoutRetrySettings.WorkerEnabled(configuration))
+        {
+            services.AddHostedService<Workers.PayoutRetryWorker>();
+        }
 
         // Auto-Release Expired 10-Minute Listing Holds (BE-CORE-3.1.5 / BE-CORE-5.2.3)
         services.AddHostedService<Workers.ExpiredHoldReleaseWorker>();

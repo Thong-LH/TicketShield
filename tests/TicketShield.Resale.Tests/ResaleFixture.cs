@@ -122,7 +122,10 @@ public sealed class ResaleFixture : IAsyncLifetime
             ["OrganizerGrpc:Mappings:vip:EventId"] = Event, ["OrganizerGrpc:Mappings:vip:TierId"] = Tier,
             ["ResaleJwt:SigningKey"] = signingKey, ["ResaleJwt:Issuer"] = "test-issuer", ["ResaleJwt:Audience"] = "test-core",
             // The refund worker is on by default in every environment; tests run it by hand instead.
-            ["Refunds:SimulateQueuedRefunds"] = "false"
+            ["Refunds:SimulateQueuedRefunds"] = "false",
+            // Payout retries and organizer re-asks are driven by hand too (PayoutRetryTests, TransferReviewTests).
+            ["Payouts:RetryWorkerEnabled"] = "false",
+            ["TransferReview:WorkerEnabled"] = "false"
         });
         coreBuilder.Services.AddSingleton<TimeProvider>(Clock);
         coreBuilder.Services.AddDbContext<TicketShieldDbContext>(o => o.UseNpgsql(Database.CoreConnection));

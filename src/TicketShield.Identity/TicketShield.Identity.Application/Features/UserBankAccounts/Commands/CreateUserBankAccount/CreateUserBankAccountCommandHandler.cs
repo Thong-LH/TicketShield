@@ -44,6 +44,11 @@ public class CreateUserBankAccountCommandHandler : IRequestHandler<CreateUserBan
             throw new BadRequestException("Bank account number is required.");
         }
 
+        if (!BankAccountNumberRule.IsValid(request.BankAccountNumber))
+        {
+            throw new BadRequestException(BankAccountNumberRule.Message);
+        }
+
         if (string.IsNullOrWhiteSpace(request.AccountHolderName))
         {
             throw new BadRequestException("Account holder name is required.");

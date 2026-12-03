@@ -46,6 +46,12 @@ public class SetDefaultUserBankAccountCommandHandler : IRequestHandler<SetDefaul
         // Idempotent: If account is already Default, no update needed
         if (!targetAccount.IsDefault)
         {
+            // The default account is the payout account: an old account saved before BR-E04 cannot become it.
+            if (!BankAccountNumberRule.IsValid(targetAccount.BankAccountNumber))
+            {
+                throw new BadRequestException(BankAccountNumberRule.Message);
+            }
+
             foreach (var account in userAccounts)
             {
                 account.IsDefault = false;

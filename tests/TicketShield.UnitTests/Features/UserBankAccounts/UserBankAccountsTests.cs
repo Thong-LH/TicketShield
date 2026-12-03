@@ -258,13 +258,46 @@ public class UserBankAccountsTests
 
         for (int i = 1; i <= 5; i++)
         {
-            await handler.Handle(new CreateUserBankAccountCommand($"BANK{i}", $"ACC{i:D6}", "NGUYEN VAN SELLER BANK"), CancellationToken.None);
+            // BR-E04: account numbers are digits only, so the test accounts are too.
+            await handler.Handle(new CreateUserBankAccountCommand($"BANK{i}", $"100{i:D6}", "NGUYEN VAN SELLER BANK"), CancellationToken.None);
         }
 
         // Act & Assert (6th account attempt)
-        var sixthCommand = new CreateUserBankAccountCommand("BANK6", "ACC000006", "NGUYEN VAN SELLER BANK");
+        var sixthCommand = new CreateUserBankAccountCommand("BANK6", "100000006", "NGUYEN VAN SELLER BANK");
         var ex = await Assert.ThrowsAsync<BadRequestException>(() => handler.Handle(sixthCommand, CancellationToken.None));
         Assert.Contains("up to 5", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("12345")]                 // 5 digits: too short
+    [InlineData("12345678901234567890")]  // 20 digits: too long
+    [InlineData("ACC000001")]             // letters
+    [InlineData("0938-434102")]           // separators
+    public async Task CreateUserBankAccount_WithAccountNumberThatIsNot6To19Digits_IsRefusedAndNothingIsSaved(string accountNumber)
+    {
+        var (dbContext, testUser) = CreateInMemoryIdentityDbContext();
+        var handler = CreateHandler(dbContext, new MockCurrentUserService(testUser.Id));
+
+        var ex = await Assert.ThrowsAsync<BadRequestException>(() =>
+            handler.Handle(new CreateUserBankAccountCommand("MB", accountNumber, "NGUYEN VAN SELLER BANK"), CancellationToken.None));
+
+        Assert.Contains("INVALID_BANK_ACCOUNT_NUMBER", ex.Message);
+        Assert.Contains("6 to 19 digits", ex.Message);
+        Assert.Empty(dbContext.UserBankAccounts);
+    }
+
+    [Theory]
+    [InlineData("123456")]
+    [InlineData("1234567890123456789")]
+    public async Task CreateUserBankAccount_WithAccountNumberOf6To19Digits_IsSaved(string accountNumber)
+    {
+        var (dbContext, testUser) = CreateInMemoryIdentityDbContext();
+        var handler = CreateHandler(dbContext, new MockCurrentUserService(testUser.Id));
+
+        var result = await handler.Handle(new CreateUserBankAccountCommand("MB", accountNumber, "NGUYEN VAN SELLER BANK"), CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(accountNumber, dbContext.UserBankAccounts.Single().BankAccountNumber);
     }
 
     [Fact]
@@ -387,6 +420,31 @@ public class UserBankAccountsTests
         Assert.Equal(testUser.Id, publishedEvent.UserId);
         Assert.Equal("VCB", publishedEvent.BankCode);
         Assert.Equal("1011121314", publishedEvent.AccountNumber);
+    }
+
+    [Fact]
+    public async Task SetDefaultUserBankAccount_OldAccountWithInvalidNumber_CannotBecomeThePayoutAccount()
+    {
+        var (dbContext, testUser) = CreateInMemoryIdentityDbContext();
+        var currentUserService = new MockCurrentUserService(testUser.Id);
+        await CreateHandler(dbContext, currentUserService)
+            .Handle(new CreateUserBankAccountCommand("MB", "0938434102", "NGUYEN VAN SELLER BANK"), CancellationToken.None);
+        // Saved before BR-E04 existed.
+        var legacy = new TicketShield.Identity.Domain.Entities.UserBankAccount
+        {
+            Id = Guid.NewGuid(), UserId = testUser.Id, BankCode = "VCB", BankAccountNumber = "12345",
+            AccountHolderName = "NGUYEN VAN SELLER BANK", IsDefault = false, CreatedAt = DateTimeOffset.UtcNow
+        };
+        dbContext.UserBankAccounts.Add(legacy);
+        await dbContext.SaveChangesAsync();
+        var publish = new Mock<IPublishEndpoint>();
+
+        var ex = await Assert.ThrowsAsync<BadRequestException>(() =>
+            CreateSetDefaultHandler(dbContext, currentUserService, publish).Handle(new SetDefaultUserBankAccountCommand(legacy.Id), CancellationToken.None));
+
+        Assert.Contains("INVALID_BANK_ACCOUNT_NUMBER", ex.Message);
+        Assert.False(dbContext.UserBankAccounts.Single(a => a.Id == legacy.Id).IsDefault);
+        publish.Verify(p => p.Publish<IUserBankAccountLinkedEvent>(It.IsAny<IUserBankAccountLinkedEvent>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
