@@ -205,7 +205,8 @@ public sealed class OrderTransferCompleter
 
         foreach (var listing in listingsToTransfer)
         {
-            var issued = issuedTickets.First(t => t.ListingId == listing.Id);
+            // No ticket code or QR data here: the realtime hub has no auth, so the seller's group and the public
+            // listing group would receive the buyer's new ticket. The buyer reads it from My Tickets (signed in).
             var notificationPayload = new
             {
                 listingId = listing.Id,
@@ -214,9 +215,7 @@ public sealed class OrderTransferCompleter
                 paymentReference = escrow.PaymentReference ?? paymentReference,
                 escrowStatus = escrow.Status.ToString(),
                 listingStatus = listing.ListingStatus.ToString(),
-                totalBuyerPaid = escrow.TotalBuyerPaid,
-                newTicketCode = issued.NewCode,
-                qrCodeData = issued.QrCodeData
+                totalBuyerPaid = escrow.TotalBuyerPaid
             };
             await _paymentNotifier.NotifyPaymentApprovedAsync(listing.Id, notificationPayload, cancellationToken);
             await _paymentNotifier.NotifyOrderSettledAsync(listing.Id, notificationPayload, cancellationToken);

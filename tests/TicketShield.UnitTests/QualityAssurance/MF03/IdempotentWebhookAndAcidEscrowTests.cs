@@ -867,6 +867,21 @@ public class IdempotentWebhookAndAcidEscrowTests
         mockNotifier.Verify(n => n.NotifyOrderSettledAsync(listing.Id, It.IsAny<object>(), It.IsAny<CancellationToken>()), Times.Once);
         mockEmailService.Verify(e => e.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.AtLeastOnce);
 
+        // The realtime hub has no auth (the seller's group and the public listing group get these events),
+        // so no event may carry the buyer's new ticket code or QR data.
+        var realtimePayloads = mockNotifier.Invocations
+            .Where(i => i.Method.Name is nameof(IPaymentRealtimeNotifier.NotifyPaymentApprovedAsync)
+                or nameof(IPaymentRealtimeNotifier.NotifyOrderSettledAsync))
+            .Select(i => System.Text.Json.JsonSerializer.Serialize(i.Arguments[1]))
+            .ToList();
+        Assert.NotEmpty(realtimePayloads);
+        Assert.All(realtimePayloads, json =>
+        {
+            Assert.DoesNotContain("NEW-TCK-NOTIF-001", json);
+            Assert.DoesNotContain("newTicketCode", json);
+            Assert.DoesNotContain("qrCodeData", json);
+        });
+
         // Act 2: Webhook lần 2 trùng mã giao dịch
         var res2 = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
         Assert.True(res2.Success);
