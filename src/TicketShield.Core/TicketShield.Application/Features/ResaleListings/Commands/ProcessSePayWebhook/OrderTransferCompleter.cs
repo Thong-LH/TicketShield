@@ -233,6 +233,40 @@ public sealed class OrderTransferCompleter
         }
     }
 
+    /// <summary>
+    /// Splits what the buyer paid across the issued tickets by their resale prices. Rounded to whole VND; the
+    /// last ticket takes the rounding remainder so the shares always add up to the amount paid.
+    /// </summary>
+    public static IReadOnlyList<decimal> TicketShares(
+        decimal totalPaid,
+        IReadOnlyList<IssuedTicket> issuedTickets,
+        IReadOnlyList<ResaleListing> listings)
+    {
+        if (issuedTickets.Count <= 1)
+        {
+            return issuedTickets.Select(_ => totalPaid).ToList();
+        }
+
+        var prices = issuedTickets
+            .Select(t => listings.FirstOrDefault(l => l.Id == t.ListingId)?.ResalePrice ?? 0m)
+            .ToList();
+        var sum = prices.Sum();
+        var shares = new List<decimal>(issuedTickets.Count);
+        var given = 0m;
+        for (var i = 0; i < prices.Count; i++)
+        {
+            var share = i == prices.Count - 1
+                ? totalPaid - given
+                : sum > 0
+                    ? Math.Round(totalPaid * prices[i] / sum, MidpointRounding.AwayFromZero)
+                    : Math.Round(totalPaid / prices.Count, MidpointRounding.AwayFromZero);
+            shares.Add(share);
+            given += share;
+        }
+
+        return shares;
+    }
+
     private async Task TrySendLockEmailsAsync(
         EscrowTransaction escrow,
         IReadOnlyList<ResaleListing> soldListings,
@@ -252,6 +286,8 @@ public sealed class OrderTransferCompleter
                 : escrow.RecipientEmail;
 
             // Gửi MỘT email cho MỖI vé thật: mỗi vé có mã và QR riêng, không gộp chuỗi.
+            // Mỗi email ghi phần tiền của chính vé đó; cộng các email lại đúng bằng số đã trả (C5).
+            var shares = TicketShares(escrow.TotalBuyerPaid, issuedTickets, soldListings);
             for (var issuedIndex = 0; issuedIndex < issuedTickets.Count; issuedIndex++)
             {
                 var issued = issuedTickets[issuedIndex];
@@ -271,7 +307,7 @@ public sealed class OrderTransferCompleter
                     issued.NewCode,
                     qrImageUrlForEmail,
                     escrow.PaymentReference ?? string.Empty,
-                    escrow.TotalBuyerPaid);
+                    shares[issuedIndex]);
 
                 await _emailService.SendEmailAsync(
                     buyerTo,

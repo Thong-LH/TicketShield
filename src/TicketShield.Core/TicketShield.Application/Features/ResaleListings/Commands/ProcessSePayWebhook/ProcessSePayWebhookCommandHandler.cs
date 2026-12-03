@@ -434,6 +434,25 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
     public static string SellerTicketCodes(EscrowTransaction escrow, IReadOnlyList<ResaleListing> soldListings)
         => OrderTransferCompleter.SellerTicketCodes(escrow, soldListings);
 
+    /// <summary>
+    /// C5: the email names the amount received and the amount refunded, and they agree with what the refund
+    /// worker sends: the order amount (TotalBuyerPaid). Money sent above the order amount is not refunded
+    /// automatically (no ledger for unmatched money yet), so the email says so and how to get it back.
+    /// </summary>
+    public static string LatePaymentEmailHtml(string? buyerName, string? paymentReference, decimal received, decimal orderAmount)
+    {
+        var name = System.Net.WebUtility.HtmlEncode(buyerName ?? "there");
+        var reference = System.Net.WebUtility.HtmlEncode(paymentReference ?? string.Empty);
+        var extra = received - orderAmount;
+        var extraLine = extra > 0
+            ? $"<p>You sent {extra:N0} VNĐ more than the order amount. That extra is not part of this refund: reply to this email with your bank details and our team will return it.</p>"
+            : string.Empty;
+        return $"<p>Hello {name},</p>" +
+            $"<p>We received {received:N0} VNĐ for transaction {reference} after the 10-minute hold window expired, so the ticket was not reserved for you.</p>" +
+            $"<p>We are refunding the full order amount, {orderAmount:N0} VNĐ. You will get another email when the refund is sent.</p>" +
+            extraLine;
+    }
+
     private async Task TrySendLatePaymentEmailAsync(EscrowTransaction escrow, decimal transferAmount, CancellationToken cancellationToken)
     {
         if (_emailService is null)
@@ -449,7 +468,7 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
             await _emailService.SendEmailAsync(
                 buyerTo,
                 "TicketShield — Late payment received, refund in progress",
-                $"<p>Hello {escrow.Buyer.FullName},</p><p>Your payment of {transferAmount:N0} VNĐ was received after the 10-minute hold window expired. Transaction {escrow.PaymentReference} has been queued for a full refund. The ticket has been returned to the marketplace.</p>",
+                LatePaymentEmailHtml(escrow.Buyer.FullName, escrow.PaymentReference, transferAmount, escrow.TotalBuyerPaid),
                 cancellationToken);
         }
         catch (Exception ex)
