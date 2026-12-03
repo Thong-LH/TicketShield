@@ -12,6 +12,7 @@ public sealed class ResaleStore(DbContextOptions<ResaleStore> options) : DbConte
 {
     public DbSet<ResaleRow> Records => Set<ResaleRow>();
     public DbSet<MockTicket> Tickets => Set<MockTicket>();
+    public DbSet<MockOtp> MockOtps => Set<MockOtp>();
     protected override void OnModelCreating(ModelBuilder model)
     {
         model.Entity<ResaleRow>(e => { e.ToTable("organizer_resale_records"); e.HasKey(x => x.Id); e.Property(x => x.Json).HasColumnType("jsonb"); });
@@ -20,6 +21,12 @@ public sealed class ResaleStore(DbContextOptions<ResaleStore> options) : DbConte
             foreach (var p in e.Metadata.GetProperties())
                 p.SetColumnName(System.Text.RegularExpressions.Regex.Replace(p.Name, "([a-z0-9])([A-Z])", "$1_$2").ToLowerInvariant());
             e.Property(x => x.OriginalPrice).HasPrecision(15, 2);
+        });
+        model.Entity<MockOtp>(e => {
+            e.ToTable("mock_otps", t => t.ExcludeFromMigrations());
+            e.HasKey(x => x.Id);
+            foreach (var p in e.Metadata.GetProperties())
+                p.SetColumnName(System.Text.RegularExpressions.Regex.Replace(p.Name, "([a-z0-9])([A-Z])", "$1_$2").ToLowerInvariant());
         });
     }
     public async Task<T?> Read<T>(string id, CancellationToken ct) where T : class

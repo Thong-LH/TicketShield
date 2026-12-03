@@ -47,6 +47,28 @@ public sealed class OtpVerificationTests(ResaleFixture f) : IClassFixture<Resale
     }
 
     [Fact]
+    public async Task Parallel_requests_for_two_tickets_each_create_one_monitor_entry_and_email()
+    {
+        var firstTicket = await f.Ticket();
+        var secondTicket = await f.Ticket();
+        var tickets = new[] { firstTicket, secondTicket };
+
+        var results = await Task.WhenAll(tickets.Select(ticket =>
+            f.Post("api/ticket-verifications", new { ticketCode = ticket }, seller: ResaleFixture.OtherSeller)));
+
+        Assert.All(results, result => Assert.Equal(HttpStatusCode.OK, result.Status));
+        Assert.NotEqual(results[0].Body.GetProperty("data").GetProperty("verificationId").GetString(),
+            results[1].Body.GetProperty("data").GetProperty("verificationId").GetString());
+        foreach (var ticket in tickets)
+        {
+            var monitorEntries = await f.Sql(f.Database.MockConnection,
+                "SELECT count(*) FROM mock_otps WHERE ticket_code=@code", ("code", ticket));
+            Assert.Equal(1L, Assert.IsType<long>(monitorEntries));
+            Assert.Single(f.Mail.Messages, mail => mail.Body.Contains(ticket, StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
     public async Task Correct_otp_verifies_the_ticket_and_locks_it_at_the_organizer()
     {
         var ticket = await f.Ticket(price: 2_500_000m);
@@ -59,6 +81,8 @@ public sealed class OtpVerificationTests(ResaleFixture f) : IClassFixture<Resale
         Assert.Equal("Verified", data.GetProperty("status").GetString());
         Assert.Equal(2_500_000L, data.GetProperty("originalPrice").GetInt64());
         Assert.Equal("LOCKED_FOR_RESALE", await OrganizerTicketStatus(ticket));
+        Assert.Equal(true, await f.Sql(f.Database.MockConnection,
+            "SELECT is_used FROM mock_otps WHERE ticket_code=@code", ("code", ticket)));
     }
 
     [Fact]
