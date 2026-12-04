@@ -67,12 +67,17 @@ public class CancelEventCommandHandler : IRequestHandler<CancelEventCommand, Api
         var orders = await _db.EscrowTransactions.AsNoTracking()
             .Where(e => e.Listing.EventId == ev.Id &&
                         (e.Status == EscrowStatus.Pending || HeldMoney.Contains(e.Status) || SellerPaid.Contains(e.Status)))
-            .Select(e => new { e.Id, e.Status })
+            .Select(e => new { e.Id, e.PaymentReference })
             .ToListAsync(cancellationToken);
 
         foreach (var order in orders)
         {
-            if (order.Status == EscrowStatus.Pending)
+            // Wait for an in-flight payment/review, then classify its committed state, not the
+            // snapshot taken before the organizer answered. The webhook holds this same lock.
+            await using var orderLock = await _db.AcquireResourceLockAsync("sepay:order:" + order.PaymentReference, cancellationToken);
+            var status = await _db.EscrowTransactions.AsNoTracking()
+                .Where(e => e.Id == order.Id).Select(e => e.Status).SingleAsync(cancellationToken);
+            if (status == EscrowStatus.Pending)
             {
                 // A hold waiting for payment: money arriving later is refunded (BR-E07).
                 response.CancelledHolds += await _db.EscrowTransactions
@@ -104,7 +109,7 @@ public class CancelEventCommandHandler : IRequestHandler<CancelEventCommand, Api
         var listings = await _db.ResaleListings
             .Where(l => l.EventId == ev.Id &&
                         (l.ListingStatus == ListingStatus.Verified || l.ListingStatus == ListingStatus.Transacting ||
-                         l.ListingStatus == ListingStatus.Draft))
+                         l.ListingStatus == ListingStatus.Draft || l.ListingStatus == ListingStatus.Cancelled))
             .ToListAsync(cancellationToken);
         var listingIds = listings.Select(l => l.Id).ToList();
         var stillSold = await _db.EscrowTransactionListings
@@ -112,13 +117,14 @@ public class CancelEventCommandHandler : IRequestHandler<CancelEventCommand, Api
             .Select(link => link.ListingId)
             .ToListAsync(cancellationToken);
         var toUnlist = listings.Where(l => !stillSold.Contains(l.Id)).ToList();
+        var newlyUnlisted = toUnlist.Where(l => l.ListingStatus != ListingStatus.Cancelled).ToList();
         foreach (var listing in toUnlist)
         {
             listing.ListingStatus = ListingStatus.Cancelled;
             listing.UpdatedAt = now;
         }
         await _db.SaveChangesAsync(cancellationToken);
-        response.UnlistedListings = toUnlist.Count;
+        response.UnlistedListings = newlyUnlisted.Count;
 
         if (_verification != null)
         {
@@ -128,7 +134,7 @@ public class CancelEventCommandHandler : IRequestHandler<CancelEventCommand, Api
                 {
                     await _verification.CancelByListingId(listing.SellerId.ToString("D"), listing.Id, listing.Id.ToString("D"), cancellationToken);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     _logger?.LogWarning(ex, "Organizer did not unlock ticket {Code} of cancelled event {EventId}.", listing.OriginalTicketCode, ev.Id);
                     response.OrganizerFailures.Add(listing.OriginalTicketCode);
@@ -136,7 +142,7 @@ public class CancelEventCommandHandler : IRequestHandler<CancelEventCommand, Api
             }
         }
 
-        await NotifyAsync(ev, reason, response, toUnlist, cancellationToken);
+        await NotifyAsync(ev, reason, response, newlyUnlisted, cancellationToken);
         _logger?.LogWarning(
             "Event {EventId} cancelled ({Source}): {Unlisted} listings unlisted, {Holds} holds cancelled, {Refunded} orders refunded, {PaidOut} paid-out orders need an admin.",
             ev.Id, request.Source, response.UnlistedListings, response.CancelledHolds, response.RefundedOrders.Count, response.PaidOutOrders.Count);

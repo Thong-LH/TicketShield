@@ -223,7 +223,8 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
             ? bankTime
             : now;
         var orderListingIds = await OrderListingIdsAsync(escrow, cancellationToken);
-        var listingUnavailable =
+        var eventCancelled = string.Equals(escrow.Listing.Event?.Status, "CANCELLED", StringComparison.OrdinalIgnoreCase);
+        var listingUnavailable = eventCancelled ||
             escrow.Listing.ListingStatus == ListingStatus.Sold ||
             escrow.Listing.ListingStatus == ListingStatus.Cancelled ||
             escrow.Listing.ListingStatus == ListingStatus.Expired;
@@ -262,7 +263,8 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
             var cutoff = await CutoffAsync(cancellationToken);
             var pastResaleCutoff = escrow.Listing.Event != null &&
                 escrow.Listing.Event.EventStartAt - cutoff <= now;
-            var newStatus = pastResaleCutoff ? ListingStatus.Expired : ListingStatus.Verified;
+            var newStatus = eventCancelled ? ListingStatus.Cancelled :
+                pastResaleCutoff ? ListingStatus.Expired : ListingStatus.Verified;
 
             var affectedListingIds = new List<Guid>();
             if (pendingHold)

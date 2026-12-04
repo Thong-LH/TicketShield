@@ -44,9 +44,11 @@ public class AntiBotScoringService : IAntiBotScoringService, IDisposable
         _inputNameV2 = _options.ModelV2InputNodeName;
         _outputNameV2 = _options.ModelV2OutputNodeName;
 
-        var sessionOptions = new Microsoft.ML.OnnxRuntime.SessionOptions
+        using var sessionOptions = new Microsoft.ML.OnnxRuntime.SessionOptions
         {
-            IntraOpNumThreads = Environment.ProcessorCount,
+            // Evaluate one small feature vector on the calling thread instead
+            // of creating a CPU-wide worker pool for each model session.
+            IntraOpNumThreads = 1,
             ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL
         };

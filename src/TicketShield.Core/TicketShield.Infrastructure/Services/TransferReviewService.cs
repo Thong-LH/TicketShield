@@ -75,6 +75,9 @@ public sealed class TransferReviewService : ITransferReviewService
 
     public async Task<TransferReviewOutcome> ReviewAsync(Guid escrowId, CancellationToken ct)
     {
+        var reference = await _db.EscrowTransactions.AsNoTracking()
+            .Where(e => e.Id == escrowId).Select(e => e.PaymentReference).SingleOrDefaultAsync(ct);
+        await using var orderLock = await _db.AcquireResourceLockAsync("sepay:order:" + reference, ct);
         var escrow = await _db.EscrowTransactions
             .Include(e => e.Listing).ThenInclude(l => l.Event)
             .Include(e => e.Listing).ThenInclude(l => l.Tier)

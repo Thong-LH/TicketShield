@@ -343,7 +343,30 @@ public class TicketVerificationService : ITicketVerificationService
                 }
                 if (previous.State is "Rejected" or "Superseded")
                 {
-                    throw Error(previous.Error ?? "OPERATION_REJECTED");
+                    // Older event cancellations marked the listing Cancelled before calling Cancel,
+                    // so the local Verified-only guard rejected this operation before any organizer call.
+                    // Allow that exact failure to resume after the event has been cancelled.
+                    var canResume = kind == "Cancel" && previous.State == "Rejected" &&
+                        previous.Error == "LISTING_NOT_CANCELLABLE";
+                    if (!canResume)
+                    {
+                        throw Error(previous.Error ?? "OPERATION_REJECTED");
+                    }
+                    var retrySession = await Owned(seller, previous.SessionId, ct);
+                    if (retrySession.State != "Published" || retrySession.PendingOperationId != null ||
+                        !await _db.ResaleListings.AnyAsync(l => l.Id == retrySession.ListingId &&
+                            l.ListingStatus == ListingStatus.Cancelled && l.Event.Status == "CANCELLED", ct))
+                    {
+                        throw Error(previous.Error ?? "OPERATION_REJECTED");
+                    }
+                    previous.State = "Pending";
+                    previous.Error = null;
+                    previous.NextAttemptAt = _clock.GetUtcNow().Add(InFlightGrace);
+                    retrySession.State = "CancelPending";
+                    retrySession.PendingOperationId = key;
+                    await Put(key, previous, ct);
+                    await Put(SessionKey(retrySession.Id), retrySession, ct);
+                    return (retrySession, previous);
                 }
                 return (await Owned(seller, previous.SessionId, ct), previous);
             }
@@ -1063,7 +1086,8 @@ public class TicketVerificationService : ITicketVerificationService
                     }
 
                     var cancellable = await _db.ResaleListings
-                        .AnyAsync(l => l.Id == s.ListingId && l.ListingStatus == ListingStatus.Verified, ct);
+                        .AnyAsync(l => l.Id == s.ListingId && (l.ListingStatus == ListingStatus.Verified ||
+                            (l.ListingStatus == ListingStatus.Cancelled && l.Event.Status == "CANCELLED")), ct);
 
                     if (!cancellable)
                     {
@@ -1112,7 +1136,8 @@ public class TicketVerificationService : ITicketVerificationService
                 {
                     var now = _clock.GetUtcNow();
                     var listing = await _db.ResaleListings
-                        .FirstOrDefaultAsync(l => l.Id == fresh.ListingId && l.ListingStatus == ListingStatus.Verified, ct);
+                        .FirstOrDefaultAsync(l => l.Id == fresh.ListingId && (l.ListingStatus == ListingStatus.Verified ||
+                            (l.ListingStatus == ListingStatus.Cancelled && l.Event.Status == "CANCELLED")), ct);
 
                     if (listing is null)
                     {
@@ -1238,6 +1263,12 @@ public class TicketVerificationService : ITicketVerificationService
         var index = await Read<ListingIndex>(ListingIndexKey(listingId), ct);
         if (index is not null && index.Seller == seller)
         {
+            // A repeated event-cancellation request also revisits listings already unlocked.
+            var session = await Owned(seller, index.VerificationId, ct);
+            if (session.State == "Closed")
+            {
+                return;
+            }
             await Cancel(seller, index.VerificationId, key, ct);
             return;
         }

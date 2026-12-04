@@ -58,9 +58,11 @@ public class AntiBotScoringService : IAntiBotScoringService, IDisposable
 
         if (File.Exists(resolvedPath))
         {
-            var sessionOptions = new Microsoft.ML.OnnxRuntime.SessionOptions
+            using var sessionOptions = new Microsoft.ML.OnnxRuntime.SessionOptions
             {
-                IntraOpNumThreads = Environment.ProcessorCount,
+                // Single-row tree inference is too small to amortize a CPU-wide
+                // worker pool. Multiple sessions otherwise contend and spin.
+                IntraOpNumThreads = 1,
                 ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
                 GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL
             };
