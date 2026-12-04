@@ -13,6 +13,7 @@ public static class MyDisputeProgressMapper
 {
     public const string StepSubmitted = "SUBMITTED";
     public const string StepGateLogCheck = "GATE_LOG_CHECK";
+    public const string StepOrganizerReview = "ORGANIZER_REVIEW";
     public const string StepResolved = "RESOLVED";
 
     public const string StateDone = "DONE";
@@ -21,8 +22,10 @@ public static class MyDisputeProgressMapper
     public const string StateSkipped = "SKIPPED";
 
     public const string BuyerRefundedMessage = "Your dispute was accepted. See the refund amount below.";
+    public const string BuyerResolvedByOrganizerMessage = "Your dispute has been resolved with the event organizer. See the resolution note below.";
     public const string BuyerRejectedMessage = "Your dispute had insufficient grounds for a refund. Payment has been released to the seller.";
     public const string SellerRefundedMessage = "The buyer's dispute was accepted.";
+    public const string SellerResolvedByOrganizerMessage = "The dispute was resolved with the event organizer. Ticket sale proceeds will be transferred to you.";
     public const string SellerRejectedMessage = "The buyer's dispute was rejected. Ticket sale proceeds will be transferred to you.";
 
     // Cần dispute đã nạp Escrow và Escrow.PayoutTransaction.
@@ -44,10 +47,13 @@ public static class MyDisputeProgressMapper
             Outcome = resolution switch
             {
                 DisputeResolution.RefundBuyer => "REFUND_BUYER",
-                DisputeResolution.ReleaseSeller => "RELEASE_SELLER",
+                DisputeResolution.ReleaseSeller => dispute.Status == DisputeStatus.Resolved ? "RESOLVED_BY_ORGANIZER" : "RELEASE_SELLER",
                 _ => null
             },
-            ResolutionMessage = BuildMessage(resolution, viewer),
+            ResolutionMessage = BuildMessage(dispute.Status, resolution, viewer),
+            ResolutionNote = decided ? dispute.AdminNotes : null,
+            OrganizerReviewStatus = dispute.OrganizerReviewStatus,
+            OrganizerResponseNote = decided ? dispute.OrganizerResponseNote : null,
             Money = BuildMoney(dispute, resolution, viewer)
         };
     }
@@ -78,21 +84,36 @@ public static class MyDisputeProgressMapper
             resolved.State = harvested ? StateCurrent : StatePending;
         }
 
-        return new List<DisputeTimelineStepDto>
+        var steps = new List<DisputeTimelineStepDto>
         {
             new() { Step = StepSubmitted, State = StateDone, At = dispute.CreatedAt },
             gateLog,
-            resolved
         };
+
+        if (!string.IsNullOrWhiteSpace(dispute.OrganizerReviewStatus))
+        {
+            var responded = dispute.OrganizerRespondedAt.HasValue;
+            steps.Add(new DisputeTimelineStepDto
+            {
+                Step = StepOrganizerReview,
+                State = responded ? StateDone : (decided ? StateSkipped : StateCurrent),
+                At = responded ? dispute.OrganizerRespondedAt : dispute.OrganizerForwardedAt,
+            });
+        }
+
+        steps.Add(resolved);
+        return steps;
     }
 
-    private static string? BuildMessage(DisputeResolution? resolution, DisputeViewerRole viewer) =>
-        (resolution, viewer) switch
+    private static string? BuildMessage(DisputeStatus status, DisputeResolution? resolution, DisputeViewerRole viewer) =>
+        (status, resolution, viewer) switch
         {
-            (DisputeResolution.RefundBuyer, DisputeViewerRole.Buyer) => BuyerRefundedMessage,
-            (DisputeResolution.ReleaseSeller, DisputeViewerRole.Buyer) => BuyerRejectedMessage,
-            (DisputeResolution.RefundBuyer, DisputeViewerRole.Seller) => SellerRefundedMessage,
-            (DisputeResolution.ReleaseSeller, DisputeViewerRole.Seller) => SellerRejectedMessage,
+            (_, DisputeResolution.RefundBuyer, DisputeViewerRole.Buyer) => BuyerRefundedMessage,
+            (DisputeStatus.Resolved, DisputeResolution.ReleaseSeller, DisputeViewerRole.Buyer) => BuyerResolvedByOrganizerMessage,
+            (_, DisputeResolution.ReleaseSeller, DisputeViewerRole.Buyer) => BuyerRejectedMessage,
+            (_, DisputeResolution.RefundBuyer, DisputeViewerRole.Seller) => SellerRefundedMessage,
+            (DisputeStatus.Resolved, DisputeResolution.ReleaseSeller, DisputeViewerRole.Seller) => SellerResolvedByOrganizerMessage,
+            (_, DisputeResolution.ReleaseSeller, DisputeViewerRole.Seller) => SellerRejectedMessage,
             _ => null
         };
 

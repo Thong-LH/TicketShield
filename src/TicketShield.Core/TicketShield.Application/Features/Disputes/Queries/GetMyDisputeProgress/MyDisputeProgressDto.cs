@@ -16,6 +16,9 @@ public class MyDisputeProgressDto
     public List<DisputeTimelineStepDto> Timeline { get; set; } = new();
     public string? Outcome { get; set; }
     public string? ResolutionMessage { get; set; }
+    public string? ResolutionNote { get; set; }
+    public string? OrganizerReviewStatus { get; set; }
+    public string? OrganizerResponseNote { get; set; }
     public DisputeMoneyDto? Money { get; set; }
 }
 

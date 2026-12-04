@@ -4,6 +4,7 @@ using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Disputes.Commands.AddDisputeEvidence;
 using TicketShield.Application.Features.Disputes.Commands.CreateDispute;
 using TicketShield.Application.Features.Disputes.Commands.ResolveDispute;
+using TicketShield.Application.Features.Disputes.OrganizerReview;
 using TicketShield.Application.Features.Disputes.Queries.GetDisputeEvidenceFile;
 using TicketShield.Application.Features.Disputes.Queries.GetDisputeRecommendation;
 using TicketShield.Application.Features.Disputes.Queries.GetMyDisputeProgress;
@@ -102,6 +103,36 @@ public class DisputesController : ApiControllerBase
     public async Task<IActionResult> GetMyDisputeProgress(Guid id, CancellationToken cancellationToken)
     {
         var result = await Mediator.Send(new GetMyDisputeProgressQuery { DisputeId = id }, cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpPost("{id:guid}/forward-organizer")]
+    [Authorize(Roles = "Admin,Cskh,Moderator")]
+    [ProducesResponseType(typeof(ApiResponse<OrganizerDisputeItemDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> ForwardToOrganizer(Guid id, [FromBody] ForwardDisputeToOrganizerCommand? body, CancellationToken cancellationToken)
+    {
+        var command = body ?? new ForwardDisputeToOrganizerCommand();
+        command.DisputeId = id;
+        var result = await Mediator.Send(command, cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpGet("organizer-queue")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<List<OrganizerDisputeItemDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetOrganizerQueue(CancellationToken cancellationToken)
+    {
+        var result = await Mediator.Send(new GetOrganizerDisputesQuery(), cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpPost("{id:guid}/organizer-response")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<OrganizerDisputeItemDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> SubmitOrganizerResponse(Guid id, [FromBody] SubmitOrganizerDisputeResponseCommand command, CancellationToken cancellationToken)
+    {
+        command.DisputeId = id;
+        var result = await Mediator.Send(command, cancellationToken);
         return Ok(result);
     }
 

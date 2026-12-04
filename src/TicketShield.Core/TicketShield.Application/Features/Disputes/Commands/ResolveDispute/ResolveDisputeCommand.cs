@@ -6,7 +6,9 @@ namespace TicketShield.Application.Features.Disputes.Commands.ResolveDispute;
 public enum DisputeDecision
 {
     Approve,
-    Reject
+    Reject,
+    /// <summary>Organizer resolved the issue for the buyer (no refund needed; release payout to seller).</summary>
+    ResolveReleaseSeller
 }
 
 public class ResolveDisputeCommand : IRequest<ApiResponse<ResolveDisputeResponse>>

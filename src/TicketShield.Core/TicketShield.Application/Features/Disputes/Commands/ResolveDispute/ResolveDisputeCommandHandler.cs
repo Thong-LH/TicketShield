@@ -9,6 +9,7 @@ using TicketShield.Application.Common.Models;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
+using TicketShield.Application.Features.Disputes.OrganizerReview;
 using TicketShield.Contracts.Organizer.V1;
 
 namespace TicketShield.Application.Features.Disputes.Commands.ResolveDispute;
@@ -101,6 +102,12 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
             throw new BusinessRuleViolationException("This dispute has already been resolved.");
         }
 
+        if (!resolverInfo.IsSystem && !OrganizerReviewStatuses.IsValidResponse(dispute.OrganizerReviewStatus))
+        {
+            throw new BusinessRuleViolationException(
+                "Please forward this dispute to the event organizer and wait for their response before submitting a final verdict.");
+        }
+
         var decision = request.Decision ?? throw new BusinessRuleViolationException("Invalid decision.");
         if (decision == DisputeDecision.Approve)
         {
@@ -125,7 +132,7 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
                 throw new BusinessRuleViolationException("Buyer has not linked a bank account to receive the refund.");
             }
         }
-        else if (decision == DisputeDecision.Reject)
+        else if (decision is DisputeDecision.Reject or DisputeDecision.ResolveReleaseSeller)
         {
             if (dispute.Escrow.Seller == null)
             {
@@ -333,7 +340,9 @@ public class ResolveDisputeCommandHandler : IRequestHandler<ResolveDisputeComman
         }
         else
         {
-            dispute.Status = DisputeStatus.Rejected;
+            dispute.Status = decision == DisputeDecision.ResolveReleaseSeller
+                ? DisputeStatus.Resolved
+                : DisputeStatus.Rejected;
             dispute.Resolution = DisputeResolution.ReleaseSeller;
             dispute.RefundAmount = 0;
             await AddPayoutAsync(dispute.Escrow, now, cancellationToken);

@@ -27,6 +27,11 @@ public class DisputeListItemDto
     public string? DisputedTicketCode { get; set; }
     public string? AdminNotes { get; set; }
     public string? Recommendation { get; set; }
+    public string? OrganizerReviewStatus { get; set; }
+    public DateTimeOffset? OrganizerForwardedAt { get; set; }
+    public string? OrganizerForwardNote { get; set; }
+    public DateTimeOffset? OrganizerRespondedAt { get; set; }
+    public string? OrganizerResponseNote { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? ResolvedAt { get; set; }
     /// <summary>BR-D06: nobody decided within 72 hours, so the system decided.</summary>
