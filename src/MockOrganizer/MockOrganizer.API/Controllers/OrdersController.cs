@@ -181,8 +181,41 @@ public class OrdersController(
             }
         }
 
-        // BE-PIPE-8.2.3: Anti-Bot Guard check với SLA 20ms và cơ chế Fail-Open tự động TRƯỚC KHI xử lý DB
-        var guardResult = await antiBotGuardService.EvaluateCheckoutGuardAsync(request, clientIp, ct);
+        // BE-PIPE-8.2.3: Anti-Bot Guard check với SLA 20ms và cơ chế Fail-Open tự động TRƯỚC KHI xử lý DB.
+        // Nếu request đã đi qua AntiBot Gateway và được đánh giá + xác thực (X-AntiBot-Verified: True),
+        // tái sử dụng kết quả của Gateway để tránh chấm điểm & ghi log analytics 2 lần.
+        var isVerifiedByGateway = HttpContext?.Request.Headers.TryGetValue("X-AntiBot-Verified", out var gatewayVerified) == true
+            && string.Equals(gatewayVerified, "True", StringComparison.OrdinalIgnoreCase);
+
+        AntiBotGuardResult guardResult;
+        if (isVerifiedByGateway)
+        {
+            var gatewayScore = HttpContext?.Request.Headers.TryGetValue("X-AntiBot-Score", out var scoreHeader) == true
+                && float.TryParse(scoreHeader, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedScore)
+                ? parsedScore
+                : 0.0f;
+
+            var gatewayLatencyMs = HttpContext?.Request.Headers.TryGetValue("X-AntiBot-Latency-Ms", out var latencyHeader) == true
+                && double.TryParse(latencyHeader, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedLatency)
+                ? parsedLatency
+                : 0.0;
+
+            var isCartChallengeFromGateway = isCart && HttpContext?.Request.Headers.ContainsKey("X-AntiBot-Cart-Challenge") == true;
+
+            guardResult = new AntiBotGuardResult
+            {
+                Decision = isCartChallengeFromGateway ? AntiBotDecision.Challenge : AntiBotDecision.Allow,
+                RiskScore = gatewayScore,
+                IsFailOpen = false,
+                ExecutionDurationMs = gatewayLatencyMs,
+                Vector = new BotRiskVector(),
+                Reason = "Evaluated by AntiBot Gateway"
+            };
+        }
+        else
+        {
+            guardResult = await antiBotGuardService.EvaluateCheckoutGuardAsync(request, clientIp, ct);
+        }
 
         // Tier 3: Block (RiskScore >= 0.75) -> Chặn ngay lập tức, ghi nhận +2 điểm vi phạm
         if (guardResult.Decision == AntiBotDecision.Block)

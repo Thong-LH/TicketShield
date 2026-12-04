@@ -711,22 +711,39 @@ public class AntiBotCheckoutGuardMiddleware(
             {
                 ReportDecisionToOrganizer(httpClientFactory, logger, sessionToken, buyerEmail, guardResult, telemetryContext);
 
+                var dynamicPolicy = policyService != null
+                    ? await policyService.GetPolicyAsync(context.RequestAborted)
+                    : null;
+                var preferredChallengeMode = string.IsNullOrWhiteSpace(dynamicPolicy?.ChallengeMode)
+                    ? "recaptcha"
+                    : dynamicPolicy.ChallengeMode;
+
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 await context.Response.WriteAsJsonAsync(new {
                     message = "Verification challenge required.", decision = "Challenge",
                     riskScore = guardResult.RiskScore, challengeRequired = true,
-                    challengeMode = "recaptcha", latencyMs = guardResult.ExecutionDurationMs
+                    challengeMode = preferredChallengeMode,
+                    preferredProvider = preferredChallengeMode,
+                    latencyMs = guardResult.ExecutionDurationMs
                 });
                 return;
             }
 
-            // 3. Allow -> Gắn header xác thực và chuyển tiếp trong suốt qua YARP sang MockOrganizer
+            // 3. Allow -> Ghi nhận 1 log Allow (chỉ cho request sạch không mang challengeToken tránh log đúp sau khi giải CAPTCHA),
+            // gắn header xác thực và chuyển tiếp trong suốt qua YARP sang MockOrganizer
+            if (string.IsNullOrWhiteSpace(challengeToken))
+            {
+                ReportDecisionToOrganizer(httpClientFactory, logger, sessionToken, buyerEmail, guardResult, telemetryContext);
+            }
+
             context.Request.Headers["X-AntiBot-Execution-Mode"] = guardResult.ExecutionMode.ToString();
             context.Request.Headers["X-AntiBot-Verified"] = "True";
-            context.Request.Headers["X-AntiBot-Score"] = guardResult.RiskScore.ToString("F4");
+            context.Request.Headers["X-AntiBot-Decision"] = guardResult.Decision.ToString();
+            context.Request.Headers["X-AntiBot-Score"] = guardResult.RiskScore.ToString("F4", System.Globalization.CultureInfo.InvariantCulture);
+            context.Request.Headers["X-AntiBot-Latency-Ms"] = guardResult.ExecutionDurationMs.ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
             if (guardResult.ShadowRiskScore.HasValue)
             {
-                context.Request.Headers["X-AntiBot-V2-Score"] = guardResult.ShadowRiskScore.Value.ToString("F4");
+                context.Request.Headers["X-AntiBot-V2-Score"] = guardResult.ShadowRiskScore.Value.ToString("F4", System.Globalization.CultureInfo.InvariantCulture);
             }
         }
 

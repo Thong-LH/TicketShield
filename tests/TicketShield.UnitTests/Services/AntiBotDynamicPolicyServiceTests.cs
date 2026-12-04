@@ -223,6 +223,73 @@ public class AntiBotDynamicPolicyServiceTests
         Assert.Equal(StatusCodes.Status403Forbidden, contextB.Response.StatusCode);
     }
 
+    [Fact]
+    public async Task GetPolicyAsync_ValidFullPolicyJsonInRedis_ReturnsAllDynamicFields()
+    {
+        // Arrange
+        var json = "{\"AllowThreshold\": 0.10, \"BlockThreshold\": 0.20, \"ChallengeMode\": \"turnstile\", \"MaxClockSkewSeconds\": 12}";
+        _dbMock.Setup(db => db.StringGetAsync(AntiBotDynamicPolicyService.PolicyRedisKey, It.IsAny<CommandFlags>()))
+            .ReturnsAsync((RedisValue)json);
+
+        var service = new AntiBotDynamicPolicyService(_muxMock.Object, _clock);
+
+        // Act
+        var policy = await service.GetPolicyAsync();
+
+        // Assert
+        Assert.Equal(0.10f, policy.AllowThreshold);
+        Assert.Equal(0.20f, policy.BlockThreshold);
+        Assert.Equal("turnstile", policy.ChallengeMode);
+        Assert.Equal(12, policy.MaxClockSkewSeconds);
+    }
+
+    [Fact]
+    public async Task AntiBotGuardService_AppliesDynamicBlockThresholdFromRedisPolicy()
+    {
+        // Arrange: Score 0.50 với ngưỡng mặc định (0.35 / 0.75) sẽ là Challenge,
+        // nhưng khi Organizer đặt Block >= 0.20 thì Gateway phải trả Block ngay lập tức.
+        var scoringMock = new Mock<IAntiBotScoringService>();
+        scoringMock.Setup(s => s.Evaluate(It.IsAny<BotRiskVector>()))
+            .Returns(new AntiBotScoreResponse { RiskScore = 0.50f, Decision = "Challenge", InferenceTimeMs = 1.2, Details = "ONNX v1" });
+        scoringMock.Setup(s => s.EvaluateV2(It.IsAny<BotRiskVectorV2>()))
+            .Returns(new AntiBotScoreResponse { RiskScore = 0.50f, Decision = "Challenge", InferenceTimeMs = 1.0, Details = "ONNX v2" });
+
+        var redisMock = new Mock<IAntiBotRedisService>();
+        redisMock.Setup(r => r.MeasureTelemetryAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RedisTelemetryResult(1.0f, 0.0f, 0.0f, 0.5, true));
+
+        var dynamicPolicyMock = new Mock<IAntiBotDynamicPolicyService>();
+        dynamicPolicyMock.Setup(p => p.GetPolicyAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AntiBotDynamicPolicy(0.10f, 0.20f, "recaptcha", 15));
+
+        var options = Microsoft.Extensions.Options.Options.Create(new AntiBotScoringOptions
+        {
+            AllowThreshold = 0.35f,
+            BlockThreshold = 0.75f,
+            ExecutionMode = AntiBotExecutionMode.Shadow
+        });
+
+        var guardService = new AntiBotGuardService(
+            _gatewayTokens,
+            redisMock.Object,
+            scoringMock.Object,
+            options,
+            NullLogger<AntiBotGuardService>.Instance,
+            clock: _clock,
+            policyService: dynamicPolicyMock.Object);
+
+        // Act
+        var result = await guardService.EvaluateCheckoutGuardAsync(new CheckoutTelemetryContext
+        {
+            BuyerEmail = "tester@ticketshield.vn",
+            ClientIp = "127.0.0.1"
+        });
+
+        // Assert
+        Assert.Equal(AntiBotDecision.Block, result.Decision);
+        Assert.Equal(0.50f, result.RiskScore);
+    }
+
     private static HttpContext CreateHttpContext(Guid tierId, string token, string nonce, long clientTimestamp)
     {
         var context = new DefaultHttpContext();
