@@ -48,6 +48,44 @@ public class TicketVerificationService : ITicketVerificationService
         _allowDevelopmentProfileSync = hostEnvironment.IsDevelopment();
     }
 
+    private static readonly EscrowStatus[] OpenPurchaseEscrowStatuses =
+    {
+        EscrowStatus.Locked,
+        EscrowStatus.Releasing,
+        EscrowStatus.Disputed,
+        EscrowStatus.RefundQueued,
+        EscrowStatus.TransferNeedsReview,
+    };
+
+    /// <summary>
+    /// Blocks reselling a purchased ticket while its purchase escrow is still in the settlement window
+    /// (not yet Released / paid out to the original seller).
+    /// </summary>
+    private async Task EnsureNotInPurchaseEscrowAsync(string? ticketCode, CancellationToken ct)
+    {
+        var normalized = ticketCode?.Trim();
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return;
+        }
+
+        var openEscrowCodes = await _db.EscrowTransactions.AsNoTracking()
+            .Where(e => OpenPurchaseEscrowStatuses.Contains(e.Status)
+                     && e.NewTicketCode != null
+                     && e.NewTicketCode.Contains(normalized))
+            .Select(e => e.NewTicketCode!)
+            .ToListAsync(ct);
+
+        var isInSettlement = openEscrowCodes.Any(raw =>
+            raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+               .Any(code => string.Equals(code, normalized, StringComparison.OrdinalIgnoreCase)));
+
+        if (isInSettlement)
+        {
+            throw Error("TICKET_IN_ESCROW_SETTLEMENT", 409);
+        }
+    }
+
     private static ResaleWorkflowException Error(string code, int status = 409) => new(code, status);
 
     /// <summary>How long a new operation belongs to the request that started it: up to three organizer calls.</summary>
@@ -403,6 +441,10 @@ public class TicketVerificationService : ITicketVerificationService
                 {
                     throw Error("TICKET_DISPUTED", 409);
                 }
+
+                // Do not allow reselling a newly purchased ticket while its purchase escrow is still in settlement
+                await EnsureNotInPurchaseEscrowAsync(ticket, ct);
+
                 session = new CoreSession
                 {
                     Id = Guid.NewGuid().ToString("D"),
@@ -887,6 +929,9 @@ public class TicketVerificationService : ITicketVerificationService
                 if (string.IsNullOrWhiteSpace(organizerStr)) organizerStr = _options.OrganizerId;
                 var organizer = Guid.TryParse(organizerStr, out var parsedOrg) ? parsedOrg : Guid.Parse(_options.OrganizerId);
                 var now = _clock.GetUtcNow();
+
+                // Re-check right before publishing in case verification started before or concurrently
+                await EnsureNotInPurchaseEscrowAsync(s.TicketCode, ct);
 
                 var eventAvailable = await _db.TicketTiers
                     .Where(t => t.Id == mapping.TierId
