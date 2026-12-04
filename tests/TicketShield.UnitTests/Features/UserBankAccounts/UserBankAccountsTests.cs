@@ -21,6 +21,23 @@ namespace TicketShield.UnitTests.Features.UserBankAccounts;
 
 public class UserBankAccountsTests
 {
+    [Theory]
+    [InlineData("abc123")]
+    [InlineData("123-456")]
+    [InlineData("１２３４５６")]
+    public async Task CreateUserBankAccount_NonNumericNumber_RejectsWithoutSavingOrPublishing(string number)
+    {
+        var (db, user) = CreateInMemoryIdentityDbContext();
+        var publisher = new Mock<IPublishEndpoint>(MockBehavior.Strict);
+        var handler = CreateHandler(db, new MockCurrentUserService(user.Id), publisher);
+
+        await Assert.ThrowsAsync<BadRequestException>(() => handler.Handle(
+            new CreateUserBankAccountCommand("MB", number, "QA TEST"), CancellationToken.None));
+
+        Assert.Empty(await db.UserBankAccounts.ToListAsync());
+        publisher.VerifyNoOtherCalls();
+    }
+
     [Fact]
     public async Task LookupAccountHolderName_WhenCredentialsAreMissing_FailsClosed()
     {
@@ -258,11 +275,11 @@ public class UserBankAccountsTests
 
         for (int i = 1; i <= 5; i++)
         {
-            await handler.Handle(new CreateUserBankAccountCommand($"BANK{i}", $"ACC{i:D6}", "NGUYEN VAN SELLER BANK"), CancellationToken.None);
+            await handler.Handle(new CreateUserBankAccountCommand($"BANK{i}", $"{i:D6}", "NGUYEN VAN SELLER BANK"), CancellationToken.None);
         }
 
         // Act & Assert (6th account attempt)
-        var sixthCommand = new CreateUserBankAccountCommand("BANK6", "ACC000006", "NGUYEN VAN SELLER BANK");
+        var sixthCommand = new CreateUserBankAccountCommand("BANK6", "000006", "NGUYEN VAN SELLER BANK");
         var ex = await Assert.ThrowsAsync<BadRequestException>(() => handler.Handle(sixthCommand, CancellationToken.None));
         Assert.Contains("up to 5", ex.Message, StringComparison.OrdinalIgnoreCase);
     }

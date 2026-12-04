@@ -44,6 +44,11 @@ public class CreateUserBankAccountCommandHandler : IRequestHandler<CreateUserBan
             throw new BadRequestException("Bank account number is required.");
         }
 
+        if (request.BankAccountNumber.Trim().Any(character => character < '0' || character > '9'))
+        {
+            throw new BadRequestException("Bank account number must contain digits only.");
+        }
+
         if (string.IsNullOrWhiteSpace(request.AccountHolderName))
         {
             throw new BadRequestException("Account holder name is required.");
