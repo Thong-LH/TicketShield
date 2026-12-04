@@ -91,6 +91,9 @@ public sealed class OrganizerResaleGrpcService(
 
     private async Task Quota(string key, int max, CancellationToken ct, bool increment = true)
     {
+        // A requester quota is shared by different verification sessions, even before its row exists.
+        var lockKey = ComputeLockKey("quota:" + key);
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({lockKey})", ct);
         var q = await db.Read<Quota>(key, ct) ?? new Quota { Since = Now };
         if (Now - q.Since >= TimeSpan.FromHours(1)) q = new Quota { Since = Now };
         if (q.Count >= max) throw Fail("OTP_RATE_LIMITED", StatusCode.ResourceExhausted);
@@ -167,6 +170,19 @@ public sealed class OrganizerResaleGrpcService(
         s.ResendAfter = Now.AddSeconds(options.ResendCooldownSeconds); s.Delivery = "Pending";
         return otp;
     }
+
+    private void RecordOtp(MockTicket ticket, SessionState session, string otp)
+    {
+        // Commit the monitor entry with the challenge; a rolled-back request must leave neither.
+        db.MockOtps.Add(new MockOtp
+        {
+            TicketCode = ticket.TicketCode,
+            OwnerEmail = ticket.OwnerEmail,
+            OtpCode = otp,
+            ExpiresAt = session.ExpiresAt,
+            CreatedAt = Now
+        });
+    }
     // Delivery is outside the DB transaction. An uncertain SMTP response is never labelled delivered.
     private async Task<ChallengeView> Deliver(ChallengeView result, string? recipient, string? ticketCode, string? otp, OperationContext op, OperationKind kind, CancellationToken ct)
     {
@@ -221,23 +237,7 @@ public sealed class OrganizerResaleGrpcService(
             await Quota("request-actor:" + op.RequesterRef, options.RequestsPerRequesterPerHour, ct);
             var s = new SessionState { Id = op.VerificationId, Caller = Caller, Requester = op.RequesterRef, TicketCode = ticket.TicketCode, OwnerRevision = Owner(ticket) };
             otp = Issue(s); recipient = ticket.OwnerEmail; ticketCode = ticket.TicketCode;
-            if (organizerDb != null)
-            {
-                try
-                {
-                    organizerDb.MockOtps.Add(new MockOtp
-                    {
-                        TicketCode = ticket.TicketCode,
-                        OwnerEmail = ticket.OwnerEmail,
-                        OtpCode = otp,
-                        ExpiresAt = s.ExpiresAt,
-                        IsUsed = false,
-                        CreatedAt = Now
-                    });
-                    await organizerDb.SaveChangesAsync(ct);
-                }
-                catch { }
-            }
+            RecordOtp(ticket, s, otp);
             await db.Put(SessionKey(s.Id), s, ct);
             return View(s);
         });
@@ -255,23 +255,7 @@ public sealed class OrganizerResaleGrpcService(
             var t = await Ticket(s.TicketCode, ct);
             if (t.Status != "VALID" || Owner(t) != s.OwnerRevision) throw Fail("TICKET_CHANGED");
             s.Resends++; otp = Issue(s); recipient = t.OwnerEmail; ticketCode = t.TicketCode;
-            if (organizerDb != null)
-            {
-                try
-                {
-                    organizerDb.MockOtps.Add(new MockOtp
-                    {
-                        TicketCode = t.TicketCode,
-                        OwnerEmail = t.OwnerEmail,
-                        OtpCode = otp,
-                        ExpiresAt = s.ExpiresAt,
-                        IsUsed = false,
-                        CreatedAt = Now
-                    });
-                    await organizerDb.SaveChangesAsync(ct);
-                }
-                catch { }
-            }
+            RecordOtp(t, s, otp);
             await db.Put(SessionKey(s.Id), s, ct); return View(s);
         });
         return await Deliver(result, recipient, ticketCode, otp, request.Operation, OperationKind.ResendOtp, context.CancellationToken);
@@ -315,22 +299,11 @@ public sealed class OrganizerResaleGrpcService(
                 ResaleLock = new LockReference { LockId = l.Id, Generation = l.Generation }, VerifiedAt = Timestamp.FromDateTimeOffset(Now)
             };
             s.ReceiptJson = JsonFormatter.Default.Format(receipt); s.LockId = l.Id; s.OtpVerifier = "";
-            if (organizerDb != null)
-            {
-                try
-                {
-                    var activeOtp = await organizerDb.MockOtps
-                        .Where(o => o.TicketCode == t.TicketCode && !o.IsUsed)
-                        .OrderByDescending(o => o.CreatedAt)
-                        .FirstOrDefaultAsync(ct);
-                    if (activeOtp != null)
-                    {
-                        activeOtp.IsUsed = true;
-                        await organizerDb.SaveChangesAsync(ct);
-                    }
-                }
-                catch { }
-            }
+            var activeOtp = await db.MockOtps
+                .Where(o => o.TicketCode == t.TicketCode && !o.IsUsed && o.ExpiresAt == s.ExpiresAt && o.OtpCode == request.Otp)
+                .OrderByDescending(o => o.CreatedAt)
+                .FirstOrDefaultAsync(ct);
+            if (activeOtp != null) activeOtp.IsUsed = true;
             await db.Put(SessionKey(s.Id), s, ct); await db.Put(LockKey(l.Id), l, ct); await db.Put("current:" + Hash(s.TicketCode), l, ct);
             return receipt;
         });
