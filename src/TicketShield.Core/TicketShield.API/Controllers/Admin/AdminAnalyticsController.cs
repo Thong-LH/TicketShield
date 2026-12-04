@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Admin.Analytics.Models;
+using TicketShield.Application.Features.Admin.Attention;
 using TicketShield.Application.Features.Admin.Analytics.Queries.GetAdminPlatformAnalytics;
 
 namespace TicketShield.API.Controllers.Admin;
@@ -29,6 +30,20 @@ public class AdminAnalyticsController : ApiControllerBase
         CancellationToken ct)
     {
         var result = await Mediator.Send(query, ct);
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Money waiting on something right now (disputes, unmatched money, failed payouts, transfer reviews, refunds,
+    /// sellers without a bank account), with how much and when the system acts by itself (BR-G07).
+    /// </summary>
+    [HttpGet("attention")]
+    [ProducesResponseType(typeof(ApiResponse<AdminAttentionDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> GetAttention(CancellationToken ct)
+    {
+        var result = await Mediator.Send(new GetAdminAttentionQuery(), ct);
         return Ok(result);
     }
 }

@@ -4,6 +4,7 @@ using TicketShield.Application.Common.Helpers;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Admin.Transactions.Models;
+using TicketShield.Application.Features.Disputes;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 
@@ -16,10 +17,12 @@ namespace TicketShield.Application.Features.Admin.Transactions.Queries.GetAdminT
 public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransactionsQuery, ApiResponse<AdminTransactionsResponseDto>>
 {
     private readonly ITicketShieldDbContext _dbContext;
+    private readonly TimeSpan _payoutRetryInterval;
 
-    public GetAdminTransactionsQueryHandler(ITicketShieldDbContext dbContext)
+    public GetAdminTransactionsQueryHandler(ITicketShieldDbContext dbContext, IPayoutRetrySchedule? payoutRetrySchedule = null)
     {
         _dbContext = dbContext;
+        _payoutRetryInterval = (payoutRetrySchedule ?? new DefaultPayoutRetrySchedule()).RetryInterval;
     }
 
     public async Task<ApiResponse<AdminTransactionsResponseDto>> Handle(GetAdminTransactionsQuery request, CancellationToken cancellationToken)
@@ -28,7 +31,18 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
         var size = request.Size > 0 ? request.Size : 20;
 
         // 1. Every filter the table applies. The summary cards and the table read the same rows (SCRUM-394).
-        var query = ApplyFilters(_dbContext.EscrowTransactions.AsNoTracking(), request);
+        //    The tab counts read every filter except the tab itself, so switching tabs does not move them.
+        var unstaged = ApplyFilters(_dbContext.EscrowTransactions.AsNoTracking(), request);
+        var query = request.Stage.HasValue ? unstaged.Where(MoneyStages.Filter(request.Stage.Value)) : unstaged;
+
+        var stageRows = await unstaged
+            .Select(e => new { e.Status, PayoutStatus = e.PayoutTransaction != null ? (PayoutStatus?)e.PayoutTransaction.Status : null })
+            .ToListAsync(cancellationToken);
+        var stageCounts = Enum.GetValues<MoneyStage>().ToDictionary(stage => stage.ToString(), _ => 0);
+        foreach (var row in stageRows)
+        {
+            stageCounts[MoneyStages.Of(row.Status, row.PayoutStatus).ToString()]++;
+        }
 
         // 2. Summary cards over the filtered rows, across all pages. The money of each order is split the same
         //    way as on the Admin Dashboard, so Inflow = Held in escrow + Paid out + Refunded + Net revenue.
@@ -113,7 +127,14 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
                 PayoutRetryCount = e.PayoutTransaction?.RetryCount ?? 0,
                 DisputeId = e.Dispute?.Id,
                 DisputeStatus = e.Dispute?.Status,
-                DisputeRefundAmount = e.Dispute?.Resolution == DisputeResolution.RefundBuyer ? e.Dispute.RefundAmount : null
+                DisputeRefundAmount = e.Dispute?.Resolution == DisputeResolution.RefundBuyer ? e.Dispute.RefundAmount : null,
+                Stage = MoneyStages.Of(e.Status, e.PayoutTransaction?.Status),
+                DisputeAutoDecideAt = e.Dispute != null && e.Dispute.Status == DisputeStatus.Open
+                    ? e.Dispute.CreatedAt.Add(DisputeAutoResolution.DecideAfter)
+                    : null,
+                PayoutNextRetryAt = e.PayoutTransaction?.Status == PayoutStatus.Failed
+                    ? e.PayoutTransaction.UpdatedAt.Add(_payoutRetryInterval)
+                    : null
             };
         }).ToList();
 
@@ -122,6 +143,7 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
         var result = new AdminTransactionsResponseDto
         {
             Transactions = paginatedList,
+            StageCounts = stageCounts,
             Summary = new AdminTransactionsSummaryDto
             {
                 TotalInflowAmount = totals.Inflow,
@@ -140,6 +162,11 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
 
     private static IQueryable<EscrowTransaction> ApplyFilters(IQueryable<EscrowTransaction> query, GetAdminTransactionsQuery request)
     {
+        if (request.EventId.HasValue)
+        {
+            query = query.Where(e => e.Listing != null && e.Listing.EventId == request.EventId.Value);
+        }
+
         // Lọc theo trạng thái Escrow
         if (request.Status.HasValue)
         {

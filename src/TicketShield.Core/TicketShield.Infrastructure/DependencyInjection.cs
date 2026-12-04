@@ -42,6 +42,7 @@ public static class DependencyInjection
         services.AddScoped<IEscrowPayoutSettler, Services.EscrowPayoutSettler>();
         services.AddScoped<IPayoutReportApplier, Services.PayoutReportApplier>();
         services.AddScoped<IPayoutRetryService, Services.PayoutRetryService>();
+        services.AddSingleton<IPayoutRetrySchedule, Services.ConfiguredPayoutRetrySchedule>();
         services.AddScoped<IAdminAlertService, Services.AdminAlertService>();
         services.AddDisputeEvidenceStore(configuration);
 

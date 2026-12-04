@@ -20,6 +20,12 @@ public class GetAdminTransactionsQuery : IRequest<ApiResponse<AdminTransactionsR
     public DateTimeOffset? FromDate { get; set; }
     public DateTimeOffset? ToDate { get; set; }
 
+    /// <summary>One admin tab: where the money of the order is. Null shows every order.</summary>
+    public TicketShield.Application.Common.Helpers.MoneyStage? Stage { get; set; }
+
+    /// <summary>Only the orders of one event.</summary>
+    public Guid? EventId { get; set; }
+
     public GetAdminTransactionsQuery() { }
 
     public GetAdminTransactionsQuery(

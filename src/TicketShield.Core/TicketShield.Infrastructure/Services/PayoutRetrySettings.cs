@@ -18,3 +18,14 @@ public static class PayoutRetrySettings
     public static bool WorkerEnabled(IConfiguration configuration)
         => configuration.GetValue<bool?>("Payouts:RetryWorkerEnabled") ?? true;
 }
+
+/// <summary>The retry interval from configuration, for the admin pages (when the next try happens).</summary>
+public sealed class ConfiguredPayoutRetrySchedule : TicketShield.Application.Common.Interfaces.IPayoutRetrySchedule
+{
+    public ConfiguredPayoutRetrySchedule(IConfiguration configuration)
+    {
+        RetryInterval = PayoutRetrySettings.RetryInterval(configuration);
+    }
+
+    public TimeSpan RetryInterval { get; }
+}

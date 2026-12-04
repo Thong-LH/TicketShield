@@ -116,5 +116,15 @@ public class AdminTransactionDto
     /// approved. Tells what a RefundQueued order is waiting to send back.
     /// </summary>
     public decimal? DisputeRefundAmount { get; set; }
+
+    /// <summary>Where the money of this order is (one admin tab per stage).</summary>
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public TicketShield.Application.Common.Helpers.MoneyStage Stage { get; set; }
+
+    /// <summary>BR-D06: when the open dispute is decided automatically (opened + 72 hours). Null when no open dispute.</summary>
+    public DateTimeOffset? DisputeAutoDecideAt { get; set; }
+
+    /// <summary>BR-E06: when the failed payout is asked for again. Null when the payout has not failed.</summary>
+    public DateTimeOffset? PayoutNextRetryAt { get; set; }
 }
 
