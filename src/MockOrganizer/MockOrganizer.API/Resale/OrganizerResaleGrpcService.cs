@@ -113,6 +113,8 @@ public sealed class OrganizerResaleGrpcService(
         var previous = await db.Read<OperationRecord>(key, ct);
         if (previous is not null)
         {
+            // BR-E08: Core was already told this operation did not happen, so it must never happen now.
+            if (previous.Fenced) throw Fail("OPERATION_FENCED");
             if (previous.Fingerprint != fingerprint) throw Fail("IDEMPOTENCY_CONFLICT", StatusCode.AlreadyExists);
             if (previous.Error is not null) throw Fail(previous.Error, (StatusCode)previous.Status);
             return JsonParser.Default.Parse<T>(previous.ResponseJson);
@@ -481,6 +483,86 @@ public sealed class OrganizerResaleGrpcService(
             else if (s.Caller != Caller || s.Requester != request.Operation.RequesterRef) throw Fail("VERIFICATION_ACCESS_DENIED", StatusCode.PermissionDenied);
             s.Closed = true; s.OtpVerifier = ""; await db.Put(SessionKey(s.Id), s, ct); return await ViewSession(s, ct);
         });
+    // BR-E08: the TransferOwnership record for an operation, read under the same lock TransferOwnership takes,
+    // so a request already being processed finishes first. A missing record is fenced before answering.
+    private async Task<(OperationRecord Record, bool JustFenced)> TransferRecordOrFence(OperationContext op, CancellationToken ct)
+    {
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({ComputeLockKey(op.VerificationId)})", ct);
+        var key = OpKey(OperationKind.TransferOwnership, op.OperationId);
+        var record = await db.Read<OperationRecord>(key, ct);
+        if (record is not null)
+        {
+            if (record.SessionId != op.VerificationId || record.Requester != op.RequesterRef)
+                throw Fail("OPERATION_ACCESS_DENIED", StatusCode.PermissionDenied);
+            return (record, false);
+        }
+        record = new OperationRecord {
+            Fingerprint = "", SessionId = op.VerificationId, Requester = op.RequesterRef, Fenced = true,
+            Error = "OPERATION_FENCED", Status = (int)StatusCode.FailedPrecondition
+        };
+        await db.Put(key, record, ct);
+        return (record, true);
+    }
+    public override async Task<TransferStatusView> GetTransferStatus(GetTransferStatusRequest request, ServerCallContext context)
+    {
+        Authenticate(context); Validate(request.Transfer);
+        var ct = context.CancellationToken;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var (record, _) = await TransferRecordOrFence(request.Transfer, ct);
+        var view = record.Fenced || record.Error is not null
+            ? new TransferStatusView { Status = TransferStatus.NotTransferred }
+            : new TransferStatusView {
+                Status = record.RevokedAt.HasValue ? TransferStatus.Revoked : TransferStatus.Transferred,
+                Transfer = JsonParser.Default.Parse<TransferOwnershipResponse>(record.ResponseJson) };
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return view;
+    }
+    public override async Task<RevokeTransferResponse> RevokeTransfer(RevokeTransferRequest request, ServerCallContext context)
+    {
+        Authenticate(context); Validate(request.Transfer); Uuid(request.LockId);
+        var ct = context.CancellationToken;
+        var op = request.Transfer;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var (record, _) = await TransferRecordOrFence(op, ct);
+        RevokeTransferResponse response;
+        if (record.Fenced || record.Error is not null)
+        {
+            response = new RevokeTransferResponse { Outcome = RevokeOutcome.NothingTransferred };
+        }
+        else if (record.RevokedAt.HasValue)
+        {
+            response = new RevokeTransferResponse { Outcome = RevokeOutcome.AlreadyRevoked, RevokedAt = Timestamp.FromDateTimeOffset(record.RevokedAt.Value) };
+        }
+        else
+        {
+            var transfer = JsonParser.Default.Parse<TransferOwnershipResponse>(record.ResponseJson);
+            var l = await db.Read<LockRecord>(LockKey(request.LockId), ct) ?? throw Fail("LOCK_NOT_FOUND", StatusCode.NotFound);
+            if (l.Caller != Caller || l.SessionId != op.VerificationId || l.Requester != op.RequesterRef)
+                throw Fail("LOCK_ACCESS_DENIED", StatusCode.PermissionDenied);
+            var newCode = transfer.NewTicket?.Ticket?.TicketCode;
+            if (!string.IsNullOrEmpty(newCode))
+            {
+                var issued = await Ticket(newCode, ct);
+                if (issued.Status == "USED") throw Fail("TICKET_ALREADY_USED");
+                if (issued.Status != "REVOKED") { issued.Status = "REVOKED"; issued.UpdatedAt = Now; }
+            }
+            // The seller's ticket goes back under the same lock, so the listing can be sold again.
+            var old = await Ticket(l.TicketCode, ct);
+            if (old.Status == "TRANSFERRED") { old.Status = "LOCKED_FOR_RESALE"; old.UpdatedAt = Now; }
+            l.ReleasedAt = null;
+            await db.Put(LockKey(l.Id), l, ct);
+            await db.Put("current:" + Hash(l.TicketCode), l, ct);
+            var s = await db.Read<SessionState>(SessionKey(op.VerificationId), ct);
+            if (s is not null) { s.Closed = false; await db.Put(SessionKey(s.Id), s, ct); }
+            record.RevokedAt = Now;
+            await db.Put(OpKey(OperationKind.TransferOwnership, op.OperationId), record, ct);
+            response = new RevokeTransferResponse { Outcome = RevokeOutcome.Revoked, RevokedAt = Timestamp.FromDateTimeOffset(Now) };
+        }
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return response;
+    }
     private async Task<T> Read<T>(VerificationReference v, ServerCallContext context, Func<Task<T>> action)
     {
         Authenticate(context); Validate(v);

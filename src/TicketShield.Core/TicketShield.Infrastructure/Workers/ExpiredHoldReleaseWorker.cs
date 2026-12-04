@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using TicketShield.Application.Common.Interfaces;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Enums;
 
 namespace TicketShield.Infrastructure.Workers;
@@ -58,6 +59,7 @@ public class ExpiredHoldReleaseWorker : BackgroundService
             ? await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct)
             : null;
         var now = DateTimeOffset.UtcNow;
+        var cutoff = await ResaleCutoff.GetAsync(scope.ServiceProvider.GetService<IEscrowBufferSettings>(), ct);
 
         // Find all expired pending escrows (both single-listing and bundle)
         var expiredEscrows = await dbContext.EscrowTransactions
@@ -104,8 +106,7 @@ public class ExpiredHoldReleaseWorker : BackgroundService
                     {
                         if (listing.ListingStatus == ListingStatus.Transacting)
                         {
-                            var pastResaleCutoff = listing.Event != null &&
-                                listing.Event.EventStartAt.AddHours(-2) <= now;
+                            var pastResaleCutoff = ResaleCutoff.IsPast(listing.Event?.EventStartAt, cutoff, now);
                             listing.ListingStatus = pastResaleCutoff
                                 ? ListingStatus.Expired
                                 : ListingStatus.Verified;
@@ -140,8 +141,7 @@ public class ExpiredHoldReleaseWorker : BackgroundService
 
                 if (listing.ListingStatus == ListingStatus.Transacting && !hasActiveHold && !hasBlockingEscrow)
                 {
-                    var pastResaleCutoff = listing.Event != null &&
-                        listing.Event.EventStartAt.AddHours(-2) <= now;
+                    var pastResaleCutoff = ResaleCutoff.IsPast(listing.Event?.EventStartAt, cutoff, now);
                     listing.ListingStatus = pastResaleCutoff
                         ? ListingStatus.Expired
                         : ListingStatus.Verified;

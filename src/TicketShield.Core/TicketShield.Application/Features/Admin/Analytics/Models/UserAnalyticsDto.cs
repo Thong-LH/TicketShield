@@ -12,7 +12,7 @@ public class UserAnalyticsDto
     public int TotalUsers { get; set; }
 
     /// <summary>
-    /// Tổng số người dùng đã từng mua vé (Unique Buyer).
+    /// Số người mua khác nhau có tiền đã vào sàn (đơn có tiền vào) trong khoảng lọc.
     /// </summary>
     public int TotalBuyers { get; set; }
 

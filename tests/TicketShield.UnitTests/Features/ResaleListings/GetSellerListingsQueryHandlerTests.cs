@@ -304,4 +304,115 @@ public class GetSellerListingsQueryHandlerTests
         var resale = Assert.Single(seller2Result.Data!);
         Assert.Null(resale.DisputeId);
     }
+
+    /// <summary>
+    /// C4 (cash-flow review 2/12): a 3-ticket combo at 600,000 each. Two tickets are sold in one order and linked to it;
+    /// the third is still on sale. The order shows money only on the two sold tickets.
+    /// </summary>
+    private static async Task<(TicketShieldDbContext db, ShadowUser seller, ResaleListing a, ResaleListing b, ResaleListing unsold, EscrowTransaction order)>
+        SeedCombo(EscrowStatus status, PayoutTransaction? payout = null, bool buffer = false)
+    {
+        var (db, seller, _) = CreateInMemoryDbContext();
+        var testEvent = await db.Events.FirstAsync();
+        var tier = await db.TicketTiers.FirstAsync();
+        var bundleId = Guid.NewGuid();
+        ResaleListing Listing(string code, ListingStatus listingStatus) => new()
+        {
+            Id = Guid.NewGuid(), EventId = testEvent.Id, TierId = tier.Id, SellerId = seller.Id, BundleId = bundleId,
+            OriginalTicketCode = code, ResalePrice = 600_000m, ListingStatus = listingStatus, CreatedAt = DateTimeOffset.UtcNow
+        };
+        var a = Listing("TCK-COMBO-A", ListingStatus.Sold);
+        var b = Listing("TCK-COMBO-B", ListingStatus.Sold);
+        var unsold = Listing("TCK-COMBO-C", ListingStatus.Verified);
+        var order = new EscrowTransaction
+        {
+            Id = Guid.NewGuid(), ListingId = a.Id, BundleId = bundleId, BuyerId = Guid.NewGuid(), SellerId = seller.Id,
+            Status = status, OriginalTicketPrice = 1_200_000m, NetSellerPayout = 1_140_000m, SellerFee = 60_000m,
+            BuyerFee = 60_000m, TotalBuyerPaid = 1_260_000m, InSettlementBuffer = buffer,
+            UnlockAt = DateTimeOffset.UtcNow.AddHours(5), CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.ResaleListings.AddRange(a, b, unsold);
+        db.EscrowTransactions.Add(order);
+        db.EscrowTransactionListings.AddRange(
+            new EscrowTransactionListing { Id = Guid.NewGuid(), EscrowId = order.Id, ListingId = a.Id },
+            new EscrowTransactionListing { Id = Guid.NewGuid(), EscrowId = order.Id, ListingId = b.Id });
+        if (payout != null)
+        {
+            payout.EscrowId = order.Id;
+            payout.SellerId = seller.Id;
+            db.PayoutTransactions.Add(payout);
+        }
+        await db.SaveChangesAsync();
+        return (db, seller, a, b, unsold, order);
+    }
+
+    private static async Task<List<SellerListingDto>> Listings(TicketShieldDbContext db, ShadowUser seller) =>
+        (await new GetSellerListingsQueryHandler(db, new MockCurrentUserService(seller.Id))
+            .Handle(new GetSellerListingsQuery(), CancellationToken.None)).Data!;
+
+    [Fact]
+    public async Task Unsold_combo_ticket_shows_no_money()
+    {
+        var (db, seller, a, b, unsold, _) = await SeedCombo(EscrowStatus.Locked, buffer: true);
+
+        var rows = await Listings(db, seller);
+
+        var open = rows.Single(r => r.ListingId == unsold.Id);
+        Assert.Null(open.EscrowStatus);
+        Assert.Null(open.NetSellerPayout);
+        Assert.Null(open.TotalBuyerPaid);
+        Assert.False(open.InSettlementBuffer);
+
+        var sold = rows.Single(r => r.ListingId == b.Id);
+        Assert.Equal(570_000m, sold.NetSellerPayout);
+        Assert.True(sold.InSettlementBuffer);
+        Assert.False(sold.PayoutRetrying);
+    }
+
+    [Fact]
+    public async Task Unpaid_hold_gives_a_status_but_no_money()
+    {
+        var (db, seller, a, _, _, _) = await SeedCombo(EscrowStatus.Pending);
+
+        var row = (await Listings(db, seller)).Single(r => r.ListingId == a.Id);
+
+        Assert.Equal(nameof(EscrowStatus.Pending), row.EscrowStatus);
+        Assert.Null(row.NetSellerPayout);
+        Assert.False(row.InSettlementBuffer);
+    }
+
+    [Fact]
+    public async Task Failed_payout_shows_retrying_with_the_reason_instead_of_a_countdown()
+    {
+        var payout = new PayoutTransaction
+        {
+            Id = Guid.NewGuid(), PayoutCode = "PO-TEST0001", Amount = 1_140_000m, Status = PayoutStatus.Failed,
+            LastErrorMessage = "Account number not found"
+        };
+        var (db, seller, a, _, _, _) = await SeedCombo(EscrowStatus.Locked, payout, buffer: true);
+
+        var row = (await Listings(db, seller)).Single(r => r.ListingId == a.Id);
+
+        Assert.True(row.PayoutRetrying);
+        Assert.Equal("Account number not found", row.PayoutErrorMessage);
+        Assert.False(row.InSettlementBuffer);
+        Assert.Null(row.PayoutAmount);
+    }
+
+    [Fact]
+    public async Task Paid_out_amount_is_what_the_bank_sent_not_the_sale_price()
+    {
+        // A dispute lowered the payout: the bank sent 1,000,000 for both tickets, so 500,000 each.
+        var payout = new PayoutTransaction
+        {
+            Id = Guid.NewGuid(), PayoutCode = "PO-TEST0002", Amount = 1_000_000m, Status = PayoutStatus.Success,
+            ProcessedAt = DateTimeOffset.UtcNow
+        };
+        var (db, seller, a, _, _, _) = await SeedCombo(EscrowStatus.Released, payout);
+
+        var row = (await Listings(db, seller)).Single(r => r.ListingId == a.Id);
+
+        Assert.Equal(500_000m, row.PayoutAmount);
+        Assert.False(row.PayoutRetrying);
+    }
 }

@@ -11,10 +11,12 @@ namespace TicketShield.Application.Features.ResaleListings.Queries.GetMarketplac
 public class GetMarketplaceListingsQueryHandler : IRequestHandler<GetMarketplaceListingsQuery, ApiResponse<PaginatedList<ResaleListingDetailDto>>>
 {
     private readonly ITicketShieldDbContext _dbContext;
+    private readonly IEscrowBufferSettings? _bufferSettings;
 
-    public GetMarketplaceListingsQueryHandler(ITicketShieldDbContext dbContext)
+    public GetMarketplaceListingsQueryHandler(ITicketShieldDbContext dbContext, IEscrowBufferSettings? bufferSettings = null)
     {
         _dbContext = dbContext;
+        _bufferSettings = bufferSettings;
     }
 
     public async Task<ApiResponse<PaginatedList<ResaleListingDetailDto>>> Handle(GetMarketplaceListingsQuery request, CancellationToken cancellationToken)
@@ -22,6 +24,8 @@ public class GetMarketplaceListingsQueryHandler : IRequestHandler<GetMarketplace
         var page = request.Page > 0 ? request.Page : 1;
         var size = request.Size > 0 ? request.Size : 20;
         var now = DateTimeOffset.UtcNow;
+        var cutoff = await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken);
+        var marketClosesForEventsBefore = now + cutoff;
 
         var query = _dbContext.ResaleListings
             .AsNoTracking()
@@ -35,7 +39,7 @@ public class GetMarketplaceListingsQueryHandler : IRequestHandler<GetMarketplace
                 (l.ListingStatus == ListingStatus.Verified || l.ListingStatus == ListingStatus.Transacting) &&
                 // FIX Lỗi 24 / BR-L04: Sàn đóng cửa trước giờ khai mạc 2 tiếng.
                 // Tránh UX xấu: buyer thấy vé nhưng bấm mua nhận 400 BusinessRuleViolationException.
-                l.Event != null && l.Event.EventStartAt.AddHours(-2) > now);
+                l.Event != null && l.Event.EventStartAt > marketClosesForEventsBefore);
 
         if (request.EventId.HasValue && request.EventId.Value != Guid.Empty)
         {
@@ -128,7 +132,7 @@ public class GetMarketplaceListingsQueryHandler : IRequestHandler<GetMarketplace
         // (DiscountAmount, DiscountPercentage, MaskedTicketCode) không thể translate sang SQL.
         // Entity được load đầy đủ, DTO mapping thực hiện in-memory qua ToDetailDto().
         var dtos = listings
-            .Select(l => l.ToDetailDto(l.BundleId.HasValue && bundleUnlocks.TryGetValue(l.BundleId.Value, out var unlockAt) ? unlockAt : null))
+            .Select(l => l.ToDetailDto(l.BundleId.HasValue && bundleUnlocks.TryGetValue(l.BundleId.Value, out var unlockAt) ? unlockAt : null, cutoff))
             .ToList();
         var paginatedList = new PaginatedList<ResaleListingDetailDto>(dtos, totalCount, page, size);
 

@@ -4,6 +4,8 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
+using TicketShield.Application.Features.Admin.FeeSettings.Models;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
@@ -18,14 +20,17 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
     private readonly IVietQrService? _vietQrService;
     private readonly IMessageSchedulerService? _messageSchedulerService;
     private readonly IPaymentRealtimeNotifier? _paymentNotifier;
+    private readonly IEscrowBufferSettings? _bufferSettings;
 
     public HoldListingForPurchaseCommandHandler(
         ITicketShieldDbContext dbContext,
         IResaleFeeCalculator feeCalculator,
         ICurrentUserService? currentUserService = null,
         IVietQrService? vietQrService = null,
-        IMessageSchedulerService? messageSchedulerService = null, IPaymentRealtimeNotifier? paymentNotifier = null)
+        IMessageSchedulerService? messageSchedulerService = null, IPaymentRealtimeNotifier? paymentNotifier = null,
+        IEscrowBufferSettings? bufferSettings = null)
     {
+        _bufferSettings = bufferSettings;
         _dbContext = dbContext;
         _feeCalculator = feeCalculator;
         _currentUserService = currentUserService;
@@ -115,6 +120,12 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 throw new BadRequestException("You cannot purchase your own ticket.");
             }
 
+            // D8: a suspended seller's tickets cannot be bought, even if a listing slipped through.
+            if (await _dbContext.ShadowUsers.AnyAsync(u => u.Id == listing.SellerId && !u.IsActive, cancellationToken))
+            {
+                throw new BusinessRuleViolationException("This ticket is no longer for sale.");
+            }
+
             // Ensure Seller exists in ShadowUsers table to prevent FK violations
             await EnsureUserExistsInShadowUsersAsync(listing.SellerId, cancellationToken);
 
@@ -138,10 +149,11 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
 
             // BR-L04: Enforce Event Resale Deadline — chặn nếu sự kiện cận giờ (< 2h) hoặc đã qua
             var eventStartAt = listing.Event?.EventStartAt;
-            if (eventStartAt.HasValue && eventStartAt.Value.AddHours(-2) <= now)
+            var cutoff = await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken);
+            if (ResaleCutoff.IsPast(eventStartAt, cutoff, now))
             {
                 throw new BusinessRuleViolationException(
-                    $"Cannot purchase ticket. The event starts at {eventStartAt.Value:dd/MM/yyyy HH:mm} UTC and the purchase deadline has passed (2 hours before event start).");
+                    $"Cannot purchase ticket. The event starts at {eventStartAt!.Value:dd/MM/yyyy HH:mm} UTC and the purchase deadline has passed ({ResaleCutoff.Describe(cutoff)} before event start).");
             }
 
             // BE-12.1.6: Chặn đặt mua mới nếu vé có Escrow đang đối soát hoặc đã khóa thanh toán
@@ -168,33 +180,36 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 }
             }
 
-            // 7. Calculate Fees via Dynamic DynamicResaleFeeCalculator
-            var feeResult = await _feeCalculator.CalculateFeeAsync(listing.ResalePrice, listing.IsPrivate, listing.EventId, cancellationToken);
-
-            // 8. Determine Payment Reference (transfer_content for VietQR / NAPAS 247)
-            string paymentReference;
-            if (activePendingEscrow != null && activePendingEscrow.BuyerId == buyerId && !string.IsNullOrWhiteSpace(activePendingEscrow.PaymentReference))
-            {
-                paymentReference = activePendingEscrow.PaymentReference;
-            }
-            else
-            {
-                paymentReference = await GenerateUniquePaymentReferenceAsync(cancellationToken);
-            }
-
-            // 9. Generate VietQR QuickLink (BE-CORE-3.1.2)
-            var vietQrResult = _vietQrService?.GenerateSystemQuickLink(feeResult.TotalBuyerPaid, paymentReference);
+            // 7.-8. Same buyer coming back to an open hold: it is an extension of that order. Its amount and payment
+            // code stay exactly as they were (D2), so a transfer already sent for it still matches.
+            var renewing = activePendingEscrow != null && activePendingEscrow.BuyerId == buyerId;
+            var maxExtensions = await MaxHoldExtensionsAsync(cancellationToken);
+            ResaleFeeCalculationResult? feeResult = renewing
+                ? null
+                : await _feeCalculator.CalculateFeeAsync(listing.ResalePrice, listing.IsPrivate, listing.EventId, cancellationToken);
+            string paymentReference = renewing && !string.IsNullOrWhiteSpace(activePendingEscrow!.PaymentReference)
+                ? activePendingEscrow.PaymentReference
+                : await GenerateUniquePaymentReferenceAsync(cancellationToken);
 
             // 10. Update Listing Status & Create / Renew EscrowTransaction
             var unlockAt = now.AddMinutes(10);
             listing.ListingStatus = ListingStatus.Transacting;
 
             EscrowTransaction escrow;
-            if (activePendingEscrow != null && activePendingEscrow.BuyerId == buyerId)
+            if (renewing)
             {
-                // Same buyer renewing their existing active hold session
-                escrow = activePendingEscrow;
-                escrow.UnlockAt = unlockAt;
+                // Same buyer extending their open hold, at most Hold_MaxExtensions times; after that the hold
+                // simply keeps its own end time.
+                escrow = activePendingEscrow!;
+                if (escrow.HoldExtensionCount < maxExtensions)
+                {
+                    escrow.HoldExtensionCount++;
+                    escrow.UnlockAt = unlockAt;
+                }
+                else
+                {
+                    unlockAt = escrow.UnlockAt!.Value;
+                }
                 if (!string.IsNullOrWhiteSpace(request.RecipientName)) escrow.RecipientName = request.RecipientName;
                 if (!string.IsNullOrWhiteSpace(request.RecipientEmail)) escrow.RecipientEmail = request.RecipientEmail;
                 if (!string.IsNullOrWhiteSpace(request.RecipientIdCard)) escrow.RecipientIdCard = request.RecipientIdCard;
@@ -210,7 +225,7 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                     BuyerId = buyerId,
                     SellerId = listing.SellerId,
                     OriginalTicketPrice = listing.ResalePrice,
-                    BuyerFee = feeResult.BuyerFee,
+                    BuyerFee = feeResult!.BuyerFee,
                     SellerFee = feeResult.SellerFee,
                     TotalBuyerPaid = feeResult.TotalBuyerPaid,
                     NetSellerPayout = feeResult.NetSellerPayout,
@@ -226,7 +241,9 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 {
                     Id = Guid.NewGuid(),
                     EscrowId = escrow.Id,
-                    ListingId = listing.Id
+                    ListingId = listing.Id,
+                    BuyerFee = escrow.BuyerFee,
+                    SellerFee = escrow.SellerFee
                 });
             }
 
@@ -236,6 +253,9 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             {
                 await tx.CommitAsync(cancellationToken);
             }
+
+            // 9. VietQR for the order's own stored amount (BE-CORE-3.1.2, D2).
+            var vietQrResult = _vietQrService?.GenerateSystemQuickLink(escrow.TotalBuyerPaid, paymentReference);
 
             if (_messageSchedulerService != null)
             {
@@ -254,13 +274,15 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 BankBin = vietQrResult?.BankBin ?? string.Empty,
                 AccountNumber = vietQrResult?.AccountNumber ?? string.Empty,
                 AccountName = vietQrResult?.AccountName ?? string.Empty,
-                ResalePrice = listing.ResalePrice,
-                BuyerFee = feeResult.BuyerFee,
-                SellerFee = feeResult.SellerFee,
-                TotalBuyerPaid = feeResult.TotalBuyerPaid,
-                NetSellerPayout = feeResult.NetSellerPayout,
+                ResalePrice = escrow.OriginalTicketPrice,
+                BuyerFee = escrow.BuyerFee,
+                SellerFee = escrow.SellerFee,
+                TotalBuyerPaid = escrow.TotalBuyerPaid,
+                NetSellerPayout = escrow.NetSellerPayout,
                 UnlockAt = unlockAt,
                 HoldDurationSeconds = (int)Math.Max(0, (unlockAt - DateTimeOffset.UtcNow).TotalSeconds),
+                HoldExtensionCount = escrow.HoldExtensionCount,
+                MaxHoldExtensions = maxExtensions,
                 ServerNow = now
             };
 
@@ -279,6 +301,19 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
     }
 
 
+    /// <summary>D2: admin setting Hold_MaxExtensions (default 1): how often a buyer may extend one payment hold.</summary>
+    public const string MaxHoldExtensionsKey = "Hold_MaxExtensions";
+    public const int DefaultMaxHoldExtensions = 1;
+
+    private async Task<int> MaxHoldExtensionsAsync(CancellationToken cancellationToken)
+    {
+        var value = await _dbContext.SystemSettings.AsNoTracking()
+            .Where(s => s.SettingKey == MaxHoldExtensionsKey)
+            .Select(s => s.SettingValue)
+            .FirstOrDefaultAsync(cancellationToken);
+        return int.TryParse(value, out var max) && max >= 0 ? max : DefaultMaxHoldExtensions;
+    }
+
     private static long ComputeLockKey(Guid listingId)
     {
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes("ts:hold:listing:" + listingId));
@@ -290,7 +325,7 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
         const string chars = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // Clear alphanumeric chars
         string code;
         bool exists;
-        int maxAttempts = 10;
+        const int maxAttempts = 20;
         int attempts = 0;
 
         do
@@ -304,14 +339,17 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             }
 
             code = "TS" + new string(charArray);
-            exists = await _dbContext.EscrowTransactions.AnyAsync(e => e.PaymentReference == code, cancellationToken);
+            // D14: a code is never reused, also not one a bank transfer already mentioned.
+            exists = await _dbContext.EscrowTransactions.AnyAsync(e => e.PaymentReference == code, cancellationToken) ||
+                     await _dbContext.IncomingTransfers.AnyAsync(t => t.PaymentReference == code, cancellationToken);
             attempts++;
         }
         while (exists && attempts < maxAttempts);
 
         if (exists)
         {
-            code = $"TS{DateTimeOffset.UtcNow.Ticks.ToString()[^8..]}";
+            // 32^8 codes: twenty misses in a row means something is wrong. Never fall back to a guessable code.
+            throw new InvalidOperationException("Could not generate a unique payment code.");
         }
 
         return code;
@@ -465,6 +503,13 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 throw new BadRequestException("You cannot purchase your own ticket.");
             }
 
+            // D8: a suspended seller's tickets cannot be bought.
+            var bundleSellerIds = bundleListings.Select(l => l.SellerId).Distinct().ToList();
+            if (await _dbContext.ShadowUsers.AnyAsync(u => bundleSellerIds.Contains(u.Id) && !u.IsActive, cancellationToken))
+            {
+                throw new BusinessRuleViolationException("This ticket is no longer for sale.");
+            }
+
             foreach (var listing in selectedListings)
             {
                 if (listing.IsPrivate)
@@ -487,10 +532,10 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 }
 
                 var eventStartAt = listing.Event?.EventStartAt;
-                if (eventStartAt.HasValue && eventStartAt.Value.AddHours(-2) <= now)
+                if (ResaleCutoff.IsPast(eventStartAt, await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken), now))
                 {
                     throw new BusinessRuleViolationException(
-                        $"Cannot purchase ticket bundle. The event starts at {eventStartAt.Value:dd/MM/yyyy HH:mm} UTC and the purchase deadline has passed.");
+                        $"Cannot purchase ticket bundle. The event starts at {eventStartAt!.Value:dd/MM/yyyy HH:mm} UTC and the purchase deadline has passed.");
                 }
 
                 if (listing.ListingStatus == ListingStatus.Transacting)
@@ -534,6 +579,8 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             decimal totalBuyerPaid = 0m;
             decimal totalNetSellerPayout = 0m;
             var bundleItems = new List<BundleHeldItemDto>();
+            // A7: each ticket's own fees, stored on the order's link rows.
+            var ticketFees = new Dictionary<Guid, (decimal BuyerFee, decimal SellerFee)>();
 
             foreach (var listing in selectedListings)
             {
@@ -543,6 +590,7 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 totalSellerFee += feeResult.SellerFee;
                 totalBuyerPaid += feeResult.TotalBuyerPaid;
                 totalNetSellerPayout += feeResult.NetSellerPayout;
+                ticketFees[listing.Id] = (feeResult.BuyerFee, feeResult.SellerFee);
 
                 bundleItems.Add(new BundleHeldItemDto
                 {
@@ -568,10 +616,42 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             string paymentReference;
             EscrowTransaction escrow;
 
+            var maxExtensions = await MaxHoldExtensionsAsync(cancellationToken);
             if (isRenew)
             {
                 escrow = existingBundleEscrow!;
-                escrow.UnlockAt = unlockAt;
+                // D2: an extension, at most Hold_MaxExtensions times; after that the hold keeps its own end time.
+                if (escrow.HoldExtensionCount < maxExtensions)
+                {
+                    escrow.HoldExtensionCount++;
+                    escrow.UnlockAt = unlockAt;
+                }
+                else
+                {
+                    unlockAt = escrow.UnlockAt!.Value;
+                }
+
+                var heldIds = await _dbContext.EscrowTransactionListings
+                    .Where(etl => etl.EscrowId == escrow.Id)
+                    .Select(etl => etl.ListingId)
+                    .ToListAsync(cancellationToken);
+                if (heldIds.ToHashSet().SetEquals(selectedListings.Select(l => l.Id)))
+                {
+                    // Same tickets: the order keeps the amount it was created with (D2).
+                    totalOriginalPrice = escrow.OriginalTicketPrice;
+                    totalBuyerFee = escrow.BuyerFee;
+                    totalSellerFee = escrow.SellerFee;
+                    totalBuyerPaid = escrow.TotalBuyerPaid;
+                    totalNetSellerPayout = escrow.NetSellerPayout;
+                    var keptFees = await _dbContext.EscrowTransactionListings.AsNoTracking()
+                        .Where(etl => etl.EscrowId == escrow.Id && etl.BuyerFee != null && etl.SellerFee != null)
+                        .ToListAsync(cancellationToken);
+                    if (keptFees.Count == selectedListings.Count)
+                    {
+                        ticketFees = keptFees.ToDictionary(etl => etl.ListingId, etl => (etl.BuyerFee!.Value, etl.SellerFee!.Value));
+                    }
+                }
+
                 escrow.OriginalTicketPrice = totalOriginalPrice;
                 escrow.BuyerFee = totalBuyerFee;
                 escrow.SellerFee = totalSellerFee;
@@ -593,7 +673,9 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                     {
                         Id = Guid.NewGuid(),
                         EscrowId = escrow.Id,
-                        ListingId = selected.Id
+                        ListingId = selected.Id,
+                        BuyerFee = ticketFees[selected.Id].BuyerFee,
+                        SellerFee = ticketFees[selected.Id].SellerFee
                     }, cancellationToken);
                 }
             }
@@ -627,7 +709,9 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                     {
                         Id = Guid.NewGuid(),
                         EscrowId = escrow.Id,
-                        ListingId = selected.Id
+                        ListingId = selected.Id,
+                        BuyerFee = ticketFees[selected.Id].BuyerFee,
+                        SellerFee = ticketFees[selected.Id].SellerFee
                     }, cancellationToken);
                 }
             }
@@ -668,6 +752,8 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 NetSellerPayout = totalNetSellerPayout,
                 UnlockAt = unlockAt,
                 HoldDurationSeconds = (int)Math.Max(0, (unlockAt - DateTimeOffset.UtcNow).TotalSeconds),
+                HoldExtensionCount = escrow.HoldExtensionCount,
+                MaxHoldExtensions = maxExtensions,
                 ServerNow = now,
                 BundleId = bundleId,
                 BundleTotalTickets = selectedListings.Count,

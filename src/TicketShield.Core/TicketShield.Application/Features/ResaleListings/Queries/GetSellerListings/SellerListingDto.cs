@@ -36,6 +36,12 @@ public class SellerListingDto
     public bool InSettlementBuffer { get; set; }
     public string? PayoutStatus { get; set; }
     public DateTimeOffset? PayoutProcessedAt { get; set; }
+    /// <summary>What the bank actually sent for this ticket (its share of a combo payout). Null until a payout succeeds.</summary>
+    public decimal? PayoutAmount { get; set; }
+    /// <summary>The payout failed and is being retried (BR-E06); show the reason instead of a countdown.</summary>
+    public bool PayoutRetrying { get; set; }
+    /// <summary>Why the last payout attempt failed.</summary>
+    public string? PayoutErrorMessage { get; set; }
     public string? PayoutBankInfo { get; set; }
     public string? PayoutCode { get; set; }
     public string? PayoutAccountName { get; set; }

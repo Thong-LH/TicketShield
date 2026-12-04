@@ -17,4 +17,6 @@ public interface IOrganizerGateway
     Task<ReleaseResaleLockResponse> Release(ReleaseResaleLockRequest request, CancellationToken ct);
     Task<TransferOwnershipResponse> TransferOwnership(TransferOwnershipRequest request, CancellationToken ct);
     Task<InvalidateTicketResponse> InvalidateTicket(InvalidateTicketRequest request, CancellationToken ct);
+    Task<TransferStatusView> TransferStatus(GetTransferStatusRequest request, CancellationToken ct);
+    Task<RevokeTransferResponse> RevokeTransfer(RevokeTransferRequest request, CancellationToken ct);
 }

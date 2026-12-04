@@ -28,27 +28,37 @@ public class AcceptResult
 public interface ICorePayoutReporter
 {
     Task<bool> ReportAsync(Guid escrowId, string idempotencyKey, bool succeeded, string? bankReference, CancellationToken cancellationToken);
+
+    /// <summary>Same report, plus the real reason when the payout failed so Core can show it.</summary>
+    Task<bool> ReportAsync(Guid escrowId, string idempotencyKey, bool succeeded, string? bankReference, string? failureReason, CancellationToken cancellationToken)
+        => ReportAsync(escrowId, idempotencyKey, succeeded, bankReference, cancellationToken);
 }
 
 public class SettlementPayoutService
 {
     public const int MaxAttempts = 3;
+    public const string InvalidAccountReason = "Invalid bank account number: the bank rejected the account.";
+    public const string TimeoutReason = "Bank timeout";
+    public static readonly string ExhaustedReason = $"The bank did not answer after {MaxAttempts} attempts (timeout).";
 
     private readonly SettlementDbContext _db;
     private readonly ISettlementGateway _gateway;
     private readonly ICorePayoutReporter _reporter;
     private readonly TimeSpan _firstWait;
+    private readonly ILogger<SettlementPayoutService>? _logger;
 
     public SettlementPayoutService(
         SettlementDbContext db,
         ISettlementGateway gateway,
         ICorePayoutReporter reporter,
-        TimeSpan? firstWait = null)
+        TimeSpan? firstWait = null,
+        ILogger<SettlementPayoutService>? logger = null)
     {
         _db = db;
         _gateway = gateway;
         _reporter = reporter;
         _firstWait = firstWait ?? TimeSpan.FromSeconds(1);
+        _logger = logger;
     }
 
     public static TimeSpan WaitAfterAttempt(int completedAttempts, TimeSpan first)
@@ -116,27 +126,45 @@ public class SettlementPayoutService
         var due = await _db.TransferOrders
             .Where(row => row.State == TransferState.Pending && row.NextAttemptAt != null && row.NextAttemptAt <= now)
             .ToListAsync(cancellationToken);
+        var done = 0;
         foreach (var order in due)
         {
-            await CallGatewayAsync(order, cancellationToken);
-            await DeliverReportIfReadyAsync(order, cancellationToken);
+            // B7: one payout that throws (bank client, report to Core) must not stop the others.
+            try
+            {
+                await CallGatewayAsync(order, cancellationToken);
+                await _db.SaveChangesAsync(cancellationToken);
+                await DeliverReportIfReadyAsync(order, cancellationToken);
+                done++;
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger?.LogError(ex, "Payout retry failed for EscrowId {EscrowId}; it is tried again next cycle.", order.EscrowId);
+            }
         }
 
         await _db.SaveChangesAsync(cancellationToken);
-        return due.Count;
+        return done;
     }
 
     public async Task<int> RedeliverReportsAsync(CancellationToken cancellationToken = default)
     {
         var pending = await _db.TransferOrders
-            .Where(row => row.ReportDeliveredAt == null && (row.State == TransferState.Succeeded || row.State == TransferState.Failed))
+            .Where(row => row.ReportDeliveredAt == null && (row.State == TransferState.Succeeded || row.State == TransferState.Failed || row.State == TransferState.Exhausted))
             .ToListAsync(cancellationToken);
         var sent = 0;
         foreach (var order in pending)
         {
-            if (await DeliverReportIfReadyAsync(order, cancellationToken))
+            try
             {
-                sent++;
+                if (await DeliverReportIfReadyAsync(order, cancellationToken))
+                {
+                    sent++;
+                }
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger?.LogError(ex, "Report to Core failed for EscrowId {EscrowId}; it is sent again next cycle.", order.EscrowId);
             }
         }
 
@@ -176,15 +204,16 @@ public class SettlementPayoutService
         if (transfer.Outcome == GatewayOutcome.InvalidAccount)
         {
             order.State = TransferState.Failed;
-            order.LastError = "Invalid bank account number";
+            order.LastError = InvalidAccountReason;
             order.NextAttemptAt = null;
             return true;
         }
 
-        order.LastError = "Bank timeout";
+        order.LastError = TimeoutReason;
         if (order.AttemptCount >= MaxAttempts)
         {
             order.State = TransferState.Exhausted;
+            order.LastError = ExhaustedReason;
             order.NextAttemptAt = null;
             return true;
         }
@@ -201,11 +230,13 @@ public class SettlementPayoutService
             return false;
         }
 
+        var succeeded = order.State == TransferState.Succeeded;
         var delivered = await _reporter.ReportAsync(
             order.EscrowId,
             order.IdempotencyKey,
-            order.State == TransferState.Succeeded,
+            succeeded,
             order.BankReference,
+            succeeded ? null : order.LastError ?? "The bank did not accept the payout.",
             cancellationToken);
         if (!delivered)
         {

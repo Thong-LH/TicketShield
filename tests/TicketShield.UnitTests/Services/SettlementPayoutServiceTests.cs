@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using TicketShield.Settlement.API.Data;
 using TicketShield.Settlement.API.Gateway;
 using TicketShield.Settlement.API.Payouts;
@@ -83,6 +84,48 @@ public class SettlementPayoutServiceTests
         Assert.Equal(TransferState.Failed, first.State);
         Assert.False(second.GatewayCalled);
         Assert.Equal(1, (await db.TransferOrders.SingleAsync()).AttemptCount);
+    }
+
+    [Fact]
+    public async Task Retry_WhenOnePayoutThrows_StillRetriesTheOthers()
+    {
+        await using var db = await CreateDb();
+        var bank = new MockNapasPayoutGateway();
+        var broken = Guid.NewGuid();
+        var fine = Guid.NewGuid();
+        bank.TimeoutNext(broken, 1);
+        bank.TimeoutNext(fine, 1);
+        var accepting = new SettlementPayoutService(db, bank, new AcceptingReporter(), TimeSpan.Zero);
+        await accepting.AcceptAsync(Command(broken));
+        await accepting.AcceptAsync(Command(fine));
+
+        // The bank client throws for one escrow (B7): the other payout still goes through.
+        var service = new SettlementPayoutService(db, new ThrowingGateway(bank, broken), new AcceptingReporter(), TimeSpan.Zero);
+        var done = await service.RetryDueAsync(DateTimeOffset.UtcNow.AddMinutes(1));
+
+        Assert.Equal(1, done);
+        Assert.Equal(TransferState.Succeeded, (await db.TransferOrders.SingleAsync(o => o.EscrowId == fine)).State);
+        Assert.Equal(TransferState.Pending, (await db.TransferOrders.SingleAsync(o => o.EscrowId == broken)).State);
+    }
+
+    [Fact]
+    public async Task Worker_cycle_survives_an_exception()
+    {
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        services.AddScoped<SettlementPayoutService>(_ => throw new InvalidOperationException("database down"));
+        await using var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+        var worker = new SettlementRetryWorker(
+            Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(provider));
+
+        await worker.RunOnceAsync(CancellationToken.None); // must not throw
+    }
+
+    private sealed class ThrowingGateway(ISettlementGateway inner, Guid brokenEscrow) : ISettlementGateway
+    {
+        public Task<GatewayTransferResult> TransferAsync(GatewayTransferRequest request, CancellationToken cancellationToken = default)
+            => request.EscrowId == brokenEscrow
+                ? throw new HttpRequestException("bank client crashed")
+                : inner.TransferAsync(request, cancellationToken);
     }
 
     private static SettlementPayoutService Service(SettlementDbContext db, MockNapasPayoutGateway gateway, TimeSpan? wait = null)

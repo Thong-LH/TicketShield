@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models.Copilot;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 
@@ -19,6 +20,7 @@ public class TicketCopilotService : ITicketCopilotService
     private readonly AiAssistantOptions _options;
     private readonly HttpClient _httpClient;
     private readonly ILogger<TicketCopilotService> _logger;
+    private readonly IEscrowBufferSettings? _bufferSettings;
 
     private const string SystemInstructionText = """
         You are Ticky — the intelligent, premium AI concierge of the TicketShield ticket marketplace.
@@ -69,8 +71,10 @@ public class TicketCopilotService : ITicketCopilotService
         IPromptSanitizer sanitizer,
         IOptions<AiAssistantOptions> options,
         HttpClient httpClient,
-        ILogger<TicketCopilotService> logger)
+        ILogger<TicketCopilotService> logger,
+        IEscrowBufferSettings? bufferSettings = null)
     {
+        _bufferSettings = bufferSettings;
         _dbContext = dbContext;
         _sanitizer = sanitizer;
         _options = options.Value;
@@ -88,12 +92,13 @@ public class TicketCopilotService : ITicketCopilotService
         CancellationToken ct = default)
     {
         var now = DateTimeOffset.UtcNow;
+        var marketClosesForEventsBefore = now + await ResaleCutoff.GetAsync(_bufferSettings, ct);
         var query = _dbContext.ResaleListings
             .AsNoTracking()
             .Include(l => l.Event)
             .Include(l => l.Tier)
             .Where(l => l.ListingStatus == ListingStatus.Verified && !l.IsPrivate)
-            .Where(l => l.Event.EventStartAt.AddHours(-2) > now);
+            .Where(l => l.Event.EventStartAt > marketClosesForEventsBefore);
 
         if (!string.IsNullOrWhiteSpace(eventName))
         {
@@ -746,7 +751,7 @@ public class TicketCopilotService : ITicketCopilotService
         return new CopilotChatResponse
         {
             Reply = isVietnamese
-                ? "TicketShield là sàn chuyển nhượng vé an toàn: Người mua được cấp vé mới chính chủ 100% từ Ban tổ chức, tiền mua được bảo hiểm trong két an toàn và chỉ giải ngân sau khi sự kiện kết thúc."
+                ? "TicketShield là sàn chuyển nhượng vé an toàn: Người mua được cấp vé mới chính chủ 100% từ Ban tổ chức, tiền mua được giữ an toàn và chỉ giải ngân cho người bán sau 24 giờ kể từ lúc chuyển vé (hoặc sớm hơn khi người mua quét vé vào cổng)."
                 : "TicketShield is a secure resale ticket marketplace: Buyers receive official newly re-issued tickets, and funds are safely protected in escrow until event completion."
         };
     }

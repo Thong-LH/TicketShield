@@ -89,6 +89,18 @@ public sealed class OrganizerGateway : IOrganizerGateway
         return await call.ResponseAsync;
     }
 
+    public async Task<TransferStatusView> TransferStatus(GetTransferStatusRequest request, CancellationToken ct)
+    {
+        using var call = _defaultClient.GetTransferStatusAsync(request, CreateCallOptions(ct));
+        return await call.ResponseAsync;
+    }
+
+    public async Task<RevokeTransferResponse> RevokeTransfer(RevokeTransferRequest request, CancellationToken ct)
+    {
+        using var call = _defaultClient.RevokeTransferAsync(request, CreateCallOptions(ct));
+        return await call.ResponseAsync;
+    }
+
     public async Task<InvalidateTicketResponse> InvalidateTicket(InvalidateTicketRequest request, CancellationToken ct)
     {
         var organizerId = Guid.TryParse(request.Ticket?.OrganizerId, out var id) ? id : (Guid?)null;

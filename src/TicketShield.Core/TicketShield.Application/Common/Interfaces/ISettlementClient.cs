@@ -14,4 +14,5 @@ public class SettlementTransferStatus
     public string State { get; set; } = string.Empty;
     public string? BankReference { get; set; }
     public int AttemptCount { get; set; }
+    public string? LastError { get; set; }
 }

@@ -774,6 +774,51 @@ public static class DatabaseSeeder
 
         await SaveSeedAsync(context, keepExistingData);
 
+        // The three seed orders are Released: the seller (demo buyer account) was paid. Give each one
+        // its Success payout row, otherwise the admin money cards count 333,000 that was never paid out
+        // as revenue. Runs in Keep mode too, as a backfill: it only adds a payout to a seed order that
+        // has none and never changes an existing payout or any other order. "SEED" cannot appear in a
+        // real payout code (PO- + 8 hex digits), so these codes never collide.
+        var seedPayouts = new[]
+        {
+            (Id: Guid.Parse("eeeeeeee-0000-0000-0000-000000000888"), EscrowId: seedEscrow1Id, Code: "PO-SEED-888"),
+            (Id: Guid.Parse("eeeeeeee-0000-0000-0000-000000000887"), EscrowId: seedEscrow2Id, Code: "PO-SEED-887"),
+            (Id: Guid.Parse("eeeeeeee-0000-0000-0000-000000000886"), EscrowId: seedEscrow3Id, Code: "PO-SEED-886")
+        };
+        foreach (var seedPayout in seedPayouts)
+        {
+            var paidOrder = await context.EscrowTransactions
+                .AsNoTracking()
+                .Where(e => e.Id == seedPayout.EscrowId && e.Status == EscrowStatus.Released)
+                .Select(e => new { e.SellerId, e.NetSellerPayout, e.CreatedAt })
+                .FirstOrDefaultAsync();
+            if (paidOrder == null) continue;
+
+            var alreadyThere = await context.PayoutTransactions.AnyAsync(p =>
+                p.EscrowId == seedPayout.EscrowId || p.Id == seedPayout.Id || p.PayoutCode == seedPayout.Code);
+            if (alreadyThere) continue;
+
+            await context.PayoutTransactions.AddAsync(new PayoutTransaction
+            {
+                Id = seedPayout.Id,
+                EscrowId = seedPayout.EscrowId,
+                SellerId = paidOrder.SellerId,
+                PayoutCode = seedPayout.Code,
+                // The demo buyer's bank account from the Identity seed.
+                RecipientBankCode = "VCB",
+                RecipientAccountNumber = "0071009876543",
+                RecipientAccountName = "TRAN THI BUYER",
+                Amount = paidOrder.NetSellerPayout,
+                Status = PayoutStatus.Success,
+                BankReferenceCode = seedPayout.Code.Replace("PO-", "FT-"),
+                ProcessedAt = paidOrder.CreatedAt,
+                CreatedAt = paidOrder.CreatedAt,
+                UpdatedAt = paidOrder.CreatedAt
+            });
+        }
+
+        await SaveSeedAsync(context, keepExistingData);
+
         // 6. Seed Default Resale Fee System Settings (BE-CORE-2.6.2 & Seller Fee 10%)
         var feeSettings = new[]
         {

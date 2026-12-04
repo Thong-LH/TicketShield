@@ -121,4 +121,93 @@ internal static class AdminMoneyTestData
 
         await db.SaveChangesAsync();
     }
+
+    public const decimal ComboPaid = 262_500m;             // 100_000 + 150_000 tickets, plus 5% buyer fee
+    public const decimal ComboPaidOut = 90_000m;           // the scanned 100_000 ticket, minus the 10% seller fee
+    public const decimal ComboRefund = 157_500m;           // the reported 150_000 ticket and its buyer fee
+    public const decimal ComboKept = 15_000m;              // fees of the scanned ticket: 262_500 - 90_000 - 157_500
+
+    /// <summary>
+    /// A combo whose second ticket was reported and approved: the seller was paid for the scanned ticket and
+    /// the dispute refunds the other one. RefundQueued until the refund is sent, Refunded afterwards.
+    /// </summary>
+    public static async Task<EscrowTransaction> SeedPartlyRefundedComboAsync(
+        TicketShieldDbContext db, DateTimeOffset createdAt, EscrowStatus status)
+    {
+        var org = new Organizer { Id = Guid.NewGuid(), Name = "Combo Org", OfficialEmail = "combo.org@test.local" };
+        var buyer = new ShadowUser { Id = Guid.NewGuid(), FullName = "Combo Buyer", Email = "combo.buyer@test.local" };
+        var seller = new ShadowUser { Id = Guid.NewGuid(), FullName = "Combo Seller", Email = "combo.seller@test.local" };
+        var ev = new Event
+        {
+            Id = Guid.NewGuid(),
+            OrganizerId = org.Id,
+            Name = "Combo Concert",
+            Venue = "Combo Hall",
+            EventStartAt = DateTimeOffset.UtcNow.AddDays(30),
+            EventEndAt = DateTimeOffset.UtcNow.AddDays(30).AddHours(3),
+            ResaleDeadline = DateTimeOffset.UtcNow.AddDays(29)
+        };
+        var tier = new TicketTier { Id = Guid.NewGuid(), EventId = ev.Id, TierName = "VIP", OriginalPrice = 150_000m };
+        var listing = new ResaleListing
+        {
+            Id = Guid.NewGuid(),
+            EventId = ev.Id,
+            TierId = tier.Id,
+            SellerId = seller.Id,
+            OriginalTicketCode = "COMBO-" + Guid.NewGuid().ToString("N")[..8],
+            OriginalPrice = 100_000m,
+            ResalePrice = 100_000m,
+            ListingStatus = ListingStatus.Sold
+        };
+        var order = new EscrowTransaction
+        {
+            Id = Guid.NewGuid(),
+            ListingId = listing.Id,
+            BuyerId = buyer.Id,
+            SellerId = seller.Id,
+            OriginalTicketPrice = 250_000m,
+            BuyerFee = 12_500m,
+            SellerFee = 25_000m,
+            TotalBuyerPaid = ComboPaid,
+            NetSellerPayout = 225_000m,
+            Status = status,
+            PaymentReference = "PAY-" + listing.OriginalTicketCode,
+            CreatedAt = createdAt
+        };
+
+        db.Organizers.Add(org);
+        db.ShadowUsers.AddRange(buyer, seller);
+        db.Events.Add(ev);
+        db.TicketTiers.Add(tier);
+        db.ResaleListings.Add(listing);
+        db.EscrowTransactions.Add(order);
+        db.PayoutTransactions.Add(new PayoutTransaction
+        {
+            Id = Guid.NewGuid(),
+            EscrowId = order.Id,
+            SellerId = seller.Id,
+            PayoutCode = "PO-" + listing.OriginalTicketCode,
+            Amount = ComboPaidOut,
+            Status = PayoutStatus.Success,
+            RecipientBankCode = "VCB",
+            RecipientAccountNumber = "1234567890",
+            RecipientAccountName = "COMBO SELLER",
+            ProcessedAt = createdAt.AddHours(1),
+            CreatedAt = createdAt
+        });
+        db.Disputes.Add(new Dispute
+        {
+            Id = Guid.NewGuid(),
+            EscrowId = order.Id,
+            BuyerId = buyer.Id,
+            DisputeCode = "DSP-" + listing.OriginalTicketCode,
+            Status = DisputeStatus.Resolved,
+            Resolution = DisputeResolution.RefundBuyer,
+            RefundAmount = ComboRefund,
+            Description = "Second ticket rejected at the gate"
+        });
+
+        await db.SaveChangesAsync();
+        return order;
+    }
 }

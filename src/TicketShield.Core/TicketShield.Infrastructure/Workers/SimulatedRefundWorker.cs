@@ -63,6 +63,7 @@ public sealed class SimulatedRefundWorker(IServiceScopeFactory scopes, ILogger<S
             var changed = await db.EscrowTransactions
                 .Where(e => e.Id == escrow.Id && e.Status == EscrowStatus.RefundQueued)
                 .ExecuteUpdateAsync(set => set.SetProperty(e => e.Status, EscrowStatus.Refunded)
+                    .SetProperty(e => e.RefundedAt, (DateTimeOffset?)now)
                     .SetProperty(e => e.UpdatedAt, now), ct);
             if (changed == 0) continue;
             refunded++;
@@ -86,6 +87,59 @@ public sealed class SimulatedRefundWorker(IServiceScopeFactory scopes, ILogger<S
             }
         }
 
-        return refunded;
+        return refunded + await ProcessLedgerReturnsAsync(db, email, ct);
+    }
+
+    /// <summary>
+    /// BR-E07: money the ledger sends back (a duplicate or extra transfer, too little, a late extra, or an
+    /// unmatched transfer after 72 hours) is returned to the sending account the same simulated way.
+    /// </summary>
+    public async Task<int> ProcessLedgerReturnsAsync(ITicketShieldDbContext db, IEmailService? email, CancellationToken ct)
+    {
+        var queued = await db.IncomingTransfers.AsNoTracking()
+            .Where(t => t.RefundStatus == IncomingRefundStatus.Queued)
+            .Select(t => new
+            {
+                t.Id,
+                t.BankReference,
+                t.RefundAmount,
+                t.PaymentReference,
+                BuyerEmail = t.Escrow != null ? (t.Escrow.RecipientEmail ?? t.Escrow.Buyer.Email) : null,
+                BuyerName = t.Escrow != null ? t.Escrow.Buyer.FullName : null
+            })
+            .ToListAsync(ct);
+
+        var returned = 0;
+        foreach (var transfer in queued)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var changed = await db.IncomingTransfers
+                .Where(t => t.Id == transfer.Id && t.RefundStatus == IncomingRefundStatus.Queued)
+                .ExecuteUpdateAsync(set => set.SetProperty(t => t.RefundStatus, IncomingRefundStatus.Refunded)
+                    .SetProperty(t => t.RefundedAt, (DateTimeOffset?)now)
+                    .SetProperty(t => t.UpdatedAt, now), ct);
+            if (changed == 0) continue;
+            returned++;
+            logger.LogInformation("Simulated return of {Amount} VND for bank transfer {BankReference}.", transfer.RefundAmount, transfer.BankReference);
+
+            if (email is null || string.IsNullOrWhiteSpace(transfer.BuyerEmail)) continue;
+            try
+            {
+                await email.SendEmailAsync(
+                    transfer.BuyerEmail,
+                    "TicketShield — Test refund completed",
+                    $"<p>Hello {System.Net.WebUtility.HtmlEncode(transfer.BuyerName)},</p>" +
+                    $"<p>{transfer.RefundAmount:N0} VNĐ from your transfer {System.Net.WebUtility.HtmlEncode(transfer.BankReference)}" +
+                    $"{(string.IsNullOrWhiteSpace(transfer.PaymentReference) ? "" : " for " + System.Net.WebUtility.HtmlEncode(transfer.PaymentReference))}" +
+                    " was returned to the account it came from (simulated). No money was transferred.</p>",
+                    ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "Could not send the return email for transfer {BankReference}.", transfer.BankReference);
+            }
+        }
+
+        return returned;
     }
 }

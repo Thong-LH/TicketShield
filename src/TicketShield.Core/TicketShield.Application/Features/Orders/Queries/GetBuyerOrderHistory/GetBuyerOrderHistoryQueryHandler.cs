@@ -1,5 +1,6 @@
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using TicketShield.Application.Common.Helpers;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Orders.Models;
@@ -35,25 +36,15 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
         var page = request.Page > 0 ? request.Page : 1;
         var size = request.Size > 0 ? request.Size : 20;
 
-        // 1. Thống kê tài chính cá nhân của Buyer
-        var baseAllQuery = _dbContext.EscrowTransactions
+        // 1. Thống kê tài chính cá nhân của Buyer: chỉ đơn đã có tiền vào, chia tiền từng đơn như trang Admin.
+        var paidOrders = await _dbContext.EscrowTransactions
             .AsNoTracking()
-            .Where(e => e.BuyerId == buyerId);
-
-        var totalOrders = await baseAllQuery.CountAsync(cancellationToken);
-
-        var totalSpent = await baseAllQuery
-            .Where(e => e.Status == EscrowStatus.Released || e.Status == EscrowStatus.Locked)
-            .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
-
-        var totalRefunded = await baseAllQuery
-            .Where(e => e.Status == EscrowStatus.Refunded)
-            .SumAsync(e => (decimal?)(e.Dispute != null && e.Dispute.Resolution == DisputeResolution.RefundBuyer
-                ? e.Dispute.RefundAmount
-                : e.TotalBuyerPaid), cancellationToken) ?? 0m;
-
-        var inEscrowOrdersCount = await baseAllQuery
-            .CountAsync(e => e.Status == EscrowStatus.Locked, cancellationToken);
+            .Include(e => e.Dispute)
+            .Include(e => e.PayoutTransaction)
+            .Where(e => e.BuyerId == buyerId)
+            .Where(EscrowMoneyBuckets.IsInflow)
+            .ToListAsync(cancellationToken);
+        var summary = BuyerOrderSummaryCalculator.Compute(paidOrders);
 
         // 2. Truy vấn danh sách đơn hàng có áp dụng bộ lọc
         var query = _dbContext.EscrowTransactions
@@ -142,6 +133,7 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
                 EscrowStatus.Refunded => "Refunded to Buyer",
                 EscrowStatus.Cancelled => "Cancelled",
                 EscrowStatus.Expired => "Expired",
+                EscrowStatus.TransferNeedsReview => "Processing - Confirming the ticket transfer with the organizer",
                 _ => e.Status.ToString()
             };
             var tickets = BuildTickets(e, bundleListings);
@@ -177,7 +169,7 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
                 IsRefunded = isRefunded,
                 IsRefundQueued = isRefundQueued,
                 RefundAmount = refundAmount,
-                RefundedAt = isRefunded ? e.UpdatedAt : null,
+                RefundedAt = isRefunded ? e.RefundedAt ?? e.UpdatedAt : null,
                 RefundReason = refundReason,
                 DisputeId = e.Dispute?.Id,
                 DisputeStatus = e.Dispute?.Status,
@@ -190,13 +182,7 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
         var response = new BuyerOrderHistoryResponseDto
         {
             Orders = paginatedList,
-            Summary = new BuyerOrderSummaryDto
-            {
-                TotalOrders = totalOrders,
-                TotalSpent = totalSpent,
-                TotalRefunded = totalRefunded,
-                InEscrowOrdersCount = inEscrowOrdersCount
-            }
+            Summary = summary
         };
 
         return ApiResponse<BuyerOrderHistoryResponseDto>.SuccessResponse(response, "Buyer order history retrieved successfully.");
@@ -220,7 +206,8 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
             : escrow.Listing != null ? new List<ResaleListing> { escrow.Listing } : new List<ResaleListing>();
 
         var refundApproved = escrow.Status is EscrowStatus.Refunded or EscrowStatus.RefundQueued;
-        if (string.IsNullOrWhiteSpace(escrow.NewTicketCode))
+        // BR-E08: while the transfer is being confirmed the buyer only sees masked codes.
+        if (string.IsNullOrWhiteSpace(escrow.NewTicketCode) || escrow.Status == EscrowStatus.TransferNeedsReview)
         {
             if (refundApproved) return [];
             return listings

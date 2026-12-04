@@ -92,6 +92,14 @@ builder.Services.AddHttpClient<ITicketUsedNotifier, HttpTicketUsedNotifier>(clie
     client.Timeout = TimeSpan.FromSeconds(2);
 });
 
+builder.Services.AddHttpClient<IEventCancelledNotifier, HttpEventCancelledNotifier>(client =>
+{
+    var coreBaseUrl = builder.Configuration["CoreWebhook:BaseUrl"] ?? "http://localhost:5003";
+    client.BaseAddress = new Uri(coreBaseUrl.TrimEnd('/') + "/");
+    // Core winds down every resale of the event before it answers.
+    client.Timeout = TimeSpan.FromSeconds(60);
+});
+
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? "Host=localhost;Port=5432;Database=organizer_db;Username=postgres;Password=12345";
 

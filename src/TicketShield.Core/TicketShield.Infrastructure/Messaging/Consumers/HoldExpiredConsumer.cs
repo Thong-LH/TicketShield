@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Contracts.Events;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Enums;
 
 namespace TicketShield.Infrastructure.Messaging.Consumers;
@@ -11,9 +12,11 @@ public class HoldExpiredConsumer : IConsumer<IHoldExpiredEvent>
 {
     private readonly ITicketShieldDbContext _dbContext;
     private readonly ILogger<HoldExpiredConsumer> _logger;
+    private readonly IEscrowBufferSettings? _bufferSettings;
 
-    public HoldExpiredConsumer(ITicketShieldDbContext dbContext, ILogger<HoldExpiredConsumer> logger)
+    public HoldExpiredConsumer(ITicketShieldDbContext dbContext, ILogger<HoldExpiredConsumer> logger, IEscrowBufferSettings? bufferSettings = null)
     {
+        _bufferSettings = bufferSettings;
         _dbContext = dbContext;
         _logger = logger;
     }
@@ -34,11 +37,13 @@ public class HoldExpiredConsumer : IConsumer<IHoldExpiredEvent>
             return;
         }
 
-        // Only release if still Pending (has not been paid, verified, or cancelled)
-        if (escrow.Status == EscrowStatus.Pending)
+        // Only release if still Pending (has not been paid, verified, or cancelled) and its own hold time is over:
+        // a message scheduled before the hold was extended must not end the extended hold (D14).
+        if (escrow.Status == EscrowStatus.Pending && (escrow.UnlockAt == null || escrow.UnlockAt <= DateTimeOffset.UtcNow))
         {
             escrow.Status = EscrowStatus.Expired;
             var now = DateTimeOffset.UtcNow;
+            var cutoff = await ResaleCutoff.GetAsync(_bufferSettings, context.CancellationToken);
             var listing = escrow.Listing;
 
             var hasBlockingEscrow = await _dbContext.EscrowTransactions.AnyAsync(e =>
@@ -57,7 +62,7 @@ public class HoldExpiredConsumer : IConsumer<IHoldExpiredEvent>
             if (listing.ListingStatus == ListingStatus.Transacting && !hasActiveHold && !hasBlockingEscrow)
             {
                 // Enforce BR-L04 / Event deadline check
-                if (listing.Event != null && listing.Event.EventStartAt.AddHours(-2) <= now)
+                if (ResaleCutoff.IsPast(listing.Event?.EventStartAt, cutoff, now))
                 {
                     listing.ListingStatus = ListingStatus.Expired;
                     _logger.LogInformation("Listing {ListingId} marked EXPIRED due to event resale cutoff (EventStartAt - 2h).", listing.Id);
@@ -90,7 +95,7 @@ public class HoldExpiredConsumer : IConsumer<IHoldExpiredEvent>
                     {
                         if (childListing.ListingStatus == ListingStatus.Transacting)
                         {
-                            childListing.ListingStatus = (childListing.Event != null && childListing.Event.EventStartAt.AddHours(-2) <= now)
+                            childListing.ListingStatus = ResaleCutoff.IsPast(childListing.Event?.EventStartAt, cutoff, now)
                                 ? ListingStatus.Expired
                                 : ListingStatus.Verified;
                             _logger.LogInformation("Bundle child Listing {ListingId} (BundleId: {BundleId}) reset to {Status} after 10-minute hold expired.",

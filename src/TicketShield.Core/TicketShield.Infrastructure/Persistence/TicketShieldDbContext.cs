@@ -30,6 +30,7 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
     public DbSet<Commission> Commissions => Set<Commission>();
     public DbSet<CoreResaleRow> CoreResaleRecords => Set<CoreResaleRow>();
     public DbSet<ShadowUser> ShadowUsers => Set<ShadowUser>();
+    public DbSet<IncomingTransfer> IncomingTransfers => Set<IncomingTransfer>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -179,6 +180,7 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
             entity.Property(e => e.NetSellerPayout).HasPrecision(15, 2);
             entity.Property(e => e.Status).HasConversion<string>();
             entity.Property(e => e.NewTicketCode).HasMaxLength(255);
+            entity.Property(e => e.TransferReviewNote).HasMaxLength(1000);
 
             entity.HasOne(e => e.Listing)
                 .WithMany(l => l.EscrowTransactions)
@@ -199,7 +201,8 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
                 .IsUnique()
                 .HasFilter("bank_transaction_reference IS NOT NULL");
 
-            entity.HasIndex(e => e.PaymentReference);
+            // D14: one order per payment code, so a transfer can never pay the wrong order.
+            entity.HasIndex(e => e.PaymentReference).IsUnique().HasFilter("payment_reference IS NOT NULL");
             entity.HasIndex(e => new { e.Status, e.UnlockAt });
             entity.HasIndex(e => new { e.Status, e.InSettlementBuffer, e.UnlockAt })
                 .HasDatabaseName("idx_escrows_settlement_sweep")
@@ -216,6 +219,8 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
         {
             entity.ToTable("escrow_transaction_listings");
             entity.HasKey(e => e.Id);
+            entity.Property(e => e.BuyerFee).HasPrecision(15, 2);
+            entity.Property(e => e.SellerFee).HasPrecision(15, 2);
             entity.HasIndex(e => new { e.EscrowId, e.ListingId }).IsUnique();
 
             entity.HasOne(e => e.Escrow)
@@ -267,6 +272,7 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
             entity.Property(e => e.Resolution).HasConversion<string>();
             entity.Property(e => e.Recommendation).HasMaxLength(32);
             entity.Property(e => e.DisputedTicketCode).HasMaxLength(128);
+            entity.Property(e => e.AutoResolveError).HasMaxLength(500);
 
             entity.HasOne(e => e.Escrow)
                 .WithOne(es => es.Dispute)
@@ -351,6 +357,30 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
             entity.HasIndex(e => new { e.EventId, e.IsActive, e.EffectiveFrom, e.EffectiveTo });
         });
 
+        // BR-E07: incoming-money ledger, one row per bank transfer SePay reports.
+        modelBuilder.Entity<IncomingTransfer>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.BankReference).HasMaxLength(100).IsRequired();
+            entity.HasIndex(e => e.BankReference).IsUnique();
+            entity.Property(e => e.Amount).HasPrecision(15, 2);
+            entity.Property(e => e.RefundAmount).HasPrecision(15, 2);
+            entity.Property(e => e.Content).HasMaxLength(1000);
+            entity.Property(e => e.Gateway).HasMaxLength(100);
+            entity.Property(e => e.AccountNumber).HasMaxLength(50);
+            entity.Property(e => e.PaymentReference).HasMaxLength(32);
+            entity.Property(e => e.Resolution).HasMaxLength(1000);
+            entity.Property(e => e.LastVerificationError).HasMaxLength(1000);
+            entity.Property(e => e.MatchStatus).HasConversion<string>().HasMaxLength(32);
+            entity.Property(e => e.RefundStatus).HasConversion<string>().HasMaxLength(16);
+            entity.HasIndex(e => new { e.MatchStatus, e.CreatedAt });
+            entity.HasIndex(e => e.EscrowId);
+            entity.HasOne(e => e.Escrow)
+                .WithMany()
+                .HasForeignKey(e => e.EscrowId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
         // Automatic snake_case naming for PostgreSQL
         ApplySnakeCaseNaming(modelBuilder);
     }
@@ -430,6 +460,36 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
         await connection.DisposeAsync();
         return null;
     }
+
+    public async Task<IAsyncDisposable> AcquireResourceLockAsync(string resource, CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational() || Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) != true)
+        {
+            return new DbContextTransactionProxy(null);
+        }
+
+        var lockKey = ResourceLockKey(resource);
+        var connection = new NpgsqlConnection(Database.GetConnectionString());
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+            await using var cmd = new NpgsqlCommand("SELECT pg_advisory_lock(@lockKey)", connection);
+            cmd.Parameters.AddWithValue("lockKey", lockKey);
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+            return new WorkerLock(connection, lockKey);
+        }
+        catch
+        {
+            NpgsqlConnection.ClearPool(connection);
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>Stable 64-bit advisory lock key for a resource name.</summary>
+    public static long ResourceLockKey(string resource)
+        => BitConverter.ToInt64(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes("ts:resource:" + resource)), 0);
 
     public async Task<T?> ReadCoreResaleRecordAsync<T>(string id, CancellationToken ct = default) where T : class
     {

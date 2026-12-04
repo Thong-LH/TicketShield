@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using TicketShield.Application.Common.Interfaces;
 using TicketShield.Contracts.Events;
 using TicketShield.Domain.Entities;
 using TicketShield.Infrastructure.Messaging.Consumers;
@@ -33,6 +34,37 @@ public class UserBankAccountLinkedConsumerTests
         Assert.Equal("MB", seller.PayoutBankCode);
         Assert.Equal("0938434102", seller.PayoutAccountNumber);
         Assert.Equal("SELLER", seller.PayoutAccountName);
+    }
+
+    [Fact]
+    public async Task Consume_RetriesTheSellersFailedPayoutsAtOnce()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var retries = new Mock<IPayoutRetryService>();
+        retries.Setup(r => r.RetryFailedPayoutsAsync(userId, false, It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        var consumer = new UserBankAccountLinkedConsumer(db, NullLogger<UserBankAccountLinkedConsumer>.Instance, retries.Object);
+
+        await consumer.Consume(Context(new UserBankAccountLinkedEvent(userId, "MB", "0938434102", "SELLER")));
+
+        // Not "due only": the new account is the reason to try again now, not in an hour.
+        retries.Verify(r => r.RetryFailedPayoutsAsync(userId, false, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal("0938434102", (await db.ShadowUsers.AsNoTracking().SingleAsync(u => u.Id == userId)).PayoutAccountNumber);
+    }
+
+    [Fact]
+    public async Task Consume_KeepsTheAccountWhenTheImmediateRetryFails()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var retries = new Mock<IPayoutRetryService>();
+        retries.Setup(r => r.RetryFailedPayoutsAsync(It.IsAny<Guid?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("database busy"));
+        var consumer = new UserBankAccountLinkedConsumer(db, NullLogger<UserBankAccountLinkedConsumer>.Instance, retries.Object);
+
+        await consumer.Consume(Context(new UserBankAccountLinkedEvent(userId, "MB", "0938434102", "SELLER")));
+
+        Assert.Equal("0938434102", (await db.ShadowUsers.AsNoTracking().SingleAsync(u => u.Id == userId)).PayoutAccountNumber);
     }
 
     [Fact]

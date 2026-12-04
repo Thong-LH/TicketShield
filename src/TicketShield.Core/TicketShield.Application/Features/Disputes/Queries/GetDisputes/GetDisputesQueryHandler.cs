@@ -155,12 +155,17 @@ public class GetDisputesQueryHandler : IRequestHandler<GetDisputesQuery, ApiResp
                 SellerPayoutAmount = d.Status == DisputeStatus.Open
                     ? (ticketCodes.Length == 0 ? null : settlement?.SellerPayoutAmount)
                     : d.Escrow.PayoutTransaction?.Amount ?? 0m,
+                SellerPayoutStatus = d.Escrow.PayoutTransaction?.Status.ToString(),
                 IsPartialRefund = isPartial,
                 DisputedTicketCode = d.DisputedTicketCode,
                 AdminNotes = d.AdminNotes,
                 Recommendation = d.Recommendation,
                 CreatedAt = d.CreatedAt,
                 ResolvedAt = d.ResolvedAt,
+                ResolvedBySystem = d.ResolvedBySystem,
+                EscalatedAt = d.EscalatedAt,
+                AutoResolveAt = d.Status == DisputeStatus.Open ? d.CreatedAt + DisputeAutoResolution.DecideAfter : null,
+                AutoResolveError = d.Status == DisputeStatus.Open ? d.AutoResolveError : null,
                 TransferredAt = d.Escrow.TransferredAt,
                 HarvestedAt = d.HarvestedAt,
                 EscrowId = d.EscrowId,

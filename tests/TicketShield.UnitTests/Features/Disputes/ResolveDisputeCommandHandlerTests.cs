@@ -261,6 +261,13 @@ public class ResolveDisputeCommandHandlerTests
         Assert.Equal(665_000m, payoutTx.Amount);
         Assert.Equal(PayoutStatus.Processing, payoutTx.Status);
 
+        // D10: the dispute list shows the payout amount together with its status.
+        var decided = Assert.Single((await new GetDisputesQueryHandler(db, currentUser)
+            .Handle(new GetDisputesQuery(), CancellationToken.None)).Data!.Items);
+        Assert.Equal(665_000m, decided.SellerPayoutAmount);
+        Assert.Equal("Processing", decided.SellerPayoutStatus);
+        Assert.Null(preview.SellerPayoutStatus);
+
         organizerGateway.Verify(gateway => gateway.InvalidateTicket(
             It.Is<InvalidateTicketRequest>(request => request.Ticket.TicketCode == "TCK-BUNDLE-01"),
             It.IsAny<CancellationToken>()), Times.Once);
@@ -295,6 +302,36 @@ public class ResolveDisputeCommandHandlerTests
         Assert.Equal("0123456789", payload.AccountNumber);
         Assert.Equal(PayoutStatus.Processing, payout.Status);
         Assert.Equal(475_000m, payout.Amount);
+    }
+
+    [Fact]
+    public async Task Handle_WhenAnotherOrderHasTheSameShortPayoutCode_UsesALongerCode()
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedAsync(db, accountNumber: "0123456789");
+        // B5: another order whose id starts with the same 8 hex digits already holds PO-xxxxxxxx.
+        var order = await db.EscrowTransactions.AsNoTracking().SingleAsync();
+        var twinId = Guid.Parse(seeded.EscrowId.ToString("N")[..8] + "000000000000000000000001");
+        db.EscrowTransactions.Add(new EscrowTransaction
+        {
+            Id = twinId, ListingId = order.ListingId, BuyerId = order.BuyerId, SellerId = order.SellerId,
+            Status = EscrowStatus.Released, TotalBuyerPaid = 1m, NetSellerPayout = 1m
+        });
+        db.PayoutTransactions.Add(new PayoutTransaction
+        {
+            Id = Guid.NewGuid(), EscrowId = twinId, SellerId = order.SellerId,
+            PayoutCode = PayoutReleaseLetter.Code(seeded.EscrowId), Amount = 1m, Status = PayoutStatus.Success
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var handler = CreateHandler(db, new StubUser(seeded.AdminId, "Admin", true));
+
+        await handler.Handle(Command(seeded.DisputeId, DisputeDecision.Reject, "Đã vào cửa"), CancellationToken.None);
+
+        db.ChangeTracker.Clear();
+        var payout = await db.PayoutTransactions.AsNoTracking().SingleAsync(p => p.EscrowId == seeded.EscrowId);
+        Assert.Equal(PayoutReleaseLetter.Code(seeded.EscrowId, 12), payout.PayoutCode);
+        Assert.Equal(EscrowStatus.Releasing, (await db.EscrowTransactions.AsNoTracking().SingleAsync(e => e.Id == seeded.EscrowId)).Status);
     }
 
     [Fact]

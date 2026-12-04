@@ -663,7 +663,8 @@ public class BundleAndSettlementEndToEndIntegrationTests
 
         var escrow = await db.EscrowTransactions.SingleAsync(e => e.BundleId == bundleId);
         Assert.Equal(EscrowStatus.TransferNeedsReview, escrow.Status);
-        Assert.Contains("NEW-1", escrow.NewTicketCode);
+        // BR-E08: the moved ticket's code stays hidden until the organizer review decides the order.
+        Assert.Null(escrow.NewTicketCode);
     }
 
     [Fact]

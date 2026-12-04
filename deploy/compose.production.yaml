@@ -208,6 +208,8 @@ services:
       Organizer__BaseUrl: http://mock-organizer-api:5001
       Settlement__BaseUrl: http://settlement-api:5005
       Settlement__SharedSecret: ${SETTLEMENT_SHARED_SECRET:?Set SETTLEMENT_SHARED_SECRET in deploy/.env}
+      # Approved refunds are simulated like payouts (no real bank); the worker moves RefundQueued to Refunded.
+      Refunds__SimulateQueuedRefunds: "true"
       DisputeEvidence__StoragePath: /app/data/dispute-evidence
       Cloudinary__CloudName: ${CLOUDINARY_CLOUD_NAME:-}
       Cloudinary__ApiKey: ${CLOUDINARY_API_KEY:-}
@@ -219,6 +221,9 @@ services:
       VietQR__BankBin: ${VIETQR_BANK_BIN:-}
       VietQR__AccountNumber: ${VIETQR_ACCOUNT_NUMBER:-}
       VietQR__AccountName: ${VIETQR_ACCOUNT_NAME:-}
+      # D15: SePay user-API token. When set, every webhook is checked against SePay before its money is used.
+      SePay__ApiToken: ${SEPAY_API_TOKEN:-}
+      SePay__VerifyTransactions: ${SEPAY_VERIFY_TRANSACTIONS:-}
       SmtpSettings__Host: ${SMTP_HOST:-}
       SmtpSettings__Port: ${SMTP_PORT:-587}
       SmtpSettings__EnableSsl: ${SMTP_ENABLE_SSL:-true}

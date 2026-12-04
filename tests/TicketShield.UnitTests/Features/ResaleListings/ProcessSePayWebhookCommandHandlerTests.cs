@@ -14,17 +14,18 @@ namespace TicketShield.UnitTests.Features.ResaleListings;
 
 public class ProcessSePayWebhookCommandHandlerTests
 {
-    private static (TicketShieldDbContext dbContext, ResaleListing listing, EscrowTransaction escrow) CreateTestFixture(
+    internal static (TicketShieldDbContext dbContext, ResaleListing listing, EscrowTransaction escrow) CreateTestFixture(
         string paymentReference = "TS1A2B3C4D",
         decimal totalBuyerPaid = 550_000m,
         EscrowStatus escrowStatus = EscrowStatus.Pending,
-        ListingStatus listingStatus = ListingStatus.Transacting)
+        ListingStatus listingStatus = ListingStatus.Transacting,
+        Func<DbContextOptions<TicketShieldDbContext>, TicketShieldDbContext>? createContext = null)
     {
         var options = new DbContextOptionsBuilder<TicketShieldDbContext>()
             .UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString())
             .Options;
 
-        var context = new TicketShieldDbContext(options);
+        var context = createContext?.Invoke(options) ?? new TicketShieldDbContext(options);
 
         var seller = new ShadowUser { Id = Guid.NewGuid(), Email = "seller@test.com", FullName = "Seller User" };
         var buyer = new ShadowUser { Id = Guid.NewGuid(), Email = "buyer@test.com", FullName = "Buyer User" };
@@ -151,6 +152,42 @@ public class ProcessSePayWebhookCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_WhenSavingTheSoldOrderFails_WritesOnlyTheReviewState()
+    {
+        // B6: the organizer moved the ticket, then the save of the Locked order failed. The rescue write must
+        // not repeat the failed changes (new buyer ticket, sold listing), or it fails the same way.
+        var (context, listing, escrow) = CreateTestFixture(createContext: options => new FailOnNewTicketContext(options));
+        var handler = new ProcessSePayWebhookCommandHandler(context);
+
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(new SePayWebhookRequest
+        {
+            Id = 10099, TransferType = "in", TransferAmount = 550_000m,
+            Content = "TS1A2B3C4D", ReferenceCode = "FTRESCUE0001"
+        }), CancellationToken.None);
+
+        Assert.Equal(nameof(EscrowStatus.TransferNeedsReview), result.Data.EscrowStatus);
+        context.ChangeTracker.Clear();
+        var saved = await context.EscrowTransactions.AsNoTracking().SingleAsync(e => e.Id == escrow.Id);
+        Assert.Equal(EscrowStatus.TransferNeedsReview, saved.Status);
+        Assert.Equal("FTRESCUE0001", saved.BankTransactionReference);
+        Assert.False(string.IsNullOrWhiteSpace(saved.NewTicketCode));
+        Assert.Equal(ListingStatus.Transacting, (await context.ResaleListings.AsNoTracking().SingleAsync(l => l.Id == listing.Id)).ListingStatus);
+        Assert.Equal(1, await context.Tickets.CountAsync());
+    }
+
+    private sealed class FailOnNewTicketContext(DbContextOptions<TicketShieldDbContext> options) : TicketShieldDbContext(options)
+    {
+        public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+        {
+            if (ChangeTracker.Entries<Ticket>().Any(e => e.State == EntityState.Added))
+            {
+                throw new DbUpdateException("simulated failure while saving the sold order");
+            }
+            return base.SaveChangesAsync(cancellationToken);
+        }
+    }
+
+    [Fact]
     public async Task Handle_OutboundTransfer_ShouldIgnoreAndReturnIgnoredStatus()
     {
         // Arrange
@@ -206,7 +243,7 @@ public class ProcessSePayWebhookCommandHandlerTests
     }
 
     [Fact]
-    public async Task Handle_InsufficientPaymentAmount_ShouldThrowBusinessRuleViolationException()
+    public async Task Handle_InsufficientPaymentAmount_ShouldReturnTheMoneyWithoutConfirming()
     {
         // Arrange
         var (context, _, _) = CreateTestFixture("TS99999999", 550_000m);
@@ -221,13 +258,15 @@ public class ProcessSePayWebhookCommandHandlerTests
             ReferenceCode = "FTFEW001"
         };
 
-        // Act & Assert
-        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None));
+        // Act & Assert (BR-E07)
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None);
+        Assert.Equal("Underpaid", result.Data.MatchStatus);
+        Assert.Equal(500_000m, result.Data.RefundAmount);
+        Assert.Equal("Pending", result.Data.EscrowStatus);
     }
 
     [Fact]
-    public async Task Handle_MissingOrInvalidPaymentReference_ShouldThrowBusinessRuleViolationException()
+    public async Task Handle_MissingOrInvalidPaymentReference_ShouldRecordUnmatched()
     {
         // Arrange
         var (context, _, _) = CreateTestFixture();
@@ -242,13 +281,13 @@ public class ProcessSePayWebhookCommandHandlerTests
             Code = null
         };
 
-        // Act & Assert
-        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None));
+        // Act & Assert (BR-E07)
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None);
+        Assert.Equal("Unmatched", result.Data.MatchStatus);
     }
 
     [Fact]
-    public async Task Handle_NonExistentPaymentReference_ShouldThrowNotFoundException()
+    public async Task Handle_NonExistentPaymentReference_ShouldRecordUnmatched()
     {
         // Arrange
         var (context, _, _) = CreateTestFixture();
@@ -262,9 +301,9 @@ public class ProcessSePayWebhookCommandHandlerTests
             Content = "TSNOTFOUND01 thanh toan ma khong ton tai"
         };
 
-        // Act & Assert
-        await Assert.ThrowsAsync<NotFoundException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None));
+        // Act & Assert (BR-E07)
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(request), CancellationToken.None);
+        Assert.Equal("Unmatched", result.Data.MatchStatus);
     }
 
     [Fact]
@@ -712,6 +751,56 @@ public class ProcessSePayWebhookCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_BundlePayment_SellerEmailShowsOnlyTheSellersOwnOldCodes()
+    {
+        var (context, anchorListing, escrow) = CreateTestFixture("TSBUNDLE09", 1100_000m);
+        var bundleId = Guid.NewGuid();
+        anchorListing.BundleId = bundleId;
+        escrow.BundleId = bundleId;
+        var childTicket = new Ticket
+        {
+            Id = Guid.NewGuid(), TicketCode = "TCKCHILD9", EventId = anchorListing.EventId, TierId = anchorListing.TierId,
+            CurrentOwnerId = anchorListing.SellerId, OriginalPrice = 500_000m, Status = TicketStatus.LockedForResale
+        };
+        context.Tickets.Add(childTicket);
+        context.ResaleListings.Add(new ResaleListing
+        {
+            Id = Guid.NewGuid(), EventId = anchorListing.EventId, TierId = anchorListing.TierId, SellerId = anchorListing.SellerId,
+            TicketId = childTicket.Id, Ticket = childTicket, OriginalTicketCode = "TCKCHILD9", OriginalPrice = 500_000m,
+            ResalePrice = 500_000m, ListingStatus = ListingStatus.Transacting, BundleId = bundleId, IsBundleAllOrNothing = true
+        });
+        await context.SaveChangesAsync();
+        var email = new Mock<IEmailService>();
+        var templates = new Mock<IEmailTemplateService>();
+        templates.Setup(t => t.GetBuyerTicketIssuedEmailHtml(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<decimal>())).Returns("<p>buyer</p>");
+        string? sellerCodes = null;
+        templates.Setup(t => t.GetSellerEscrowLockedEmailHtml(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<decimal>(), It.IsAny<string>()))
+            .Callback<string, string, string, string, decimal, string>((_, _, codes, _, _, _) => sellerCodes = codes)
+            .Returns("<p>seller</p>");
+        var handler = new ProcessSePayWebhookCommandHandler(context, templates.Object, email.Object);
+
+        await handler.Handle(new ProcessSePayWebhookCommand(new SePayWebhookRequest
+        {
+            Id = 10029, TransferType = "in", TransferAmount = 1100_000m, Content = "TSBUNDLE09", ReferenceCode = "FTBUNDLE09"
+        }), CancellationToken.None);
+
+        var stored = await context.EscrowTransactions.FindAsync(escrow.Id);
+        Assert.Equal(EscrowStatus.Locked, stored!.Status);
+        Assert.NotNull(sellerCodes);
+        Assert.Contains("TCK12345", sellerCodes);
+        Assert.Contains("TCKCHILD9", sellerCodes);
+        foreach (var buyerCode in stored.NewTicketCode!.Split(','))
+        {
+            Assert.DoesNotContain(buyerCode, sellerCodes);
+        }
+    }
+
+    [Fact]
     public async Task Handle_LatePaymentWebhook_WithBundle_ShouldQueueRefundAndMarkAllListingsVerified()
     {
         // Arrange
@@ -848,7 +937,7 @@ public class ProcessSePayWebhookCommandHandlerTests
 
         var dbEscrow = await context.EscrowTransactions.FindAsync(escrow.Id);
         Assert.Equal(EscrowStatus.TransferNeedsReview, dbEscrow!.Status);
-        Assert.Equal("NEW1", dbEscrow.NewTicketCode);
+        Assert.Null(dbEscrow.NewTicketCode); // BR-E08: hidden until the organizer review decides the order
 
         // Crucial 2-Phase Saga guarantee: ChangeTracker was clean during Phase 1,
         // so NO orphan buyer ticket was persisted to DB despite ticket 1 succeeding at Organizer.
@@ -1063,6 +1152,49 @@ public class ProcessSePayWebhookCommandHandlerTests
         Assert.True(result.Success);
         var stored = await context.EscrowTransactions.FindAsync(escrow.Id);
         Assert.InRange(stored!.UnlockAt!.Value, before.AddSeconds(28), after.AddSeconds(32));
+    }
+
+    [Fact]
+    public async Task Handle_WhenTheComboBuyerDidNotPickTheOrdersFirstTicket_ThatTicketGoesBackOnSale()
+    {
+        // D13: the order row points at listing1 (its anchor), but the buyer picked listing2 and listing3.
+        var (context, listing1, escrow) = CreateTestFixture("TSFLEX0002", 1_100_000m);
+        var bundleId = Guid.NewGuid();
+        listing1.BundleId = bundleId;
+        listing1.BundleTotalTickets = 3;
+        escrow.BundleId = bundleId;
+        ResaleListing Sibling(string code)
+        {
+            var ticket = new Ticket
+            {
+                Id = Guid.NewGuid(), TicketCode = code, EventId = listing1.EventId, TierId = listing1.TierId,
+                CurrentOwnerId = listing1.SellerId, OriginalPrice = 500_000m, Status = TicketStatus.LockedForResale
+            };
+            context.Tickets.Add(ticket);
+            return new ResaleListing
+            {
+                Id = Guid.NewGuid(), EventId = listing1.EventId, TierId = listing1.TierId, SellerId = listing1.SellerId,
+                TicketId = ticket.Id, Ticket = ticket, OriginalTicketCode = code, OriginalPrice = 500_000m, ResalePrice = 500_000m,
+                ListingStatus = ListingStatus.Transacting, BundleId = bundleId, BundleTotalTickets = 3
+            };
+        }
+        var listing2 = Sibling("TCK-BND-012");
+        var listing3 = Sibling("TCK-BND-013");
+        context.ResaleListings.AddRange(listing2, listing3);
+        context.EscrowTransactionListings.AddRange(
+            new EscrowTransactionListing { EscrowId = escrow.Id, ListingId = listing2.Id },
+            new EscrowTransactionListing { EscrowId = escrow.Id, ListingId = listing3.Id });
+        await context.SaveChangesAsync();
+
+        var result = await new ProcessSePayWebhookCommandHandler(context).Handle(new ProcessSePayWebhookCommand(new SePayWebhookRequest
+        {
+            Id = 10199, TransferType = "in", TransferAmount = 1_100_000m, Content = "TSFLEX0002", ReferenceCode = "FTFLEX02"
+        }), CancellationToken.None);
+
+        Assert.Equal("Locked", result.Data!.EscrowStatus);
+        Assert.Equal(ListingStatus.Sold, (await context.ResaleListings.FindAsync(listing2.Id))!.ListingStatus);
+        Assert.Equal(ListingStatus.Sold, (await context.ResaleListings.FindAsync(listing3.Id))!.ListingStatus);
+        Assert.Equal(ListingStatus.Verified, (await context.ResaleListings.FindAsync(listing1.Id))!.ListingStatus);
     }
 
     [Fact]

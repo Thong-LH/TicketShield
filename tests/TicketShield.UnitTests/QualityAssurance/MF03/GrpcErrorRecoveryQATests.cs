@@ -106,7 +106,7 @@ public class GrpcErrorRecoveryQATests
     }
 
     [Fact]
-    public async Task SePayWebhook_WhenGrpcThrowsRpcExceptionUnavailable_TriggersSagaCompensation()
+    public async Task SePayWebhook_WhenGrpcThrowsRpcExceptionUnavailable_HoldsFundsForOrganizerRecheck()
     {
         // Arrange
         var (db, listing, escrow) = CreateFixture();
@@ -127,24 +127,20 @@ public class GrpcErrorRecoveryQATests
             ReferenceCode = "FT_GRPC_UNAVAIL"
         };
 
-        // Act - Webhook handles the exception internally via Saga Compensation
+        // Act
         var response = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
 
-        // Assert
+        // Assert — BR-E08 (A8): "unavailable" does not prove the organizer did nothing, so the money is held
+        // and the organizer is asked again instead of refunding a ticket the buyer may already own.
         Assert.True(response.Success);
-        Assert.Equal("RefundQueued", response.Data!.EscrowStatus);
-        Assert.Equal("Verified", response.Data.ListingStatus);
-        Assert.Contains("Saga Compensation", response.Message);
+        Assert.Equal("TransferNeedsReview", response.Data!.EscrowStatus);
 
-        // Verify DB Rollback:
-        // 1. Listing must return to safe state (Verified), NOT Sold
-        // 2. Escrow must be in RefundQueued with InSettlementBuffer = false
         db.ChangeTracker.Clear();
         var updatedListing = await db.ResaleListings.SingleAsync(l => l.Id == listing.Id);
         var updatedEscrow = await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id);
 
-        Assert.Equal(ListingStatus.Verified, updatedListing.ListingStatus);
-        Assert.Equal(EscrowStatus.RefundQueued, updatedEscrow.Status);
+        Assert.Equal(ListingStatus.Transacting, updatedListing.ListingStatus);
+        Assert.Equal(EscrowStatus.TransferNeedsReview, updatedEscrow.Status);
         Assert.False(updatedEscrow.InSettlementBuffer);
         Assert.Equal("FT_GRPC_UNAVAIL", updatedEscrow.BankTransactionReference);
     }
@@ -189,7 +185,7 @@ public class GrpcErrorRecoveryQATests
     }
 
     [Fact]
-    public async Task SePayWebhook_WhenGrpcThrowsNetworkSocketException_TriggersSagaCompensation()
+    public async Task SePayWebhook_WhenGrpcThrowsNetworkSocketException_HoldsFundsForOrganizerRecheck()
     {
         // Arrange
         var (db, listing, escrow) = CreateFixture();
@@ -213,17 +209,16 @@ public class GrpcErrorRecoveryQATests
         // Act
         var response = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
 
-        // Assert
+        // Assert — BR-E08 (A8): a dropped connection is not a "no" from the organizer.
         Assert.True(response.Success);
-        Assert.Equal("RefundQueued", response.Data!.EscrowStatus);
-        Assert.Equal("Verified", response.Data.ListingStatus);
+        Assert.Equal("TransferNeedsReview", response.Data!.EscrowStatus);
 
         db.ChangeTracker.Clear();
         var updatedListing = await db.ResaleListings.SingleAsync(l => l.Id == listing.Id);
         var updatedEscrow = await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id);
 
-        Assert.Equal(ListingStatus.Verified, updatedListing.ListingStatus);
-        Assert.Equal(EscrowStatus.RefundQueued, updatedEscrow.Status);
+        Assert.Equal(ListingStatus.Transacting, updatedListing.ListingStatus);
+        Assert.Equal(EscrowStatus.TransferNeedsReview, updatedEscrow.Status);
     }
 
     [Fact]
@@ -339,7 +334,8 @@ public class GrpcErrorRecoveryQATests
 
         var updatedEscrow = await db.EscrowTransactions.SingleAsync(e => e.Id == escrow.Id);
         Assert.Equal(EscrowStatus.TransferNeedsReview, updatedEscrow.Status);
-        Assert.Contains("TCK-NEW-001", updatedEscrow.NewTicketCode);
+        // BR-E08: the moved ticket's code stays hidden until the organizer review decides the order.
+        Assert.Null(updatedEscrow.NewTicketCode);
         Assert.False(updatedEscrow.InSettlementBuffer);
     }
 }

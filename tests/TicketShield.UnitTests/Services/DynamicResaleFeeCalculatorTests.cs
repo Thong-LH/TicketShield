@@ -149,7 +149,7 @@ public class DynamicResaleFeeCalculatorTests
     }
 
     [Fact]
-    public async Task CalculateFee_WhenResalePriceEqualsMinimumSellerFee_ReturnsZeroPayout()
+    public async Task CalculateFee_WhenResalePriceEqualsMinimumSellerFee_IsRejected()
     {
         var feeConfig = new ResaleFeeConfig
         {
@@ -164,9 +164,7 @@ public class DynamicResaleFeeCalculatorTests
 
         var calculator = new DynamicResaleFeeCalculator(_mockRepository.Object, _memoryCache);
 
-        var result = await calculator.CalculateFeeAsync(5000m, isPrivate: false);
-
-        Assert.Equal(5000m, result.SellerFee);
-        Assert.Equal(0m, result.NetSellerPayout);
+        // BR-L07: the seller would receive 0, so the price is refused.
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() => calculator.CalculateFeeAsync(5000m, isPrivate: false));
     }
 }

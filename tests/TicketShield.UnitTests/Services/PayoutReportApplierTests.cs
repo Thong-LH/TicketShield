@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Moq;
 using TicketShield.Application.Common.Interfaces;
+using TicketShield.Application.Common.Models;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Infrastructure.Persistence;
@@ -186,5 +187,108 @@ public class PayoutReportApplierTests
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<decimal>(), It.IsAny<decimal>(), payoutAmount,
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+    }
+
+    private async Task<(Guid EscrowId, PayoutTransaction Payout)> ReleasingOrder(int attempt = 0)
+    {
+        var sellerId = Guid.NewGuid();
+        _dbContext.ShadowUsers.Add(new ShadowUser
+        {
+            Id = sellerId, Email = "seller@example.com", FullName = "Seller", PayoutBankCode = "MB",
+            PayoutAccountNumber = "0329952127", PayoutAccountName = "SELLER"
+        });
+        _dbContext.ShadowUsers.Add(new ShadowUser { Id = Guid.NewGuid(), Email = "admin@example.com", FullName = "Admin", Role = UserRole.Admin, IsActive = true });
+        _dbContext.ShadowUsers.Add(new ShadowUser { Id = Guid.NewGuid(), Email = "old-admin@example.com", FullName = "Old admin", Role = UserRole.Admin, IsActive = false });
+        var ev = new Event { Id = Guid.NewGuid(), Name = "Show", OrganizerId = Guid.NewGuid(), Venue = "Hall", EventStartAt = DateTimeOffset.UtcNow.AddDays(7) };
+        var tier = new TicketTier { Id = Guid.NewGuid(), EventId = ev.Id, TierName = "VIP", OriginalPrice = 60_000m };
+        _dbContext.Events.Add(ev);
+        _dbContext.TicketTiers.Add(tier);
+        var listing = new ResaleListing
+        {
+            Id = Guid.NewGuid(), SellerId = sellerId, EventId = ev.Id, TierId = tier.Id,
+            OriginalTicketCode = "ATSH-VIP-1", OriginalPrice = 60_000m, ResalePrice = 60_000m, ListingStatus = ListingStatus.Sold
+        };
+        _dbContext.ResaleListings.Add(listing);
+        var escrowId = Guid.NewGuid();
+        _dbContext.EscrowTransactions.Add(new EscrowTransaction
+        {
+            Id = escrowId, ListingId = listing.Id, SellerId = sellerId, BuyerId = Guid.NewGuid(),
+            TotalBuyerPaid = 63_000m, NetSellerPayout = 54_000m, PaymentReference = "TSFAIL0001",
+            Status = EscrowStatus.Releasing, RetryCount = attempt
+        });
+        var payout = new PayoutTransaction
+        {
+            Id = Guid.NewGuid(), EscrowId = escrowId, SellerId = sellerId, PayoutCode = "PO-FAIL0001",
+            Amount = 54_000m, Status = PayoutStatus.Processing, RetryCount = attempt
+        };
+        _dbContext.PayoutTransactions.Add(payout);
+        await _dbContext.SaveChangesAsync();
+        return (escrowId, payout);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_WhenPayoutFails_KeepsTheRealReasonAndHoldsTheMoneyForRetry()
+    {
+        var (escrowId, _) = await ReleasingOrder();
+
+        Assert.True(await _sut.ApplyAsync(new PayoutReport(escrowId, false, null, PayoutIdempotency.Key(escrowId, 0),
+            "The bank did not answer after 3 attempts (timeout).")));
+
+        var escrow = await _dbContext.EscrowTransactions.FindAsync(escrowId);
+        var payout = await _dbContext.PayoutTransactions.SingleAsync(p => p.EscrowId == escrowId);
+        Assert.Equal(EscrowStatus.Locked, escrow!.Status);
+        Assert.False(escrow.InSettlementBuffer);
+        Assert.Equal(PayoutStatus.Failed, payout.Status);
+        Assert.Equal("The bank did not answer after 3 attempts (timeout).", payout.LastErrorMessage);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_WhenFailureHasNoReason_DoesNotClaimTheAccountIsInvalid()
+    {
+        var (escrowId, _) = await ReleasingOrder();
+
+        Assert.True(await _sut.ApplyAsync(escrowId, succeeded: false, bankReference: null));
+
+        var payout = await _dbContext.PayoutTransactions.SingleAsync(p => p.EscrowId == escrowId);
+        Assert.Equal(PayoutReportApplier.UnknownFailureReason, payout.LastErrorMessage);
+        Assert.DoesNotContain("Invalid bank account", payout.LastErrorMessage);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_FirstFailure_EmailsTheSellerAndEveryActiveAdmin()
+    {
+        var (escrowId, _) = await ReleasingOrder();
+
+        await _sut.ApplyAsync(new PayoutReport(escrowId, false, null, PayoutIdempotency.Key(escrowId, 0), "Invalid bank account number: the bank rejected the account."));
+
+        _mockEmailService.Verify(e => e.SendEmailAsync("seller@example.com",
+            It.Is<string>(s => s.Contains("PO-FAIL0001")),
+            It.Is<string>(b => b.Contains("the bank rejected the account") && b.Contains("every 60 minutes")),
+            It.IsAny<CancellationToken>()), Times.Once);
+        _mockEmailService.Verify(e => e.SendEmailAsync("admin@example.com",
+            It.Is<string>(s => s.Contains("PO-FAIL0001")), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        _mockEmailService.Verify(e => e.SendEmailAsync("old-admin@example.com",
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_FailureOfARetry_DoesNotEmailAgain()
+    {
+        var (escrowId, _) = await ReleasingOrder(attempt: 2);
+
+        Assert.True(await _sut.ApplyAsync(new PayoutReport(escrowId, false, null, PayoutIdempotency.Key(escrowId, 2), "Bank timeout")));
+
+        _mockEmailService.Verify(e => e.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_ReportAboutAnOlderAttempt_IsIgnored()
+    {
+        var (escrowId, _) = await ReleasingOrder(attempt: 1);
+
+        Assert.False(await _sut.ApplyAsync(new PayoutReport(escrowId, false, null, PayoutIdempotency.Key(escrowId, 0), "Bank timeout")));
+
+        Assert.Equal(EscrowStatus.Releasing, (await _dbContext.EscrowTransactions.FindAsync(escrowId))!.Status);
+        Assert.Equal(PayoutStatus.Processing, (await _dbContext.PayoutTransactions.SingleAsync(p => p.EscrowId == escrowId)).Status);
     }
 }

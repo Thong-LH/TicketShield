@@ -219,10 +219,12 @@ Chuyên trách điều phối vòng đời xác thực chính chủ và khóa v�
 - Nhận Webhook SePay/VietQR: Chuyển tiền vào Quỹ Ký quỹ Escrow (`LOCKED`), tự động gọi gRPC `TransferOwnership` sang MockOrganizer để hủy vé cũ của Seller và cấp mã vé mới chính chủ đứng tên Buyer.
 
 #### C. Quản Lý Tài Khoản Ngân Hàng & Giải Ngân
-- **`POST /api/v1/user-bank-accounts`:** Liên kết tài khoản ngân hàng thụ hưởng của Seller.
-- Tiến trình `AutomaticSettlementWorker` tự động quét và giải ngân Payout cho Seller theo 2 điều kiện:
-  1. Hết 24h đối soát sau khi sang tên chính chủ (Kịch bản A) mà không có tranh chấp.
-  2. Ngay khi vé ghi nhận quét cổng thành công (`ticket_status == 'USED'`) tại sự kiện (Kịch bản B).
+- **`POST /api/v1/user-bank-accounts`:** Liên kết tài khoản ngân hàng thụ hưởng của Seller. Số tài khoản phải gồm **6–19 chữ số**, sai trả lỗi `INVALID_BANK_ACCOUNT_NUMBER`; đăng bán vé khi tài khoản mặc định không hợp lệ trả `422 PAYOUT_ACCOUNT_INVALID` (BR-E04).
+- Tiến trình `AutomaticSettlementWorker` tự động quét và giải ngân Payout cho Seller khi điều kiện nào đến trước (áp dụng cho cả giao dịch xa và cận giờ G, không chờ sự kiện kết thúc, BR-G03):
+  1. Hết thời gian đệm sau khi sang tên chính chủ (mặc định 24h, Admin chỉnh tại cấu hình Escrow Buffer) mà không có tranh chấp.
+  2. Ngay khi vé ghi nhận quét cổng thành công (`ticket_status == 'USED'`); với Combo là khi mọi vé trong gói đã quét.
+- Tiến trình `PayoutRetryWorker` thử lại mọi lệnh chi thất bại mỗi giờ (`Payouts:RetryIntervalMinutes`, mặc định 60), không giới hạn số lần; khi Seller cập nhật tài khoản ngân hàng, các lệnh chi thất bại của Seller được thử lại ngay (BR-E06).
+- Khi kết quả sang tên với BTC không chắc chắn, đơn chuyển sang `TRANSFER_NEEDS_REVIEW` và được hỏi lại BTC mỗi phút trong tối đa 30 phút trước khi hoàn tiền (BR-E08).
 
 ---
 

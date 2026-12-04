@@ -21,12 +21,22 @@ public class DisputeListItemDto
     public decimal RefundAmount { get; set; }
     public decimal? BuyerRefundAmount { get; set; }
     public decimal? SellerPayoutAmount { get; set; }
+    /// <summary>D10: status of the seller payout behind SellerPayoutAmount (Pending, Processing, Success, Failed); null when there is none.</summary>
+    public string? SellerPayoutStatus { get; set; }
     public bool IsPartialRefund { get; set; }
     public string? DisputedTicketCode { get; set; }
     public string? AdminNotes { get; set; }
     public string? Recommendation { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? ResolvedAt { get; set; }
+    /// <summary>BR-D06: nobody decided within 72 hours, so the system decided.</summary>
+    public bool ResolvedBySystem { get; set; }
+    /// <summary>BR-D06: when admins were warned (48 hours without a decision).</summary>
+    public DateTimeOffset? EscalatedAt { get; set; }
+    /// <summary>BR-D06: when the system decides an open dispute nobody decided.</summary>
+    public DateTimeOffset? AutoResolveAt { get; set; }
+    /// <summary>Why the automatic decision could not be applied (then staff must decide).</summary>
+    public string? AutoResolveError { get; set; }
     public DateTimeOffset? TransferredAt { get; set; }
     public DateTimeOffset? HarvestedAt { get; set; }
     public Guid EscrowId { get; set; }

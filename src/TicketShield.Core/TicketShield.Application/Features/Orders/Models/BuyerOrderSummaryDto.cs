@@ -2,28 +2,28 @@ namespace TicketShield.Application.Features.Orders.Models;
 
 /// <summary>
 /// Thống kê tổng hợp số lượng đơn hàng và dòng tiền của người mua (Buyer)
-/// Đáp ứng yêu cầu SCRUM-340 / SCRUM-341 (BE-11.2.1)
+/// Đáp ứng yêu cầu SCRUM-340 / SCRUM-341 (BE-11.2.1). Tính bằng <see cref="Queries.GetBuyerOrderHistory.BuyerOrderSummaryCalculator"/>.
 /// </summary>
 public class BuyerOrderSummaryDto
 {
     /// <summary>
-    /// Tổng số đơn hàng đã đặt mua.
+    /// Số đơn đã trả tiền. Đơn con tách ra khi khiếu nại một vé trong combo (mã "TSXXXXXXXX-1") được tính chung
+    /// với đơn gốc. Giữ chỗ chưa trả (Pending, Expired, Cancelled) không tính.
     /// </summary>
     public int TotalOrders { get; set; }
 
     /// <summary>
-    /// Tổng số tiền đã thanh toán chuyển khoản thành công (Tổng tiền của các đơn Released và Locked).
+    /// Tổng tiền người mua đã chuyển vào sàn: mọi đơn có tiền vào (Locked, Releasing, Released, Disputed,
+    /// RefundQueued, TransferNeedsReview, Refunded). Phần được hoàn ghi riêng ở hai ô dưới.
     /// </summary>
     public decimal TotalSpent { get; set; }
 
-    /// <summary>
-    /// Tổng số tiền đã nhận hoàn tiền thành công (Status == Refunded).
-    /// </summary>
+    /// <summary>Đã hoàn xong (Refunded): số hoàn của khiếu nại được duyệt, không có thì cả số đã trả.</summary>
     public decimal TotalRefunded { get; set; }
 
-    /// <summary>
-    /// Số lượng đơn đang trong thời gian bảo vệ ký quỹ an toàn (Status == Locked).
-    /// </summary>
+    /// <summary>Đang chờ hoàn (RefundQueued), tính cùng cách với <see cref="TotalRefunded"/>.</summary>
+    public decimal TotalRefundPending { get; set; }
+
+    /// <summary>Số đơn tiền còn nằm trên sàn (Locked, Releasing, Disputed, RefundQueued, TransferNeedsReview), gộp đơn con.</summary>
     public int InEscrowOrdersCount { get; set; }
 }
-

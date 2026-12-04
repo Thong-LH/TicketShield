@@ -13,5 +13,7 @@ public class ApplyPayoutReportCommandHandler : IRequestHandler<ApplyPayoutReport
     }
 
     public Task<bool> Handle(ApplyPayoutReportCommand request, CancellationToken cancellationToken)
-        => _applier.ApplyAsync(request.EscrowId, request.Succeeded, request.BankReference, cancellationToken);
+        => _applier.ApplyAsync(
+            new PayoutReport(request.EscrowId, request.Succeeded, request.BankReference, request.IdempotencyKey, request.FailureReason),
+            cancellationToken);
 }

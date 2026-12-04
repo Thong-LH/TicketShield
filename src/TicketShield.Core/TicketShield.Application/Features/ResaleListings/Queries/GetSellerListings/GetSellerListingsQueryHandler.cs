@@ -2,7 +2,9 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
+using TicketShield.Application.Common.Helpers;
 using TicketShield.Domain.Entities;
+using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
 
 namespace TicketShield.Application.Features.ResaleListings.Queries.GetSellerListings;
@@ -65,17 +67,20 @@ public class GetSellerListingsQueryHandler : IRequestHandler<GetSellerListingsQu
             .Where(etl => listingIds.Contains(etl.ListingId))
             .ToListAsync(cancellationToken);
 
-        var escrowByListingId = extraEscrowListings
+        var escrowsByListingId = extraEscrowListings
+            .Where(etl => etl.Escrow != null)
             .GroupBy(etl => etl.ListingId)
-            .ToDictionary(
-                g => g.Key,
-                g => g.Select(etl => etl.Escrow).Where(e => e != null).OrderByDescending(e => e.CreatedAt).FirstOrDefault()
-            );
+            .ToDictionary(g => g.Key, g => g.Select(etl => etl.Escrow).ToList());
 
-        var bundleIds = listings.Where(l => l.BundleId.HasValue).Select(l => l.BundleId!.Value).Distinct().ToList();
-        var escrowByBundleId = new Dictionary<Guid, EscrowTransaction>();
+        // Orders from before the link table have no link rows; for those a sold combo ticket still finds its
+        // order through the bundle. Never for a ticket still on sale: it has no money (C4).
+        var bundleIds = listings
+            .Where(l => l.BundleId.HasValue && l.ListingStatus == ListingStatus.Sold)
+            .Select(l => l.BundleId!.Value).Distinct().ToList();
+        var legacyBundleEscrows = new Dictionary<Guid, EscrowTransaction>();
         if (bundleIds.Count > 0)
         {
+            var linkedEscrowIds = extraEscrowListings.Select(etl => etl.EscrowId).ToHashSet();
             var bundleEscrows = await _dbContext.EscrowTransactions
                 .AsNoTracking()
                 .Include(e => e.PayoutTransaction)
@@ -83,55 +88,54 @@ public class GetSellerListingsQueryHandler : IRequestHandler<GetSellerListingsQu
                 .Where(e => e.BundleId.HasValue && bundleIds.Contains(e.BundleId.Value))
                 .ToListAsync(cancellationToken);
 
-            escrowByBundleId = bundleEscrows
-                .Where(e => e.BundleId.HasValue)
+            legacyBundleEscrows = bundleEscrows
+                .Where(e => e.BundleId.HasValue && !linkedEscrowIds.Contains(e.Id) && MoneyArrived(e))
                 .GroupBy(e => e.BundleId!.Value)
-                .ToDictionary(
-                    g => g.Key,
-                    g => g.OrderByDescending(e => e.CreatedAt).First()
-                );
+                .ToDictionary(g => g.Key, g => g.OrderByDescending(e => e.CreatedAt).First());
         }
 
         // 3. Map entities to DTOs
         var dtos = listings.Select(l =>
         {
-            var directEscrow = l.EscrowTransactions
-                .OrderByDescending(e => e.CreatedAt)
-                .FirstOrDefault();
-
-            escrowByListingId.TryGetValue(l.Id, out var mappedEscrow);
-            EscrowTransaction? bundleEscrow = null;
-            if (l.BundleId.HasValue)
+            // Only orders that really contain this ticket: its own orders and the orders linked to it.
+            var orders = l.EscrowTransactions
+                .Concat(escrowsByListingId.TryGetValue(l.Id, out var linked) ? linked : [])
+                .DistinctBy(e => e.Id)
+                .ToList();
+            if (orders.Count == 0 && l.ListingStatus == ListingStatus.Sold && l.BundleId.HasValue &&
+                legacyBundleEscrows.TryGetValue(l.BundleId.Value, out var legacy))
             {
-                escrowByBundleId.TryGetValue(l.BundleId.Value, out bundleEscrow);
+                orders.Add(legacy);
             }
 
-            var latestEscrow = directEscrow ?? mappedEscrow ?? bundleEscrow;
+            // The order the money belongs to is the latest one the buyer paid. Without one, the latest hold
+            // only gives the status (e.g. awaiting payment) and no amount.
+            var paidEscrow = orders.Where(MoneyArrived).OrderByDescending(e => e.CreatedAt).FirstOrDefault();
+            var latestEscrow = paidEscrow ?? orders.OrderByDescending(e => e.CreatedAt).FirstOrDefault();
 
             // Xử lý chia tỷ lệ tài chính cho từng vé trong trường hợp mua gói Combo nhiều vé
             decimal? netSellerPayout = null;
             decimal? sellerFee = null;
             decimal? buyerFee = null;
             decimal? totalBuyerPaid = null;
+            decimal? payoutAmount = null;
 
-            if (latestEscrow != null)
+            if (paidEscrow != null)
             {
-                if (latestEscrow.BundleId.HasValue && latestEscrow.OriginalTicketPrice > 0)
-                {
-                    var ratio = l.ResalePrice / latestEscrow.OriginalTicketPrice;
-                    netSellerPayout = Math.Round(latestEscrow.NetSellerPayout * ratio, MidpointRounding.AwayFromZero);
-                    sellerFee = Math.Round(latestEscrow.SellerFee * ratio, MidpointRounding.AwayFromZero);
-                    buyerFee = Math.Round(latestEscrow.BuyerFee * ratio, MidpointRounding.AwayFromZero);
-                    totalBuyerPaid = Math.Round(latestEscrow.TotalBuyerPaid * ratio, MidpointRounding.AwayFromZero);
-                }
-                else
-                {
-                    netSellerPayout = latestEscrow.NetSellerPayout;
-                    sellerFee = latestEscrow.SellerFee;
-                    buyerFee = latestEscrow.BuyerFee;
-                    totalBuyerPaid = latestEscrow.TotalBuyerPaid;
-                }
+                var ratio = paidEscrow.OriginalTicketPrice > 0 && paidEscrow.OriginalTicketPrice != l.ResalePrice
+                    ? l.ResalePrice / paidEscrow.OriginalTicketPrice
+                    : 1m;
+                decimal Share(decimal amount) => ratio == 1m ? amount : Math.Round(amount * ratio, MidpointRounding.AwayFromZero);
+                netSellerPayout = Share(paidEscrow.NetSellerPayout);
+                sellerFee = Share(paidEscrow.SellerFee);
+                buyerFee = Share(paidEscrow.BuyerFee);
+                totalBuyerPaid = Share(paidEscrow.TotalBuyerPaid);
+                // What the bank really sent (a dispute can lower it), this ticket's share of it.
+                payoutAmount = paidEscrow.PayoutTransaction?.Status == PayoutStatus.Success
+                    ? Share(paidEscrow.PayoutTransaction.Amount)
+                    : null;
             }
+            var payoutFailed = latestEscrow?.PayoutTransaction?.Status == PayoutStatus.Failed;
 
             return new SellerListingDto
             {
@@ -161,7 +165,12 @@ public class GetSellerListingsQueryHandler : IRequestHandler<GetSellerListingsQu
                 BuyerFee = buyerFee,
                 TotalBuyerPaid = totalBuyerPaid,
                 UnlockAt = latestEscrow?.UnlockAt,
-                InSettlementBuffer = latestEscrow != null && latestEscrow.Status == Domain.Enums.EscrowStatus.Locked,
+                // The real flag: a Locked order whose payout failed is not counting down any more (C4).
+                InSettlementBuffer = latestEscrow != null && latestEscrow.Status == EscrowStatus.Locked &&
+                    latestEscrow.InSettlementBuffer && !payoutFailed,
+                PayoutAmount = payoutAmount,
+                PayoutRetrying = payoutFailed,
+                PayoutErrorMessage = payoutFailed ? latestEscrow!.PayoutTransaction!.LastErrorMessage : null,
                 PayoutStatus = latestEscrow?.PayoutTransaction?.Status.ToString(),
                 PayoutProcessedAt = latestEscrow?.PayoutTransaction?.ProcessedAt,
                 PayoutCode = latestEscrow?.PayoutTransaction?.PayoutCode,
@@ -184,4 +193,7 @@ public class GetSellerListingsQueryHandler : IRequestHandler<GetSellerListingsQu
 
         return ApiResponse<List<SellerListingDto>>.SuccessResponse(dtos, "Seller ticket listings retrieved successfully.");
     }
+
+    private static bool MoneyArrived(EscrowTransaction escrow) =>
+        OrderMoney.IsOpen(escrow.Status) || OrderMoney.IsClosed(escrow.Status);
 }

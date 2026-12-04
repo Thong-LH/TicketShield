@@ -95,14 +95,8 @@ public class EscrowPayoutSettler : IEscrowPayoutSettler
             }
         }
 
-        if (escrow.PayoutTransaction != null && escrow.PayoutTransaction.Status == PayoutStatus.Failed)
-        {
-            escrow.PayoutTransaction.Status = PayoutStatus.Pending;
-            escrow.PayoutTransaction.LastErrorMessage = null;
-            escrow.PayoutTransaction.UpdatedAt = DateTimeOffset.UtcNow;
-            await _db.SaveChangesAsync(cancellationToken);
-        }
-
+        // Do not touch the failed payout row here: TryBeginReleaseAsync sees it Failed and starts the next
+        // attempt with a new idempotency key, under the Locked → Releasing compare-and-set.
         return await _cas.TryBeginReleaseAsync(escrowId, cancellationToken);
     }
 }

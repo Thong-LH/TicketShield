@@ -5,7 +5,7 @@ namespace TicketShield.Application.Features.ResaleListings.Common;
 
 public static class ResaleListingExtensions
 {
-    public static ResaleListingDetailDto ToDetailDto(this ResaleListing listing, DateTimeOffset? bundleUnlockAt = null)
+    public static ResaleListingDetailDto ToDetailDto(this ResaleListing listing, DateTimeOffset? bundleUnlockAt = null, TimeSpan? cutoff = null)
     {
         var now = DateTimeOffset.UtcNow;
         // A listing can retain historical escrow rows. Never use the newest
@@ -32,7 +32,7 @@ public static class ResaleListingExtensions
             // must never make clients reuse an old local countdown.
             if (!hasBlockingEscrow && !hasActiveHold)
             {
-                var pastCutoff = listing.Event != null && listing.Event.EventStartAt.AddHours(-2) <= now;
+                var pastCutoff = ResaleCutoff.IsPast(listing.Event?.EventStartAt, cutoff ?? ResaleCutoff.Default, now);
                 listingStatus = pastCutoff
                     ? TicketShield.Domain.Enums.ListingStatus.Expired.ToString()
                     : TicketShield.Domain.Enums.ListingStatus.Verified.ToString();

@@ -45,7 +45,8 @@ public class BuyerOrderHistoryQueryTests
 
         // Summary
         Assert.Equal(3, result.Data.Summary.TotalOrders);
-        Assert.Equal(220_000m, result.Data.Summary.TotalSpent); // 105k + 115k = 220k
+        // C3: every order whose money arrived counts, the refunded one too (it is shown again under Refunded).
+        Assert.Equal(325_000m, result.Data.Summary.TotalSpent); // 105k + 115k + 105k
         Assert.Equal(105_000m, result.Data.Summary.TotalRefunded); // 105k
         Assert.Equal(1, result.Data.Summary.InEscrowOrdersCount); // 1 Locked
 

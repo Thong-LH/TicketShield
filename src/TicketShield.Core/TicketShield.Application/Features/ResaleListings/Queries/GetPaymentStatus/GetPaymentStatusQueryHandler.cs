@@ -57,7 +57,7 @@ public sealed class GetPaymentStatusQueryHandler : IRequestHandler<GetPaymentSta
                 StatusMessage = e.Status == EscrowStatus.RefundQueued
                     ? "Payment received — refund required. Ticket ownership could not be transferred; the full payment is queued for refund."
                     : e.Status == EscrowStatus.TransferNeedsReview
-                        ? "Payment received — transfer requires manual review. Funds remain protected in escrow."
+                        ? "Payment received — confirming the ticket transfer with the organizer (up to 30 minutes). If it cannot be confirmed you get a full refund."
                         : e.Status == EscrowStatus.Locked
                             ? "Payment confirmed. Ticket ownership was transferred successfully."
                             : "Waiting for bank transfer confirmation."

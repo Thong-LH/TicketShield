@@ -23,6 +23,42 @@ public class HoldExpiredConsumerTests
     }
 
     [Fact]
+    public async Task Consume_WhenTheHoldWasExtended_LeavesItOpen()
+    {
+        // D14: the expiry message was scheduled for the first 10 minutes; the buyer has since extended the hold.
+        await using var dbContext = CreateDbContext();
+        var ev = new CoreEvent { Id = Guid.NewGuid(), Name = "Future Concert", EventStartAt = DateTimeOffset.UtcNow.AddDays(7) };
+        var tier = new TicketTier { Id = Guid.NewGuid(), EventId = ev.Id, TierName = "VIP" };
+        var listing = new ResaleListing
+        {
+            Id = Guid.NewGuid(), EventId = ev.Id, TierId = tier.Id, SellerId = Guid.NewGuid(),
+            ListingStatus = ListingStatus.Transacting, Event = ev, Tier = tier
+        };
+        var escrow = new EscrowTransaction
+        {
+            Id = Guid.NewGuid(), ListingId = listing.Id, BuyerId = Guid.NewGuid(), SellerId = listing.SellerId,
+            Status = EscrowStatus.Pending, UnlockAt = DateTimeOffset.UtcNow.AddMinutes(7), Listing = listing
+        };
+        dbContext.Events.Add(ev);
+        dbContext.TicketTiers.Add(tier);
+        dbContext.ResaleListings.Add(listing);
+        dbContext.EscrowTransactions.Add(escrow);
+        await dbContext.SaveChangesAsync();
+
+        var message = new Mock<IHoldExpiredEvent>();
+        message.Setup(m => m.EscrowId).Returns(escrow.Id);
+        message.Setup(m => m.ListingId).Returns(listing.Id);
+        var context = new Mock<ConsumeContext<IHoldExpiredEvent>>();
+        context.Setup(c => c.Message).Returns(message.Object);
+        context.Setup(c => c.CancellationToken).Returns(CancellationToken.None);
+
+        await new HoldExpiredConsumer(dbContext, NullLogger<HoldExpiredConsumer>.Instance).Consume(context.Object);
+
+        Assert.Equal(EscrowStatus.Pending, (await dbContext.EscrowTransactions.FindAsync(escrow.Id))!.Status);
+        Assert.Equal(ListingStatus.Transacting, (await dbContext.ResaleListings.FindAsync(listing.Id))!.ListingStatus);
+    }
+
+    [Fact]
     public async Task Consume_PendingEscrow_ShouldSetExpiredAndRevertListingToVerified()
     {
         // Arrange

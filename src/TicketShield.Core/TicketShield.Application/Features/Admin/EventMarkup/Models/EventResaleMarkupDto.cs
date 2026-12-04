@@ -8,4 +8,6 @@ public class EventResaleMarkupDto
     public string Venue { get; set; } = string.Empty;
     public string Category { get; set; } = string.Empty;
     public DateTimeOffset? EventStartAt { get; set; }
+    /// <summary>UPCOMING, CANCELLED (BR-L06) ...</summary>
+    public string Status { get; set; } = string.Empty;
 }

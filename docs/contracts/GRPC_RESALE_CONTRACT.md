@@ -25,7 +25,9 @@ All mutations require an `Idempotency-Key` header containing a canonical UUID. A
 | POST | `/api/ticket-verifications/{id}/cancel-listing` | Fence listing, close verification and release the exact lock |
 | POST | `/api/ticket-verifications/{id}/close` | Close an abandoned verification and release any acquired lock |
 
-Pending operations return HTTP 202 with their operation reference. A timeout does not mean failure; the recovery worker queries the durable Mock operation receipt. Confirm requests can be safely retried with the same key and OTP because no raw OTP is persisted.
+Pending operations return HTTP 202 with their operation reference. A timeout does not mean failure; the recovery worker queries the durable Mock operation receipt.
+
+A `TransferOwnership` call with an unclear outcome (timeout, network error, partial combo) does not refund the buyer at once (BR-E08). The order goes to `TransferNeedsReview` and Core calls `GetTransferStatus` every minute (`TransferReview:RecheckIntervalSeconds`, 60) for up to 30 minutes (`TransferReview:DecisionMinutes`). `NOT_TRANSFERRED` is final and fences the operation, so a late `TransferOwnership` with the same order-scoped operation id fails with `OPERATION_FENCED`. If the outcome is still unknown, or a combo moved only in part, Core refunds the buyer in full and calls `RevokeTransfer` (idempotent, retried every minute until confirmed), which revokes the buyer's new ticket and puts the seller's ticket back under the same resale lock. Confirm requests can be safely retried with the same key and OTP because no raw OTP is persisted.
 
 ## Configuration
 

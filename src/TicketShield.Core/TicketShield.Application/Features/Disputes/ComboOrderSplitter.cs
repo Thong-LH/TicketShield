@@ -26,7 +26,7 @@ internal static class ComboOrderSplitter
     {
         var codes = SplitCodes(order.NewTicketCode);
         var qrs = SplitCodes(order.QrCodeData);
-        var listings = await MatchListingsAsync(db, order, codes, ct);
+        var (listings, links) = await MatchListingsAsync(db, order, codes, ct);
 
         var disputed = Enumerable.Range(0, codes.Count)
             .Where(i => disputedCodes.Contains(codes[i], StringComparer.OrdinalIgnoreCase))
@@ -35,8 +35,7 @@ internal static class ComboOrderSplitter
 
         var totalPrice = listings.Sum(l => l.ResalePrice);
         var price = disputed.Sum(i => listings[i].ResalePrice);
-        var buyerFee = ShareOf(order.BuyerFee, price, totalPrice);
-        var sellerFee = ShareOf(order.SellerFee, price, totalPrice);
+        var (buyerFee, sellerFee) = FeesOf(order, listings, links, disputed, price, totalPrice);
 
         var part = new EscrowTransaction
         {
@@ -104,14 +103,41 @@ internal static class ComboOrderSplitter
         return part;
     }
 
+    /// <summary>
+    /// A7 / BR-D08: the fees the buyer and seller actually had for the reported tickets, as stored on the
+    /// order's link rows when the order was made (each ticket has its own minimum fee). Orders whose links
+    /// do not carry fees adding up to the order's fees fall back to a share by price.
+    /// </summary>
+    private static (decimal BuyerFee, decimal SellerFee) FeesOf(
+        EscrowTransaction order,
+        IReadOnlyList<ResaleListing> listings,
+        IReadOnlyList<EscrowTransactionListing> links,
+        IReadOnlyList<int> disputed,
+        decimal price,
+        decimal totalPrice)
+    {
+        var byListing = links.ToDictionary(link => link.ListingId);
+        var stored = listings.All(l => byListing.TryGetValue(l.Id, out var link) && link.BuyerFee != null && link.SellerFee != null)
+            && links.Sum(link => link.BuyerFee ?? 0m) == order.BuyerFee
+            && links.Sum(link => link.SellerFee ?? 0m) == order.SellerFee;
+        if (stored)
+        {
+            return (disputed.Sum(i => byListing[listings[i].Id].BuyerFee!.Value),
+                disputed.Sum(i => byListing[listings[i].Id].SellerFee!.Value));
+        }
+
+        return (ShareOf(order.BuyerFee, price, totalPrice), ShareOf(order.SellerFee, price, totalPrice));
+    }
+
     /// <summary>Tin bán của từng mã vé, theo đúng thứ tự mã trong đơn.</summary>
-    private static async Task<List<ResaleListing>> MatchListingsAsync(
+    private static async Task<(List<ResaleListing> Listings, List<EscrowTransactionListing> Links)> MatchListingsAsync(
         ITicketShieldDbContext db, EscrowTransaction order, IReadOnlyList<string> codes, CancellationToken ct)
     {
-        var listings = await db.EscrowTransactionListings.AsNoTracking()
+        var links = await db.EscrowTransactionListings.AsNoTracking()
+            .Include(link => link.Listing)
             .Where(link => link.EscrowId == order.Id)
-            .Select(link => link.Listing)
             .ToListAsync(ct);
+        var listings = links.Select(link => link.Listing).ToList();
         var soldTicketIds = await db.Tickets.AsNoTracking()
             .Where(t => codes.Contains(t.TicketCode) && t.PreviousTicketId != null)
             .ToDictionaryAsync(t => t.TicketCode, t => t.PreviousTicketId!.Value, ct);
@@ -128,7 +154,7 @@ internal static class ComboOrderSplitter
                 "The tickets of this order cannot be reported separately. Please report the whole order.");
         }
 
-        return matched;
+        return (matched, links);
     }
 
     private static async Task<string?> NextPartReferenceAsync(ITicketShieldDbContext db, string? reference, CancellationToken ct)

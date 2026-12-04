@@ -119,11 +119,13 @@ public class StuckSettlementWorker : BackgroundService
                 continue;
             }
 
-            if (status.State == "Succeeded" && await applier.ApplyAsync(escrowId, succeeded: true, status.BankReference, ct))
+            if (status.State == "Succeeded" &&
+                await applier.ApplyAsync(new PayoutReport(escrowId, true, status.BankReference, command.IdempotencyKey), ct))
             {
                 handled++;
             }
-            else if ((status.State == "Failed" || status.State == "Exhausted") && await applier.ApplyAsync(escrowId, succeeded: false, bankReference: null, ct))
+            else if ((status.State == "Failed" || status.State == "Exhausted") &&
+                     await applier.ApplyAsync(new PayoutReport(escrowId, false, null, command.IdempotencyKey, status.LastError), ct))
             {
                 handled++;
             }

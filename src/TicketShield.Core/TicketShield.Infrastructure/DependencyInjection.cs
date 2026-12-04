@@ -41,6 +41,9 @@ public static class DependencyInjection
 
         services.AddScoped<IEscrowPayoutSettler, Services.EscrowPayoutSettler>();
         services.AddScoped<IPayoutReportApplier, Services.PayoutReportApplier>();
+        services.AddScoped<IPayoutRetryService, Services.PayoutRetryService>();
+        services.AddSingleton<IPayoutRetrySchedule, Services.ConfiguredPayoutRetrySchedule>();
+        services.AddScoped<IAdminAlertService, Services.AdminAlertService>();
         services.AddDisputeEvidenceStore(configuration);
 
         // Media Storage Service (Cloudinary - Epic 15)
@@ -57,6 +60,15 @@ public static class DependencyInjection
             var baseUrl = configuration["Settlement:BaseUrl"] ?? "http://localhost:5005";
             client.BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/");
         });
+        // D15: every SePay webhook is checked against SePay's own API before its money is used.
+        services.AddHttpClient<ISePayTransactionVerifier, Services.SePayTransactionVerifier>(client =>
+        {
+            var baseUrl = configuration["SePay:ApiBaseUrl"];
+            client.BaseAddress = new Uri(string.IsNullOrWhiteSpace(baseUrl)
+                ? Services.SePayTransactionVerifier.DefaultBaseUrl
+                : baseUrl.TrimEnd('/') + "/");
+            client.Timeout = TimeSpan.FromSeconds(10);
+        });
         services.AddHttpClient<IGateAccessLogClient, Services.HttpGateAccessLogClient>(client =>
         {
             var baseUrl = configuration["Organizer:BaseUrl"] ?? "http://localhost:5001";
@@ -66,13 +78,32 @@ public static class DependencyInjection
         services.AddHostedService(provider => provider.GetRequiredService<Workers.PayoutOutboxDispatcher>());
         services.AddSingleton<Workers.DisputeHarvestWorker>();
         services.AddHostedService(provider => provider.GetRequiredService<Workers.DisputeHarvestWorker>());
+        // BR-D06: 48-hour warning and 72-hour automatic decision of open disputes (tests drive it by hand).
+        if (Workers.DisputeAutoResolveWorker.Enabled(configuration))
+        {
+            services.AddHostedService<Workers.DisputeAutoResolveWorker>();
+        }
 
         services.AddHostedService<Workers.AutomaticSettlementWorker>();
         services.AddHostedService<Workers.StuckSettlementWorker>();
+        // BR-E06: a failed payout is retried every hour, never given up (tests that drive it by hand turn it off).
+        if (Services.PayoutRetrySettings.WorkerEnabled(configuration))
+        {
+            services.AddHostedService<Workers.PayoutRetryWorker>();
+        }
+
+        // BR-E07: unmatched transfers go back to the sender after 72 hours (tests drive it by hand).
+        if (Workers.IncomingTransferWorker.Enabled(configuration))
+        {
+            services.AddHostedService<Workers.IncomingTransferWorker>();
+        }
 
         // Auto-Release Expired 10-Minute Listing Holds (BE-CORE-3.1.5 / BE-CORE-5.2.3)
         services.AddHostedService<Workers.ExpiredHoldReleaseWorker>();
-        if (environment?.IsDevelopment() == true && configuration.GetValue<bool>("Refunds:SimulateQueuedRefunds"))
+        // Refunds are simulated the same way payouts are: no real bank call, so the worker runs in every
+        // environment. Without it an approved refund stays RefundQueued forever. On unless the flag says
+        // false (tests that drive refunds by hand turn it off).
+        if (configuration.GetValue<bool?>("Refunds:SimulateQueuedRefunds") ?? true)
         {
             services.AddHostedService<Workers.SimulatedRefundWorker>();
         }

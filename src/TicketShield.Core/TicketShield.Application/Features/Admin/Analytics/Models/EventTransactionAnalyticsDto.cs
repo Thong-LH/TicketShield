@@ -17,7 +17,8 @@ public class EventTransactionAnalyticsDto
     public int TotalListings { get; set; }
 
     /// <summary>
-    /// Số lượng vé đã giao dịch thành công (Sold / Released).
+    /// Số vé đã bán trong các đơn có ngày tạo trong khoảng lọc: vé của đơn đã trả tiền mà không bị hoàn
+    /// (Locked, Releasing, Disputed, Released). Vé combo đếm từng vé, kể cả vé đã tách sang đơn con.
     /// </summary>
     public int TotalTicketsSold { get; set; }
 
@@ -27,12 +28,12 @@ public class EventTransactionAnalyticsDto
     public int TotalTicketsAvailable { get; set; }
 
     /// <summary>
-    /// Tổng giá trị giao dịch của sự kiện (GMV = Tổng tiền người mua trả).
+    /// GMV của sự kiện: tiền người mua trả của các đơn Released, cùng cách tính với ô GMV.
     /// </summary>
     public decimal TotalTransactionVolume { get; set; }
 
     /// <summary>
-    /// Tổng doanh thu sàn thu được từ sự kiện (BuyerFee + SellerFee).
+    /// Doanh thu ròng của sự kiện, chia từng đơn như <c>OrderMoney</c>; cộng mọi sự kiện bằng ô Net revenue.
     /// </summary>
     public decimal TotalPlatformRevenue { get; set; }
 }

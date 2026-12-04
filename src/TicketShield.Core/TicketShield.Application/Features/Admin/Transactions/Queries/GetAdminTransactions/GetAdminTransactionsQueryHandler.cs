@@ -4,6 +4,7 @@ using TicketShield.Application.Common.Helpers;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Admin.Transactions.Models;
+using TicketShield.Application.Features.Disputes;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 
@@ -16,10 +17,12 @@ namespace TicketShield.Application.Features.Admin.Transactions.Queries.GetAdminT
 public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransactionsQuery, ApiResponse<AdminTransactionsResponseDto>>
 {
     private readonly ITicketShieldDbContext _dbContext;
+    private readonly TimeSpan _payoutRetryInterval;
 
-    public GetAdminTransactionsQueryHandler(ITicketShieldDbContext dbContext)
+    public GetAdminTransactionsQueryHandler(ITicketShieldDbContext dbContext, IPayoutRetrySchedule? payoutRetrySchedule = null)
     {
         _dbContext = dbContext;
+        _payoutRetryInterval = (payoutRetrySchedule ?? new DefaultPayoutRetrySchedule()).RetryInterval;
     }
 
     public async Task<ApiResponse<AdminTransactionsResponseDto>> Handle(GetAdminTransactionsQuery request, CancellationToken cancellationToken)
@@ -28,33 +31,22 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
         var size = request.Size > 0 ? request.Size : 20;
 
         // 1. Every filter the table applies. The summary cards and the table read the same rows (SCRUM-394).
-        var query = ApplyFilters(_dbContext.EscrowTransactions.AsNoTracking(), request);
+        //    The tab counts read every filter except the tab itself, so switching tabs does not move them.
+        var unstaged = ApplyFilters(_dbContext.EscrowTransactions.AsNoTracking(), request);
+        var query = request.Stage.HasValue ? unstaged.Where(MoneyStages.Filter(request.Stage.Value)) : unstaged;
 
-        // 2. Summary cards over the filtered rows, across all pages.
-        //    Money buckets are shared with the Admin Dashboard so Inflow - Paid out - Refunded - Held = Net revenue.
-        var totalInflowAmount = await query
-            .Where(EscrowMoneyBuckets.IsInflow)
-            .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
+        var stageRows = await unstaged
+            .Select(e => new { e.Status, PayoutStatus = e.PayoutTransaction != null ? (PayoutStatus?)e.PayoutTransaction.Status : null })
+            .ToListAsync(cancellationToken);
+        var stageCounts = Enum.GetValues<MoneyStage>().ToDictionary(stage => stage.ToString(), _ => 0);
+        foreach (var row in stageRows)
+        {
+            stageCounts[MoneyStages.Of(row.Status, row.PayoutStatus).ToString()]++;
+        }
 
-        // Net revenue: fees of the Released escrows, same formula as the Admin Dashboard.
-        // Summed from the fees rather than subtracted from the other cards, so a Released escrow
-        // without a Success payout does not add the seller's money to it.
-        var totalNetRevenue = await query
-            .Where(e => e.Status == EscrowStatus.Released)
-            .SumAsync(e => (decimal?)(e.BuyerFee + e.SellerFee), cancellationToken) ?? 0m;
-
-        var heldQuery = query.Where(EscrowMoneyBuckets.IsHeld);
-        var totalEscrowLockedAmount = await heldQuery
-            .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
-        var totalLockedCount = await heldQuery.CountAsync(cancellationToken);
-
-        var totalPayoutCompletedAmount = await query
-            .Where(EscrowMoneyBuckets.HasSuccessfulPayout)
-            .SumAsync(e => (decimal?)e.PayoutTransaction!.Amount, cancellationToken) ?? 0m;
-
-        var totalRefundedAmount = await query
-            .Where(e => e.Status == EscrowStatus.Refunded)
-            .SumAsync(e => (decimal?)e.TotalBuyerPaid, cancellationToken) ?? 0m;
+        // 2. Summary cards over the filtered rows, across all pages. The money of each order is split the same
+        //    way as on the Admin Dashboard, so Inflow = Held in escrow + Paid out + Refunded + Net revenue.
+        var totals = OrderMoney.Sum(await query.Select(OrderMoney.Columns).ToListAsync(cancellationToken));
 
         var totalDisputedCount = await query
             .CountAsync(e => e.Status == EscrowStatus.Disputed, cancellationToken);
@@ -74,54 +66,76 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
             .Take(size)
             .ToListAsync(cancellationToken);
 
-        // 4. Map DTO
-        var dtos = items.Select(e => new AdminTransactionDto
+        // 4. Map DTO. The money of each row is split like the summary cards, so the rows add up to them.
+        var dtos = items.Select(e =>
         {
-            EscrowId = e.Id,
-            ListingId = e.ListingId,
-            BundleId = e.BundleId,
-            EventId = e.Listing?.EventId ?? Guid.Empty,
-            EventName = e.Listing?.Event?.Name ?? string.Empty,
-            OriginalTicketCode = e.Listing?.OriginalTicketCode ?? string.Empty,
-            NewTicketCode = e.NewTicketCode,
-            BuyerId = e.BuyerId,
-            BuyerName = e.Buyer?.FullName ?? string.Empty,
-            BuyerEmail = e.Buyer?.Email ?? string.Empty,
-            BuyerPhone = e.Buyer?.PhoneNumber,
-            SellerId = e.SellerId,
-            SellerName = e.Seller?.FullName ?? string.Empty,
-            SellerEmail = e.Seller?.Email ?? string.Empty,
-            SellerPhone = e.Seller?.PhoneNumber,
-            OriginalTicketPrice = e.OriginalTicketPrice,
-            BuyerFee = e.BuyerFee,
-            SellerFee = e.SellerFee,
-            TotalBuyerPaid = e.TotalBuyerPaid,
-            NetSellerPayout = e.NetSellerPayout,
-            PaymentReference = e.PaymentReference,
-            BankTransactionReference = e.BankTransactionReference,
-            Status = e.Status,
-            InSettlementBuffer = e.InSettlementBuffer,
-            TransferredAt = e.TransferredAt,
-            UnlockAt = e.UnlockAt,
-            DisputeDeadline = e.DisputeDeadline,
-            DisputeWaived = e.DisputeWaived,
-            DisputeWaivedAt = e.DisputeWaivedAt,
-            RefundedAt = e.Status == EscrowStatus.Refunded ? e.UpdatedAt : null,
-            CreatedAt = e.CreatedAt,
-            UpdatedAt = e.UpdatedAt,
-            PayoutId = e.PayoutTransaction?.Id,
-            PayoutCode = e.PayoutTransaction?.PayoutCode,
-            PayoutStatus = e.PayoutTransaction?.Status,
-            PayoutAmount = e.PayoutTransaction?.Amount,
-            RecipientBankCode = e.PayoutTransaction?.RecipientBankCode,
-            RecipientAccountNumber = e.PayoutTransaction?.RecipientAccountNumber,
-            RecipientAccountName = e.PayoutTransaction?.RecipientAccountName,
-            BankReferenceCode = e.PayoutTransaction?.BankReferenceCode,
-            PayoutProcessedAt = e.PayoutTransaction?.ProcessedAt,
-            PayoutErrorMessage = e.PayoutTransaction?.LastErrorMessage,
-            PayoutRetryCount = e.PayoutTransaction?.RetryCount ?? 0,
-            DisputeId = e.Dispute?.Id,
-            DisputeStatus = e.Dispute?.Status
+            var money = OrderMoney.Split(e);
+            return new AdminTransactionDto
+            {
+                EscrowId = e.Id,
+                ListingId = e.ListingId,
+                BundleId = e.BundleId,
+                EventId = e.Listing?.EventId ?? Guid.Empty,
+                EventName = e.Listing?.Event?.Name ?? string.Empty,
+                OriginalTicketCode = e.Listing?.OriginalTicketCode ?? string.Empty,
+                NewTicketCode = e.NewTicketCode,
+                BuyerId = e.BuyerId,
+                BuyerName = e.Buyer?.FullName ?? string.Empty,
+                BuyerEmail = e.Buyer?.Email ?? string.Empty,
+                BuyerPhone = e.Buyer?.PhoneNumber,
+                SellerId = e.SellerId,
+                SellerName = e.Seller?.FullName ?? string.Empty,
+                SellerEmail = e.Seller?.Email ?? string.Empty,
+                SellerPhone = e.Seller?.PhoneNumber,
+                OriginalTicketPrice = e.OriginalTicketPrice,
+                BuyerFee = e.BuyerFee,
+                SellerFee = e.SellerFee,
+                TotalBuyerPaid = e.TotalBuyerPaid,
+                NetSellerPayout = e.NetSellerPayout,
+                MoneyIn = money.In,
+                MoneyPaidOut = money.PaidOut,
+                MoneyRefunded = money.Refunded,
+                MoneyHeld = money.Held,
+                MoneyRevenue = money.Revenue,
+                PaymentReference = e.PaymentReference,
+                BankTransactionReference = e.BankTransactionReference,
+                IsSimulated = e.BankTransactionReference != null && e.BankTransactionReference.StartsWith("SIM_"),
+                Status = e.Status,
+                InSettlementBuffer = e.InSettlementBuffer,
+                TransferredAt = e.TransferredAt,
+                UnlockAt = e.UnlockAt,
+                DisputeDeadline = e.DisputeDeadline,
+                DisputeWaived = e.DisputeWaived,
+                DisputeWaivedAt = e.DisputeWaivedAt,
+                RefundedAt = e.RefundedAt,
+                TransferReviewStartedAt = e.TransferReviewStartedAt,
+                TransferReviewDecideAt = e.TransferReviewDecideAt,
+                TransferReviewNote = e.TransferReviewNote,
+                OrganizerRevokePending = e.OrganizerRevokePending,
+                CreatedAt = e.CreatedAt,
+                UpdatedAt = e.UpdatedAt,
+                PayoutId = e.PayoutTransaction?.Id,
+                PayoutCode = e.PayoutTransaction?.PayoutCode,
+                PayoutStatus = e.PayoutTransaction?.Status,
+                PayoutAmount = e.PayoutTransaction?.Amount,
+                RecipientBankCode = e.PayoutTransaction?.RecipientBankCode,
+                RecipientAccountNumber = e.PayoutTransaction?.RecipientAccountNumber,
+                RecipientAccountName = e.PayoutTransaction?.RecipientAccountName,
+                BankReferenceCode = e.PayoutTransaction?.BankReferenceCode,
+                PayoutProcessedAt = e.PayoutTransaction?.ProcessedAt,
+                PayoutErrorMessage = e.PayoutTransaction?.LastErrorMessage,
+                PayoutRetryCount = e.PayoutTransaction?.RetryCount ?? 0,
+                DisputeId = e.Dispute?.Id,
+                DisputeStatus = e.Dispute?.Status,
+                DisputeRefundAmount = e.Dispute?.Resolution == DisputeResolution.RefundBuyer ? e.Dispute.RefundAmount : null,
+                Stage = MoneyStages.Of(e.Status, e.PayoutTransaction?.Status),
+                DisputeAutoDecideAt = e.Dispute != null && e.Dispute.Status == DisputeStatus.Open
+                    ? e.Dispute.CreatedAt.Add(DisputeAutoResolution.DecideAfter)
+                    : null,
+                PayoutNextRetryAt = e.PayoutTransaction?.Status == PayoutStatus.Failed
+                    ? e.PayoutTransaction.UpdatedAt.Add(_payoutRetryInterval)
+                    : null
+            };
         }).ToList();
 
         var paginatedList = new PaginatedList<AdminTransactionDto>(dtos, totalCount, page, size);
@@ -129,15 +143,17 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
         var result = new AdminTransactionsResponseDto
         {
             Transactions = paginatedList,
+            StageCounts = stageCounts,
             Summary = new AdminTransactionsSummaryDto
             {
-                TotalInflowAmount = totalInflowAmount,
-                TotalNetRevenue = totalNetRevenue,
-                TotalEscrowLockedAmount = totalEscrowLockedAmount,
-                TotalLockedCount = totalLockedCount,
-                TotalPayoutCompletedAmount = totalPayoutCompletedAmount,
-                TotalRefundedAmount = totalRefundedAmount,
-                TotalDisputedCount = totalDisputedCount
+                TotalInflowAmount = totals.Inflow,
+                TotalNetRevenue = totals.NetRevenue,
+                TotalEscrowLockedAmount = totals.Held,
+                TotalLockedCount = totals.OpenCount,
+                TotalPayoutCompletedAmount = totals.PaidOut,
+                TotalRefundedAmount = totals.Refunded,
+                TotalDisputedCount = totalDisputedCount,
+                TotalUnmatchedMoney = (await TicketShield.Application.Features.IncomingTransfers.IncomingMoney.TotalsAsync(_dbContext, cancellationToken)).Unmatched
             }
         };
 
@@ -146,6 +162,11 @@ public class GetAdminTransactionsQueryHandler : IRequestHandler<GetAdminTransact
 
     private static IQueryable<EscrowTransaction> ApplyFilters(IQueryable<EscrowTransaction> query, GetAdminTransactionsQuery request)
     {
+        if (request.EventId.HasValue)
+        {
+            query = query.Where(e => e.Listing != null && e.Listing.EventId == request.EventId.Value);
+        }
+
         // Lọc theo trạng thái Escrow
         if (request.Status.HasValue)
         {

@@ -576,7 +576,7 @@ public class IdempotentWebhookAndAcidEscrowTests
                 It.IsAny<string?>(),
                 It.IsAny<string?>(),
                 It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("Organizer gRPC service is unavailable"));
+            .ThrowsAsync(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.FailedPrecondition, "TICKET_CHANGED")));
 
         var handler = new ProcessSePayWebhookCommandHandler(db, null, null, null, mockVerification.Object);
 
@@ -867,6 +867,21 @@ public class IdempotentWebhookAndAcidEscrowTests
         mockNotifier.Verify(n => n.NotifyOrderSettledAsync(listing.Id, It.IsAny<object>(), It.IsAny<CancellationToken>()), Times.Once);
         mockEmailService.Verify(e => e.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.AtLeastOnce);
 
+        // The realtime hub has no auth (the seller's group and the public listing group get these events),
+        // so no event may carry the buyer's new ticket code or QR data.
+        var realtimePayloads = mockNotifier.Invocations
+            .Where(i => i.Method.Name is nameof(IPaymentRealtimeNotifier.NotifyPaymentApprovedAsync)
+                or nameof(IPaymentRealtimeNotifier.NotifyOrderSettledAsync))
+            .Select(i => System.Text.Json.JsonSerializer.Serialize(i.Arguments[1]))
+            .ToList();
+        Assert.NotEmpty(realtimePayloads);
+        Assert.All(realtimePayloads, json =>
+        {
+            Assert.DoesNotContain("NEW-TCK-NOTIF-001", json);
+            Assert.DoesNotContain("newTicketCode", json);
+            Assert.DoesNotContain("qrCodeData", json);
+        });
+
         // Act 2: Webhook lần 2 trùng mã giao dịch
         var res2 = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
         Assert.True(res2.Success);
@@ -903,10 +918,10 @@ public class IdempotentWebhookAndAcidEscrowTests
             ReferenceCode = "BANK-UNDER-01"
         };
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None));
-        Assert.Contains("is less than total required amount", ex.Message);
+        // Act & Assert (BR-E07): không xác nhận, trả lại đúng số đã nhận
+        var result = await handler.Handle(new ProcessSePayWebhookCommand(payload), CancellationToken.None);
+        Assert.Equal("Underpaid", result.Data.MatchStatus);
+        Assert.Equal(500_000m, result.Data.RefundAmount);
 
         // Database không bị ảnh hưởng: Escrow vẫn Pending, Listing vẫn Transacting, không có vé mới
         db.ChangeTracker.Clear();

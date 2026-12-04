@@ -9,6 +9,8 @@ public class MyPayoutDto
     public DateTimeOffset? UnlockAt { get; set; }
     public string EventName { get; set; } = string.Empty;
     public string OriginalTicketCode { get; set; } = string.Empty;
+    /// <summary>D10: every ticket of the order (the seller's own codes); a combo has several.</summary>
+    public List<string> TicketCodes { get; set; } = new();
     public decimal Amount { get; set; }
     public string Status { get; set; } = string.Empty;
     public string RecipientBankCode { get; set; } = string.Empty;

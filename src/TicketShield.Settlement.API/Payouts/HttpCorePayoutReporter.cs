@@ -13,7 +13,10 @@ public class HttpCorePayoutReporter : ICorePayoutReporter
         _sharedSecret = configuration["Settlement:SharedSecret"] ?? "";
     }
 
-    public async Task<bool> ReportAsync(Guid escrowId, string idempotencyKey, bool succeeded, string? bankReference, CancellationToken cancellationToken)
+    public Task<bool> ReportAsync(Guid escrowId, string idempotencyKey, bool succeeded, string? bankReference, CancellationToken cancellationToken)
+        => ReportAsync(escrowId, idempotencyKey, succeeded, bankReference, null, cancellationToken);
+
+    public async Task<bool> ReportAsync(Guid escrowId, string idempotencyKey, bool succeeded, string? bankReference, string? failureReason, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "api/v1/internal/payouts/reports")
         {
@@ -22,7 +25,8 @@ public class HttpCorePayoutReporter : ICorePayoutReporter
                 escrowId,
                 idempotencyKey,
                 succeeded,
-                bankReference
+                bankReference,
+                failureReason
             })
         };
         request.Headers.TryAddWithoutValidation("X-Settlement-Key", _sharedSecret);
