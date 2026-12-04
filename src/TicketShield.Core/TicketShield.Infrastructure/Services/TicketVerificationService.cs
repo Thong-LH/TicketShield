@@ -50,6 +50,9 @@ public class TicketVerificationService : ITicketVerificationService
 
     private static ResaleWorkflowException Error(string code, int status = 409) => new(code, status);
 
+    /// <summary>How long a new operation belongs to the request that started it: up to three organizer calls.</summary>
+    private TimeSpan InFlightGrace => TimeSpan.FromSeconds(Math.Max(30, _options.DeadlineSeconds * 3));
+
     private static string SessionKey(string id) => "session:" + id;
 
     private static string OpKey(string actor, string kind, string id) => $"op:{actor}:{kind}:{id}";
@@ -414,7 +417,11 @@ public class TicketVerificationService : ITicketVerificationService
                 Kind = kind,
                 SessionId = session.Id,
                 Seller = seller,
-                Fingerprint = fingerprint
+                Fingerprint = fingerprint,
+                // The request that starts the operation is still running it: the recovery worker only takes over
+                // once that request has had time to finish, otherwise both run it at once (a listing inserted
+                // twice, a session overwritten by an older copy).
+                NextAttemptAt = _clock.GetUtcNow().Add(InFlightGrace)
             };
 
             if (payload is PublishBody publish)
