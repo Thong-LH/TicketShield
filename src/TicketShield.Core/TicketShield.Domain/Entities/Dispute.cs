@@ -28,6 +28,13 @@ public class Dispute : BaseEntity
     public DateTimeOffset? AutoResolveFailedAt { get; set; }
     public string? AutoResolveError { get; set; }
 
+    /// <summary>Organizer escalation workflow: null | PENDING | RESOLVED | REFUND_RECOMMENDED | REJECTED.</summary>
+    public string? OrganizerReviewStatus { get; set; }
+    public DateTimeOffset? OrganizerForwardedAt { get; set; }
+    public string? OrganizerForwardNote { get; set; }
+    public DateTimeOffset? OrganizerRespondedAt { get; set; }
+    public string? OrganizerResponseNote { get; set; }
+
     // Navigation
     public EscrowTransaction Escrow { get; set; } = null!;
     public ShadowUser Buyer { get; set; } = null!;

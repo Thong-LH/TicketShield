@@ -157,6 +157,29 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("harvested_at");
 
+                    b.Property<string>("OrganizerForwardNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("organizer_forward_note");
+
+                    b.Property<DateTimeOffset?>("OrganizerForwardedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("organizer_forwarded_at");
+
+                    b.Property<DateTimeOffset?>("OrganizerRespondedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("organizer_responded_at");
+
+                    b.Property<string>("OrganizerResponseNote")
+                        .HasMaxLength(1500)
+                        .HasColumnType("character varying(1500)")
+                        .HasColumnName("organizer_response_note");
+
+                    b.Property<string>("OrganizerReviewStatus")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("organizer_review_status");
+
                     b.Property<string>("ReasonCode")
                         .IsRequired()
                         .HasColumnType("text")
