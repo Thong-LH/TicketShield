@@ -21,6 +21,23 @@ namespace TicketShield.UnitTests.Features.UserBankAccounts;
 
 public class UserBankAccountsTests
 {
+    [Theory]
+    [InlineData("abc123")]
+    [InlineData("123-456")]
+    [InlineData("１２３４５６")]
+    public async Task CreateUserBankAccount_NonNumericNumber_RejectsWithoutSavingOrPublishing(string number)
+    {
+        var (db, user) = CreateInMemoryIdentityDbContext();
+        var publisher = new Mock<IPublishEndpoint>(MockBehavior.Strict);
+        var handler = CreateHandler(db, new MockCurrentUserService(user.Id), publisher);
+
+        await Assert.ThrowsAsync<BadRequestException>(() => handler.Handle(
+            new CreateUserBankAccountCommand("MB", number, "QA TEST"), CancellationToken.None));
+
+        Assert.Empty(await db.UserBankAccounts.ToListAsync());
+        publisher.VerifyNoOtherCalls();
+    }
+
     [Fact]
     public async Task LookupAccountHolderName_WhenCredentialsAreMissing_FailsClosed()
     {
