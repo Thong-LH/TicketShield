@@ -29,7 +29,8 @@ public class AntiBotGuardService(
     ILogger<AntiBotGuardService> logger,
     IShadowMetricsAggregator? metricsAggregator = null,
     IFprMetricLogger? fprLogger = null,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    IAntiBotDynamicPolicyService? policyService = null)
     : IAntiBotGuardService
 {
     private readonly TimeSpan _guardTimeout = TimeSpan.FromMilliseconds(options.Value.GuardTimeoutMs);
@@ -143,17 +144,20 @@ public class AntiBotGuardService(
         var vectorV2 = enrichedContext.ToRiskVectorV2();
 
         var mode = _options.ExecutionMode;
+        var dynamicPolicy = policyService != null
+            ? await policyService.GetPolicyAsync(ct)
+            : null;
 
         // =========================================================================
         // CASE A: CHẾ ĐỘ ENFORCE (Mô hình v2.0 nắm quyền quyết định traffic)
         // =========================================================================
         if (mode == AntiBotExecutionMode.Enforce)
         {
-            var v2Score = scoringService.EvaluateV2(vectorV2);
+            var v2Score = ApplyDynamicPolicy(scoringService.EvaluateV2(vectorV2), dynamicPolicy);
             AntiBotScoreResponse? v1Score = null;
             try
             {
-                v1Score = scoringService.Evaluate(vectorV1);
+                v1Score = ApplyDynamicPolicy(scoringService.Evaluate(vectorV1), dynamicPolicy);
             }
             catch (Exception ex)
             {
@@ -209,7 +213,7 @@ public class AntiBotGuardService(
         // CASE B: CHẾ ĐỘ SHADOW HOẶC AUDIT (Mô hình v1.0 quyết định traffic thực tế)
         // Mô hình v2.0 chạy ngầm với Fault Isolation tuyệt đối bảo vệ luồng checkout
         // =========================================================================
-        var primaryScore = scoringService.Evaluate(vectorV1);
+        var primaryScore = ApplyDynamicPolicy(scoringService.Evaluate(vectorV1), dynamicPolicy);
 
         AntiBotScoreResponse? shadowV2Score = null;
         string shadowCohort = "unknown";
@@ -217,7 +221,7 @@ public class AntiBotGuardService(
 
         try
         {
-            shadowV2Score = scoringService.EvaluateV2(vectorV2);
+            shadowV2Score = ApplyDynamicPolicy(scoringService.EvaluateV2(vectorV2), dynamicPolicy);
             shadowCohort = ComputeCohort(primaryScore.Decision, shadowV2Score.Decision);
         }
         catch (Exception ex)
@@ -269,6 +273,25 @@ public class AntiBotGuardService(
             ShadowDecision = shadowV2Score?.Decision,
             TelemetryContext = enrichedContext
         };
+    }
+
+    private static AntiBotScoreResponse ApplyDynamicPolicy(
+        AntiBotScoreResponse score,
+        AntiBotDynamicPolicy? policy)
+    {
+        if (policy == null)
+        {
+            return score;
+        }
+
+        var decision = score.RiskScore switch
+        {
+            _ when score.RiskScore < policy.AllowThreshold => AntiBotDecision.Allow,
+            _ when score.RiskScore >= policy.BlockThreshold => AntiBotDecision.Block,
+            _ => AntiBotDecision.Challenge
+        };
+
+        return score with { Decision = decision.ToString() };
     }
 
     private static string ComputeCohort(string dec1, string dec2)

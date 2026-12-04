@@ -38,6 +38,50 @@ public class AntiBotPolicyManager : IAntiBotPolicyManager
         };
 
         _policies[string.Empty] = _defaultPolicy;
+
+        // Nạp lại chính sách toàn cục từ Redis nếu đã lưu trước đó (tránh lệch giữa Portal và Gateway sau khi restart)
+        if (_redis != null && _redis.IsConnected)
+        {
+            try
+            {
+                var raw = _redis.GetDatabase().StringGet(PolicyRedisKey);
+                if (raw.HasValue && !raw.IsNullOrEmpty)
+                {
+                    var saved = System.Text.Json.JsonSerializer.Deserialize<AntiBotPolicyConfig>(
+                        (string)raw!,
+                        new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+                    if (saved != null &&
+                        saved.AllowThreshold >= 0.01f && saved.AllowThreshold <= 0.95f &&
+                        saved.BlockThreshold >= 0.05f && saved.BlockThreshold <= 0.99f &&
+                        saved.AllowThreshold < saved.BlockThreshold)
+                    {
+                        var hydrated = new AntiBotPolicyConfig
+                        {
+                            AllowThreshold = (float)Math.Round(saved.AllowThreshold, 4),
+                            BlockThreshold = (float)Math.Round(saved.BlockThreshold, 4),
+                            ChallengeMode = saved.ChallengeMode?.Trim().ToLowerInvariant() switch
+                            {
+                                "turnstile" => "turnstile",
+                                "sequential" => "sequential",
+                                _ => "recaptcha"
+                            },
+                            MaxClockSkewSeconds = Math.Clamp(saved.MaxClockSkewSeconds, 5, 30),
+                            LastUpdatedAtUtc = saved.LastUpdatedAtUtc == default ? DateTime.UtcNow : saved.LastUpdatedAtUtc,
+                            UpdatedBy = string.IsNullOrWhiteSpace(saved.UpdatedBy) ? "RedisSync" : saved.UpdatedBy
+                        };
+                        _policies[string.Empty] = hydrated;
+                        _logger.LogInformation(
+                            "Loaded AntiBot Policy from Redis: Allow={Allow}, Block={Block}, Mode={Mode}, ClockSkew={Skew}s",
+                            hydrated.AllowThreshold, hydrated.BlockThreshold, hydrated.ChallengeMode, hydrated.MaxClockSkewSeconds);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to load persisted AntiBot policy from Redis {Key}; using defaults.", PolicyRedisKey);
+            }
+        }
     }
 
     public AntiBotPolicyConfig GetPolicy(string? eventId = null)
