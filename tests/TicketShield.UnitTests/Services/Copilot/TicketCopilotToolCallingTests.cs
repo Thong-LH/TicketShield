@@ -228,6 +228,241 @@ public class TicketCopilotToolCallingTests : IDisposable
         Assert.Contains("đ", result.Message);
     }
 
+    [Fact]
+    public async Task ChatAsync_JapanesePrompt_LiveToolCalling_PreservesJapaneseReplyAndNeutralPayload()
+    {
+        const string expectedJapaneseReply = "VIP Aの上限価格は2,750,000 VNDです。2,300,000 VNDは上限内です。";
+        var capturedPayloads = new List<string>();
+        var callIndex = 0;
+
+        using var handler = new StubGeminiHttpHandler(async (request, _) =>
+        {
+            if (request.Content != null)
+            {
+                capturedPayloads.Add(await request.Content.ReadAsStringAsync());
+            }
+
+            callIndex++;
+            var json = callIndex == 1
+                ? """
+                  {
+                    "candidates": [
+                      {
+                        "content": {
+                          "role": "model",
+                          "parts": [
+                            {
+                              "functionCall": {
+                                "name": "CheckPriceCap",
+                                "args": {
+                                  "tierName": "VIP A",
+                                  "proposedPrice": 2300000
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                  """
+                : $$"""
+                  {
+                    "candidates": [
+                      {
+                        "content": {
+                          "role": "model",
+                          "parts": [
+                            { "text": "{{expectedJapaneseReply}}" }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                  """;
+
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var httpClient = new System.Net.Http.HttpClient(handler);
+        var options = Microsoft.Extensions.Options.Options.Create(new AiAssistantOptions
+        {
+            Gemini = new GeminiOptions
+            {
+                ApiKey = "unit-test-key",
+                Model = "gemini-2.5-flash"
+            }
+        });
+
+        var service = new TicketShield.Infrastructure.Services.Copilot.TicketCopilotService(
+            _dbContext,
+            new PromptSanitizer(),
+            options,
+            httpClient,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<TicketShield.Infrastructure.Services.Copilot.TicketCopilotService>.Instance);
+
+        var response = await service.ChatAsync(new TicketShield.Application.Common.Models.Copilot.CopilotChatRequest
+        {
+            Message = "VIP Aを2,300,000 VNDで売ってもいいですか？"
+        });
+
+        Assert.Equal(expectedJapaneseReply, response.Reply);
+        Assert.Equal(2, capturedPayloads.Count);
+        Assert.Contains("CheckPriceCap", capturedPayloads[1]);
+        Assert.Contains("\"isWithinCeiling\":true", capturedPayloads[1]);
+        Assert.DoesNotContain("hợp lệ", capturedPayloads[1]);
+        Assert.DoesNotContain("is valid", capturedPayloads[1]);
+    }
+
+    [Fact]
+    public async Task FindPairResaleTicketsAsync_ExactTwoTicketAllOrNothingBundle_ReturnsValidPair()
+    {
+        var bundleId = Guid.NewGuid();
+        _dbContext.ResaleListings.AddRange(
+            CreatePairListing(Guid.NewGuid(), bundleId, isAllOrNothing: true, seatZone: "ZonePairExact - Row B - Seat 10", resalePrice: 1800000m),
+            CreatePairListing(Guid.NewGuid(), bundleId, isAllOrNothing: true, seatZone: "ZonePairExact - Row B - Seat 11", resalePrice: 1850000m));
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _service.FindPairResaleTicketsAsync(null, null, null, "ZonePairExact");
+
+        var pair = Assert.Single(result.Pairs);
+        Assert.Equal(bundleId, pair.BundleId);
+        Assert.True(pair.IsBundleAllOrNothing);
+        Assert.Equal(2, pair.BundleAvailableCount);
+        Assert.Equal(2, pair.Tickets.Count);
+        Assert.True(pair.AreSeatsAdjacent);
+        Assert.Equal(3650000m, pair.TotalPrice);
+    }
+
+    [Fact]
+    public async Task FindPairResaleTicketsAsync_TwoFromThreeTicketSplitAllowedBundle_ReturnsValidPair()
+    {
+        var bundleId = Guid.NewGuid();
+        _dbContext.ResaleListings.AddRange(
+            CreatePairListing(Guid.NewGuid(), bundleId, isAllOrNothing: false, seatZone: "ZoneSplit3 - Row C - Seat 1", resalePrice: 1900000m),
+            CreatePairListing(Guid.NewGuid(), bundleId, isAllOrNothing: false, seatZone: "ZoneSplit3 - Row C - Seat 2", resalePrice: 1950000m),
+            CreatePairListing(Guid.NewGuid(), bundleId, isAllOrNothing: false, seatZone: "ZoneSplit3 - Row C - Seat 3", resalePrice: 2100000m));
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _service.FindPairResaleTicketsAsync(null, null, null, "ZoneSplit3");
+
+        var pair = Assert.Single(result.Pairs);
+        Assert.Equal(bundleId, pair.BundleId);
+        Assert.False(pair.IsBundleAllOrNothing);
+        Assert.Equal(3, pair.BundleAvailableCount);
+        Assert.Equal(2, pair.Tickets.Count);
+        Assert.All(pair.Tickets, t => Assert.Equal(bundleId, t.PairGroupId));
+    }
+
+    [Fact]
+    public async Task FindPairResaleTicketsAsync_LargeAllOrNothingBundle_SkippedAndExplained()
+    {
+        var largeBundleId = Guid.NewGuid();
+        var validBundleId = Guid.NewGuid();
+        _dbContext.ResaleListings.AddRange(
+            CreatePairListing(Guid.NewGuid(), largeBundleId, isAllOrNothing: true, seatZone: "ZoneSkipLarge - Row D - Seat 1"),
+            CreatePairListing(Guid.NewGuid(), largeBundleId, isAllOrNothing: true, seatZone: "ZoneSkipLarge - Row D - Seat 2"),
+            CreatePairListing(Guid.NewGuid(), largeBundleId, isAllOrNothing: true, seatZone: "ZoneSkipLarge - Row D - Seat 3"),
+            CreatePairListing(Guid.NewGuid(), validBundleId, isAllOrNothing: true, seatZone: "ZoneSkipLarge - Row E - Seat 4"),
+            CreatePairListing(Guid.NewGuid(), validBundleId, isAllOrNothing: true, seatZone: "ZoneSkipLarge - Row E - Seat 5"));
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _service.FindPairResaleTicketsAsync(null, null, null, "ZoneSkipLarge");
+
+        var pair = Assert.Single(result.Pairs);
+        Assert.Equal(validBundleId, pair.BundleId);
+
+        var skipped = Assert.Single(result.SkippedLargeAllOrNothingBundles);
+        Assert.Equal(largeBundleId, skipped.BundleId);
+        Assert.Equal(3, skipped.BundleTicketCount);
+    }
+
+    [Fact]
+    public async Task FindPairResaleTicketsAsync_DifferentBundlesOrNoBundleId_NeverPaired()
+    {
+        _dbContext.ResaleListings.AddRange(
+            new ResaleListing
+            {
+                Id = Guid.NewGuid(),
+                SellerId = Guid.NewGuid(),
+                EventId = _eventId,
+                TierId = _tierId,
+                BundleId = null,
+                IsBundleAllOrNothing = false,
+                OriginalTicketCode = "ORIG-NOBND1",
+                ResalePrice = 2000000m,
+                OriginalPrice = 2500000m,
+                AppliedMarkupPercentage = 0m,
+                ListingStatus = ListingStatus.Verified,
+                SeatZone = "ZoneIsolated - Row F - Seat 1"
+            },
+            CreatePairListing(Guid.NewGuid(), Guid.NewGuid(), isAllOrNothing: false, seatZone: "ZoneIsolated - Row F - Seat 2"),
+            CreatePairListing(Guid.NewGuid(), Guid.NewGuid(), isAllOrNothing: false, seatZone: "ZoneIsolated - Row F - Seat 3"));
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _service.FindPairResaleTicketsAsync(null, null, null, "ZoneIsolated");
+
+        Assert.Empty(result.Pairs);
+    }
+
+    [Fact]
+    public async Task TryVerifyAdjacentSeats_AndRequireAdjacentFlag_StrictConsecutiveVerification()
+    {
+        Assert.False(TicketShield.Infrastructure.Services.Copilot.TicketCopilotService.TryVerifyAdjacentSeats("Zone A", "Zone A").IsAdjacent);
+        Assert.False(TicketShield.Infrastructure.Services.Copilot.TicketCopilotService.TryVerifyAdjacentSeats("Khu A - Hang 3 - Ghe 12", "Khu A - Hang 4 - Ghe 13").IsAdjacent);
+        Assert.False(TicketShield.Infrastructure.Services.Copilot.TicketCopilotService.TryVerifyAdjacentSeats("Khu A - Hang B - Ghe 10", "Khu A - Hang B - Ghe 12").IsAdjacent);
+        Assert.True(TicketShield.Infrastructure.Services.Copilot.TicketCopilotService.TryVerifyAdjacentSeats("Khu A - Hang B - A10", "Khu A - Hang B - A11").IsAdjacent);
+
+        var nonAdjacentBundleId = Guid.NewGuid();
+        var adjacentBundleId = Guid.NewGuid();
+        _dbContext.ResaleListings.AddRange(
+            CreatePairListing(Guid.NewGuid(), nonAdjacentBundleId, isAllOrNothing: false, seatZone: "ZoneAdjOnly"),
+            CreatePairListing(Guid.NewGuid(), nonAdjacentBundleId, isAllOrNothing: false, seatZone: "ZoneAdjOnly"),
+            CreatePairListing(Guid.NewGuid(), adjacentBundleId, isAllOrNothing: false, seatZone: "ZoneAdjOnly - Row 1 - Seat 5"),
+            CreatePairListing(Guid.NewGuid(), adjacentBundleId, isAllOrNothing: false, seatZone: "ZoneAdjOnly - Row 1 - Seat 6"));
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _service.FindPairResaleTicketsAsync(null, null, null, "ZoneAdjOnly", requireAdjacentSeats: true);
+
+        var pair = Assert.Single(result.Pairs);
+        Assert.Equal(adjacentBundleId, pair.BundleId);
+        Assert.True(pair.AreSeatsAdjacent);
+    }
+
+    private ResaleListing CreatePairListing(
+        Guid id,
+        Guid bundleId,
+        bool isAllOrNothing,
+        string? seatZone,
+        decimal resalePrice = 2000000m,
+        ListingStatus status = ListingStatus.Verified) => new()
+    {
+        Id = id,
+        SellerId = Guid.NewGuid(),
+        EventId = _eventId,
+        TierId = _tierId,
+        BundleId = bundleId,
+        IsBundleAllOrNothing = isAllOrNothing,
+        OriginalTicketCode = $"ORIG-{id.ToString("N")[..6]}",
+        ResalePrice = resalePrice,
+        OriginalPrice = 2500000m,
+        AppliedMarkupPercentage = 0m,
+        ListingStatus = status,
+        SeatZone = seatZone
+    };
+
+    private sealed class StubGeminiHttpHandler(
+        Func<System.Net.Http.HttpRequestMessage, CancellationToken, Task<System.Net.Http.HttpResponseMessage>> responder)
+        : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            CancellationToken cancellationToken) => responder(request, cancellationToken);
+    }
+
     public void Dispose()
     {
         _dbContext.Dispose();

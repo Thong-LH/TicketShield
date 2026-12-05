@@ -29,6 +29,7 @@ import onnxruntime as ort  # type: ignore
 
 CUR_DIR = os.path.dirname(os.path.abspath(__file__))
 AI_ENGINE_DIR = os.path.abspath(os.path.join(CUR_DIR, ".."))
+REPO_ROOT = os.path.abspath(os.path.join(CUR_DIR, "../../.."))
 WORKSPACE_ROOT = os.path.abspath(os.path.join(CUR_DIR, "../../../.."))
 
 for p in [AI_ENGINE_DIR, WORKSPACE_ROOT]:
@@ -44,6 +45,7 @@ try:
         DEFAULT_MODEL_OUTPUT_PATH,
         build_random_forest_model,
         load_and_preprocess_dataset,
+        train_calibrated_model_v2,
     )
 except ImportError:
     from TicketShield.src.AIEngine.app.feature_pipeline import (
@@ -54,12 +56,18 @@ except ImportError:
         DEFAULT_MODEL_OUTPUT_PATH,
         build_random_forest_model,
         load_and_preprocess_dataset,
+        train_calibrated_model_v2,
     )
 
 DEFAULT_ONNX_AI_PATH = os.path.join(AI_ENGINE_DIR, "models", "anti_bot_model_v2.onnx")
 DEFAULT_META_AI_PATH = os.path.join(AI_ENGINE_DIR, "models", "model_v2_metadata.json")
 
-GATEWAY_MODELS_DIR = os.path.join(WORKSPACE_ROOT, "TicketShield", "src", "TicketShield.AntiBot.Gateway", "models")
+_LOCAL_GW_MODELS_DIR = os.path.join(REPO_ROOT, "src", "TicketShield.AntiBot.Gateway", "models")
+GATEWAY_MODELS_DIR = (
+    _LOCAL_GW_MODELS_DIR
+    if os.path.exists(os.path.join(REPO_ROOT, "src", "TicketShield.AntiBot.Gateway"))
+    else os.path.join(WORKSPACE_ROOT, "TicketShield", "src", "TicketShield.AntiBot.Gateway", "models")
+)
 DEFAULT_ONNX_GATEWAY_PATH = os.path.join(GATEWAY_MODELS_DIR, "anti_bot_model_v2.onnx")
 DEFAULT_META_GATEWAY_PATH = os.path.join(GATEWAY_MODELS_DIR, "model_v2_metadata.json")
 
@@ -267,20 +275,12 @@ def run_full_onnx_export() -> Dict[str, Any]:
     print(" 🚀 XUẤT BẢN IN-PROCESS ONNX v2.0 & ĐO LƯỜNG ĐỘ TRỄ SUY DIỄN (13.3.3.4)")
     print("=" * 75)
 
-    # 1. Nạp mô hình v2.0
-    if not os.path.exists(DEFAULT_MODEL_OUTPUT_PATH):
-        print(f"[!] Không tìm thấy {DEFAULT_MODEL_OUTPUT_PATH}. Tiến hành huấn luyện lại...")
-        X, y, _ = load_and_preprocess_dataset()
-        clf = build_random_forest_model()
-        clf.fit(X, y)
-        os.makedirs(os.path.dirname(DEFAULT_MODEL_OUTPUT_PATH), exist_ok=True)
-        joblib.dump(clf, DEFAULT_MODEL_OUTPUT_PATH)
-    else:
-        print(f"[*] Nạp mô hình v2.0 từ: {DEFAULT_MODEL_OUTPUT_PATH}")
-        clf = joblib.load(DEFAULT_MODEL_OUTPUT_PATH)
-
-    # Nạp dataset để test cross-inference
-    X, _, _ = load_and_preprocess_dataset()
+    # 1. Huấn luyện lại mô hình v2.0 kèm Runtime Calibration và lưu joblib
+    print("[*] Huấn luyện mô hình v2.0 (2,000 mẫu + Runtime Calibration)...")
+    X, y, _ = load_and_preprocess_dataset()
+    clf = train_calibrated_model_v2(X, y)
+    os.makedirs(os.path.dirname(DEFAULT_MODEL_OUTPUT_PATH), exist_ok=True)
+    joblib.dump(clf, DEFAULT_MODEL_OUTPUT_PATH)
 
     # 2. Chuyển đổi sang ONNX
     print("\n[1/4] Chuyển đổi RandomForest sang ONNX (opset=17, zipmap=False)...")

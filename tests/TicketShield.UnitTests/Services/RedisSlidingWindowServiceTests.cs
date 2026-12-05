@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using MockOrganizer.API.Services;
+using Moq;
 using Xunit;
 
 namespace TicketShield.UnitTests.Services;
@@ -349,5 +350,44 @@ public sealed class RedisSlidingWindowServiceTests
         // Giải phóng hết hoặc quá số lượng -> trả về 0
         await _service.ReleaseHoldAsync(email, 5);
         Assert.Equal(0, await _service.GetConcurrentHoldAsync(email));
+    }
+
+    [Fact]
+    public async Task RedisSlidingWindow_WhenRedisConnected_UsesRawLuaKeysAndValues()
+    {
+        var dbMock = new Moq.Mock<StackExchange.Redis.IDatabase>();
+        dbMock.Setup(d => d.ScriptEvaluateAsync(
+                Moq.It.IsAny<string>(),
+                Moq.It.Is<StackExchange.Redis.RedisKey[]>(k => k.Length > 0),
+                Moq.It.Is<StackExchange.Redis.RedisValue[]>(v => v.Length == 4),
+                Moq.It.IsAny<StackExchange.Redis.CommandFlags>()))
+            .ReturnsAsync(StackExchange.Redis.RedisResult.Create(2));
+
+        var muxMock = new Moq.Mock<StackExchange.Redis.IConnectionMultiplexer>();
+        muxMock.Setup(m => m.IsConnected).Returns(true);
+        muxMock.Setup(m => m.GetDatabase(Moq.It.IsAny<int>(), Moq.It.IsAny<object>())).Returns(dbMock.Object);
+
+        var sut = new RedisSlidingWindowService(muxMock.Object, _config, _timeProvider);
+        var burst = await sut.RecordAndGetBurstRateAsync("10.0.0.1", "fp-1", "buyer@test.vn");
+        var overlap = await sut.RecordAndGetDeviceAccountOverlapAsync("fp-1", "buyer@test.vn");
+
+        Assert.Equal(2, burst);
+        Assert.Equal(2, overlap);
+        dbMock.Verify(d => d.ScriptEvaluateAsync(
+            Moq.It.IsAny<string>(),
+            Moq.It.Is<StackExchange.Redis.RedisKey[]>(k => k.Length > 0),
+            Moq.It.Is<StackExchange.Redis.RedisValue[]>(v => v.Length == 4),
+            Moq.It.IsAny<StackExchange.Redis.CommandFlags>()), Moq.Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task AntiBotViolationTracker_KeysByDeviceFingerprintAcrossSessionTokenRotations()
+    {
+        var tracker = new AntiBotViolationTracker(clock: _timeProvider);
+        await tracker.RecordViolationAsync("session-token-1", "fp-stable-device", "10.0.0.1", 2);
+
+        var statusWithNewSession = await tracker.GetViolationStatusAsync("session-token-2", "fp-stable-device", "10.0.0.1");
+        Assert.Equal(2, statusWithNewSession.Score);
+        Assert.True(statusWithNewSession.RetryAfterSeconds > 0);
     }
 }

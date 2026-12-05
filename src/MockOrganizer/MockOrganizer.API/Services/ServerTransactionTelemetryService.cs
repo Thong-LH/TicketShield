@@ -57,10 +57,8 @@ public class ServerTransactionTelemetryService(
         var concurrentHold = await holdTask;
         var redisTelemetry = await redisTelemetryTask;
 
-        // Fallback DB nếu Redis chưa có bản ghi (ví dụ test legacy seed DB trực tiếp).
-        // Luôn tạo scope riêng khi có scopeFactory để tránh dùng chung OrganizerDbContext
-        // với luồng Checkout khi AntiBotGuard vượt timeout 20ms và chạy ngầm.
-        if (concurrentHold == 0 && !string.IsNullOrWhiteSpace(buyerEmail) && (scopeFactory != null || db != null))
+        // Fallback DB chỉ khi Redis không khả dụng để tránh query PostgreSQL thừa trong luồng checkout.
+        if (concurrentHold == 0 && !redisTelemetry.IsRedisAvailable && !string.IsNullOrWhiteSpace(buyerEmail) && (scopeFactory != null || db != null))
         {
             try
             {

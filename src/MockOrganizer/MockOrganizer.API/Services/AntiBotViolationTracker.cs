@@ -195,13 +195,9 @@ public class AntiBotViolationTracker : IAntiBotViolationTracker
 
     private static string BuildKey(string? sessionToken, string? deviceFingerprint, string? clientIp)
     {
-        if (!string.IsNullOrWhiteSpace(sessionToken) && !string.IsNullOrWhiteSpace(deviceFingerprint))
-        {
-            return $"{sessionToken}:{deviceFingerprint}";
-        }
         if (!string.IsNullOrWhiteSpace(deviceFingerprint))
         {
-            return $"{deviceFingerprint}:{clientIp ?? "unknown"}";
+            return $"{deviceFingerprint.Trim()}:{clientIp ?? "unknown"}";
         }
         if (!string.IsNullOrWhiteSpace(sessionToken))
         {

@@ -278,22 +278,15 @@ public sealed class GatewayToBackendIntegrationTests : IDisposable
         _nonceService = new NonceValidationService(_redisFixture.MultiplexerMock.Object, gatewayConfig, _clock, NullLogger<NonceValidationService>.Instance);
         _replayGuardService = new ReplayGuardService(_backendTokens, _redisFixture.MultiplexerMock.Object, backendConfig, _clock, NullLogger<ReplayGuardService>.Instance);
 
-        var guardMock = new Mock<MockOrganizer.API.AntiBotScoring.IAntiBotGuardService>();
-        guardMock.Setup(g => g.EvaluateCheckoutGuardAsync(It.IsAny<CheckoutRequest>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new MockOrganizer.API.AntiBotScoring.AntiBotGuardResult
-            {
-                Decision = MockOrganizer.API.AntiBotScoring.AntiBotDecision.Allow,
-                IsFailOpen = true,
-                Vector = new MockOrganizer.API.AntiBotScoring.BotRiskVector(),
-                Reason = "Allow"
-            });
-
         var telemetryService = new Mock<IServerTransactionTelemetryService>();
+        telemetryService.Setup(t => t.MeasureAsync(
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ServerTransactionTelemetryResult(10.0, 0, DateTimeOffset.UtcNow.AddSeconds(-10), DateTimeOffset.UtcNow, 0.2, true));
+
         _ordersController = new OrdersController(
             _db,
             telemetryService.Object,
             _backendTokens,
-            guardMock.Object,
             _replayGuardService,
             NullLogger<OrdersController>.Instance,
             clock: _clock

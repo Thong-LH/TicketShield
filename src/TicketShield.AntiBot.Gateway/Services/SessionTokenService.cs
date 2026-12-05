@@ -20,6 +20,16 @@ public interface ISessionTokenService
         int expiresInSeconds = 300);
 
     /// <summary>
+    /// Phát hành SessionToken v3 bảo toàn SessionStart gốc và đếm RefreshCount cho luồng Challenge retry.
+    /// </summary>
+    (string Token, string Nonce, DateTimeOffset IssuedAt, DateTimeOffset SessionStart, int ExpiresInSeconds) GenerateSessionTokenV3(
+        Guid tierId,
+        DateTimeOffset? sessionStart = null,
+        DateTimeOffset? issuedAt = null,
+        int refreshCount = 0,
+        int expiresInSeconds = 300);
+
+    /// <summary>
     /// Xác thực token và trả về tuple 3 phần tử (tương thích ngược 100%).
     /// </summary>
     (bool IsValid, DateTimeOffset IssuedAt, Guid TierId) ValidateSessionToken(string? token);
@@ -57,19 +67,32 @@ public class SessionTokenService : ISessionTokenService
         DateTimeOffset? issuedAt = null,
         int expiresInSeconds = 300)
     {
+        var (token, nonce, issued, _, expires) = GenerateSessionTokenV3(tierId, null, issuedAt, 0, expiresInSeconds);
+        return (token, nonce, issued, expires);
+    }
+
+    public (string Token, string Nonce, DateTimeOffset IssuedAt, DateTimeOffset SessionStart, int ExpiresInSeconds) GenerateSessionTokenV3(
+        Guid tierId,
+        DateTimeOffset? sessionStart = null,
+        DateTimeOffset? issuedAt = null,
+        int refreshCount = 0,
+        int expiresInSeconds = 300)
+    {
         var now = issuedAt ?? _clock.GetUtcNow();
+        var start = sessionStart ?? now;
         var epochMs = now.ToUnixTimeMilliseconds();
+        var sessionStartMs = start.ToUnixTimeMilliseconds();
         var sessionId = Guid.NewGuid();
 
         // Sinh One-Time Cryptographic Nonce an toàn (16 bytes = 32 hex chars)
         var nonceBytes = RandomNumberGenerator.GetBytes(16);
         var nonce = Convert.ToHexString(nonceBytes).ToLowerInvariant();
 
-        // Payload v2 nhúng Nonce: {sessionId}:{tierId}:{epochMs}:{nonce}
-        var payload = $"{sessionId:N}:{tierId:D}:{epochMs}:{nonce}";
+        // Payload v3: {sessionId}:{tierId}:{epochMs}:{nonce}:{sessionStartMs}:{refreshCount}
+        var payload = $"{sessionId:N}:{tierId:D}:{epochMs}:{nonce}:{sessionStartMs}:{refreshCount}";
         var token = SignPayload(payload);
 
-        return (token, nonce, now, expiresInSeconds);
+        return (token, nonce, now, start, expiresInSeconds);
     }
 
     private string SignPayload(string payload)
@@ -131,25 +154,48 @@ public class SessionTokenService : ISessionTokenService
 
             string? nonce = null;
             var tokenVersion = 1;
+            var issuedAt = DateTimeOffset.FromUnixTimeMilliseconds(epochMs);
+            var sessionStart = issuedAt;
+            var refreshCount = 0;
+
             if (segments.Length >= 4)
             {
                 nonce = segments[3];
-                tokenVersion = segments.Length == 6 ? 3 : 2;
+                tokenVersion = 2;
             }
 
-            var issuedAt = DateTimeOffset.FromUnixTimeMilliseconds(epochMs);
+            if (segments.Length == 6)
+            {
+                if (long.TryParse(segments[4], out var startMs))
+                {
+                    sessionStart = DateTimeOffset.FromUnixTimeMilliseconds(startMs);
+                }
+                if (int.TryParse(segments[5], out var rCount))
+                {
+                    refreshCount = rCount;
+                }
+                tokenVersion = 3;
+            }
+
             var now = _clock.GetUtcNow();
 
             // Dung sai lệch đồng hồ client-server (Clock skew tolerance 15 giây)
             if (issuedAt > now.AddSeconds(15))
                 return SessionTokenValidationResult.Failed("Token issued in the future (clock skew exceeded 15s).");
 
-            // Kiểm tra TTL: Token v2 áp dụng TTL 300 giây (5 phút), Token v1 cũ áp dụng 2 giờ
+            // Kiểm tra TTL: Token v2/v3 áp dụng TTL 300 giây (5 phút), Token v1 cũ áp dụng 2 giờ
             var maxTtl = tokenVersion >= 2 ? TimeSpan.FromSeconds(300) : TimeSpan.FromHours(2);
             if (now - issuedAt > maxTtl)
                 return SessionTokenValidationResult.Failed($"Token expired (exceeded max TTL of {maxTtl.TotalSeconds}s).");
 
-            return SessionTokenValidationResult.Success(issuedAt, tierId, nonce, tokenVersion);
+            // Ràng buộc an ninh v3: Trần tuổi phiên tối đa 15 phút và tối đa 3 lần refresh
+            if (tokenVersion == 3 && now - sessionStart > TimeSpan.FromMinutes(15))
+                return SessionTokenValidationResult.Failed("Session lifetime exceeded maximum ceiling of 15 minutes.");
+
+            if (tokenVersion == 3 && refreshCount > 3)
+                return SessionTokenValidationResult.Failed("Session exceeded maximum refresh limit of 3.");
+
+            return SessionTokenValidationResult.Success(issuedAt, tierId, nonce, tokenVersion, sessionStart, refreshCount);
         }
         catch (Exception ex)
         {

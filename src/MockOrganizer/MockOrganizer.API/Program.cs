@@ -46,7 +46,6 @@ builder.Services.Configure<AntiBotScoringOptions>(
     builder.Configuration.GetSection(AntiBotScoringOptions.SectionName));
 builder.Services.AddSingleton<IAntiBotPolicyManager, AntiBotPolicyManager>();
 builder.Services.AddSingleton<IAntiBotAnalyticsCollector, AntiBotAnalyticsCollector>();
-builder.Services.AddSingleton<IAntiBotScoringService, AntiBotScoringService>();
 
 builder.Services.AddSingleton<MockOrganizer.API.Services.ISessionTokenService, MockOrganizer.API.Services.SessionTokenService>();
 builder.Services.AddSingleton<MockOrganizer.API.Services.IEventMediaStore, MockOrganizer.API.Services.EventMediaStore>();
@@ -82,7 +81,6 @@ builder.Services.AddSingleton<MockOrganizer.API.Services.IReplayGuardService, Mo
 builder.Services.AddSingleton<MockOrganizer.API.Services.IAntiBotViolationTracker, MockOrganizer.API.Services.AntiBotViolationTracker>();
 
 builder.Services.AddScoped<MockOrganizer.API.Services.IServerTransactionTelemetryService, MockOrganizer.API.Services.ServerTransactionTelemetryService>();
-builder.Services.AddScoped<IAntiBotGuardService, AntiBotGuardService>();
 
 builder.Services.AddScoped<GateScanService>();
 builder.Services.AddHttpClient<ITicketUsedNotifier, HttpTicketUsedNotifier>(client =>

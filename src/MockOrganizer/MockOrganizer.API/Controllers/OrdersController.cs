@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using MockOrganizer.API.AntiBotScoring;
 using MockOrganizer.API.Data;
 using MockOrganizer.API.Entities;
@@ -15,15 +16,14 @@ public class OrdersController(
     OrganizerDbContext db,
     IServerTransactionTelemetryService telemetryService,
     ISessionTokenService sessionTokenService,
-    IAntiBotGuardService antiBotGuardService,
     IReplayGuardService replayGuardService,
     ILogger<OrdersController> logger,
     IRedisSlidingWindowService? slidingWindowService = null,
     ResaleOptions? resaleOptions = null,
     TimeProvider? clock = null,
-    IAntiBotPolicyManager? policyManager = null,
     TicketShield.AntiBot.Verification.ChallengeVerificationService? cartVerifier = null,
-    IAntiBotViolationTracker? violationTracker = null)
+    IAntiBotViolationTracker? violationTracker = null,
+    IOptions<AntiBotScoringOptions>? antiBotOptions = null)
     : ControllerBase
 {
     private const int MaxRetries = 3;
@@ -51,9 +51,54 @@ public class OrdersController(
     }
 
     /// <summary>
+    /// GET /api/organizer/orders/session/refresh?tierId={tierId}&amp;previousToken={previousToken}
+    /// Cấp lại Nonce mới nhưng bảo toàn SessionStart gốc cho Challenge retry.
+    /// </summary>
+    [HttpGet("session/refresh")]
+    public IActionResult RefreshSession([FromQuery] Guid tierId, [FromQuery] string? previousToken = null)
+    {
+        if (tierId == Guid.Empty)
+            return BadRequest(new { message = "TierId must not be empty." });
+
+        var now = _clock.GetUtcNow();
+        DateTimeOffset? preservedStart = null;
+        var nextRefreshCount = 0;
+
+        if (!string.IsNullOrWhiteSpace(previousToken))
+        {
+            var prev = sessionTokenService.ValidateSessionTokenV2(previousToken);
+            if (prev.IsValid && (prev.TierId == Guid.Empty || prev.TierId == tierId))
+            {
+                if (prev.RefreshCount >= 3)
+                {
+                    return StatusCode(StatusCodes.Status429TooManyRequests, new
+                    {
+                        code = "RefreshLimitExceeded",
+                        message = "Phiên đặt vé đã vượt quá số lần làm mới tối đa (3 lần). Vui lòng tải lại trang."
+                    });
+                }
+
+                preservedStart = prev.SessionStart != default ? prev.SessionStart : prev.IssuedAt;
+                nextRefreshCount = prev.RefreshCount + 1;
+            }
+        }
+
+        var (token, nonce, issuedAt, _, expiresInSeconds) = sessionTokenService.GenerateSessionTokenV3(
+            tierId, preservedStart, now, nextRefreshCount, 300);
+
+        return Ok(new SessionTokenResponse(
+            SessionToken: token,
+            TierId: tierId,
+            IssuedAtUtc: issuedAt,
+            ExpiresInSeconds: expiresInSeconds,
+            Nonce: nonce
+        ));
+    }
+
+    /// <summary>
     /// POST /api/organizer/orders/checkout
     /// Lock trừ tồn kho nguyên tử và tạo đơn hàng sơ cấp.
-    /// Kiểm soát bởi 20ms Fail-Open Anti-Bot Guard (BE-PIPE-8.2.3).
+    /// Việc chấm điểm Anti-Bot được xử lý duy nhất tại AntiBot Gateway.
     /// </summary>
     [HttpPost("checkout/cart")]
     [HttpPost("checkout")]
@@ -181,161 +226,91 @@ public class OrdersController(
             }
         }
 
-        // BE-PIPE-8.2.3: Anti-Bot Guard check với SLA 20ms và cơ chế Fail-Open tự động TRƯỚC KHI xử lý DB.
-        // Nếu request đã đi qua AntiBot Gateway và được đánh giá + xác thực (X-AntiBot-Verified: True),
-        // tái sử dụng kết quả của Gateway để tránh chấm điểm & ghi log analytics 2 lần.
+        // MockOrganizer KHÔNG tự chấm ONNX nữa: việc chấm điểm chỉ diễn ra tại AntiBot Gateway.
         var isVerifiedByGateway = HttpContext?.Request.Headers.TryGetValue("X-AntiBot-Verified", out var gatewayVerified) == true
             && string.Equals(gatewayVerified, "True", StringComparison.OrdinalIgnoreCase);
 
-        AntiBotGuardResult guardResult;
-        if (isVerifiedByGateway)
+        var requireGatewayVerification = antiBotOptions?.Value.RequireGatewayVerification ?? false;
+        if (requireGatewayVerification && !isVerifiedByGateway)
         {
-            var gatewayScore = HttpContext?.Request.Headers.TryGetValue("X-AntiBot-Score", out var scoreHeader) == true
-                && float.TryParse(scoreHeader, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedScore)
-                ? parsedScore
-                : 0.0f;
-
-            var gatewayLatencyMs = HttpContext?.Request.Headers.TryGetValue("X-AntiBot-Latency-Ms", out var latencyHeader) == true
-                && double.TryParse(latencyHeader, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedLatency)
-                ? parsedLatency
-                : 0.0;
-
-            var isCartChallengeFromGateway = isCart && HttpContext?.Request.Headers.ContainsKey("X-AntiBot-Cart-Challenge") == true;
-
-            guardResult = new AntiBotGuardResult
+            logger.LogWarning("Checkout REJECTED: missing X-AntiBot-Verified header from AntiBot Gateway.");
+            return StatusCode(StatusCodes.Status403Forbidden, new
             {
-                Decision = isCartChallengeFromGateway ? AntiBotDecision.Challenge : AntiBotDecision.Allow,
-                RiskScore = gatewayScore,
-                IsFailOpen = false,
-                ExecutionDurationMs = gatewayLatencyMs,
-                Vector = new BotRiskVector(),
-                Reason = "Evaluated by AntiBot Gateway"
-            };
-        }
-        else
-        {
-            guardResult = await antiBotGuardService.EvaluateCheckoutGuardAsync(request, clientIp, ct);
-        }
-
-        // Tier 3: Block (RiskScore >= 0.75) -> Chặn ngay lập tức, ghi nhận +2 điểm vi phạm
-        if (guardResult.Decision == AntiBotDecision.Block)
-        {
-            var violationStatus = violationTracker != null
-                ? await violationTracker.RecordViolationAsync(request.SessionToken, request.ResolvedDeviceFingerprint, clientIp, 2, ct)
-                : new ViolationStatus { Score = 2, CooldownSeconds = 15, IsHardCutoff = false, RetryAfterSeconds = 15 };
-
-            Response.Headers["Retry-After"] = Math.Max(1, violationStatus.RetryAfterSeconds).ToString();
-
-            logger.LogWarning(
-                "Checkout BLOCKED by AntiBotGuard. RiskScore={Score}, ViolationScore={VScore}, TimeToCheckout={Time}s, Burst10s={Burst}, IsWebdriver={Wd}, DeviceOverlap={Overlap}",
-                guardResult.RiskScore, violationStatus.Score, guardResult.Vector.TimeToCheckout, guardResult.Vector.BurstRate10s, guardResult.Vector.IsWebDriver, guardResult.Vector.DeviceAccountOverlap);
-
-            return StatusCode(StatusCodes.Status429TooManyRequests, new
-            {
-                message = violationStatus.IsHardCutoff
-                    ? "Phiên mua vé bị hủy do vi phạm quá ngưỡng 5 điểm (Khóa 15 phút)."
-                    : "Suspicious automated activity detected. Checkout blocked.",
-                decision = "Block",
-                riskScore = guardResult.RiskScore,
-                violationScore = violationStatus.Score,
-                cooldownSeconds = violationStatus.CooldownSeconds,
-                retryAfterSeconds = violationStatus.RetryAfterSeconds,
-                isHardCutoff = violationStatus.IsHardCutoff,
-                executionDurationMs = guardResult.ExecutionDurationMs,
-                reason = guardResult.Reason,
-                telemetry = guardResult.Telemetry != null ? new
-                {
-                    timeToCheckoutSeconds = guardResult.Telemetry.TimeToCheckoutSeconds,
-                    concurrentHoldCount   = guardResult.Telemetry.ConcurrentHoldCount,
-                    burstRate10s          = guardResult.Telemetry.BurstRate10s,
-                    deviceAccountOverlap  = guardResult.Telemetry.DeviceAccountOverlap,
-                    executionDurationMs   = guardResult.Telemetry.ExecutionDurationMs,
-                    redisDurationMs       = guardResult.Telemetry.RedisDurationMs,
-                    isSessionValid        = guardResult.Telemetry.IsSessionValid
-                } : null
+                code = "GatewayVerificationRequired",
+                message = "Checkout requests must pass through TicketShield Anti-Bot Gateway."
             });
         }
 
-        // Tier 2: Challenge (0.35 <= RiskScore < 0.75) -> Yêu cầu CAPTCHA / Turnstile challenge
+        var gatewayScore = HttpContext?.Request.Headers.TryGetValue("X-AntiBot-Score", out var scoreHeader) == true
+            && float.TryParse(scoreHeader, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedScore)
+            ? parsedScore
+            : 0.0f;
+
+        var gatewayLatencyMs = HttpContext?.Request.Headers.TryGetValue("X-AntiBot-Latency-Ms", out var latencyHeader) == true
+            && double.TryParse(latencyHeader, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedLatency)
+            ? parsedLatency
+            : 0.0;
+
+        var gatewayDecision = HttpContext?.Request.Headers.TryGetValue("X-AntiBot-Decision", out var decisionHeader) == true
+            && Enum.TryParse<AntiBotDecision>(decisionHeader, true, out var parsedDecision)
+            ? parsedDecision
+            : AntiBotDecision.Allow;
+
+        // Xác thực Challenge nếu request đi trực tiếp trong test chưa qua Gateway
         var isChallengeVerifiedByGateway = HttpContext?.Request.Headers.TryGetValue("X-AntiBot-Challenge-Verified", out var chVerified) == true
             && string.Equals(chVerified, "True", StringComparison.OrdinalIgnoreCase);
 
-        var isChallengeRequired = guardResult.Decision == AntiBotDecision.Challenge ||
-            (isCart && HttpContext?.Request.Headers.ContainsKey("X-AntiBot-Cart-Challenge") == true);
-
-        if (!string.IsNullOrWhiteSpace(request.ChallengeToken))
+        if (!string.IsNullOrWhiteSpace(request.ChallengeToken) && !isChallengeVerifiedByGateway)
         {
-            // Nếu chưa được Gateway xác thực (direct call vào MockOrganizer hoặc cart checkout), bắt buộc phải tự verify qua cartVerifier
-            if (!isChallengeVerifiedByGateway)
+            var error = cartVerifier == null ? "ChallengeVerificationUnavailable"
+                : await cartVerifier.VerifyAsync(request.ChallengeToken, request.ChallengeProvider, ct);
+
+            if (error != null)
             {
-                var error = cartVerifier == null ? "ChallengeVerificationUnavailable"
-                    : await cartVerifier.VerifyAsync(request.ChallengeToken, request.ChallengeProvider, ct);
-
-                if (error != null)
+                var unavailable = error == "ChallengeVerificationUnavailable";
+                if (unavailable)
                 {
-                    var failStatus = violationTracker != null
-                        ? await violationTracker.RecordViolationAsync(request.SessionToken, request.ResolvedDeviceFingerprint, clientIp, 1, ct)
-                        : new ViolationStatus { Score = 1, CooldownSeconds = 5, IsHardCutoff = false, RetryAfterSeconds = 5 };
-
-                    var unavailable = error == "ChallengeVerificationUnavailable";
-                    Response.Headers["Retry-After"] = unavailable ? Random.Shared.Next(2, 6).ToString() : Math.Max(1, failStatus.RetryAfterSeconds).ToString();
-                    return StatusCode(unavailable ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status403Forbidden,
-                        new
-                        {
-                            code = error,
-                            message = isCart ? "Could not verify this cart. Please retry checkout." : (unavailable ? "Verification service unavailable. Please retry." : "Verification failed or expired. Please retry checkout."),
-                            violationScore = failStatus.Score,
-                            cooldownSeconds = failStatus.CooldownSeconds,
-                            retryAfterSeconds = failStatus.RetryAfterSeconds,
-                            isHardCutoff = failStatus.IsHardCutoff
-                        });
+                    Response.Headers["Retry-After"] = Random.Shared.Next(2, 6).ToString();
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable, new
+                    {
+                        code = error,
+                        message = "Verification service unavailable. Please retry."
+                    });
                 }
 
-                isChallengeVerifiedByGateway = true;
+                var failStatus = violationTracker != null
+                    ? await violationTracker.RecordViolationAsync(request.SessionToken, request.ResolvedDeviceFingerprint, clientIp, 1, ct)
+                    : new ViolationStatus { Score = 1, CooldownSeconds = 5, IsHardCutoff = false, RetryAfterSeconds = 5 };
+
+                Response.Headers["Retry-After"] = Math.Max(1, failStatus.RetryAfterSeconds).ToString();
+                return StatusCode(StatusCodes.Status403Forbidden,
+                    new
+                    {
+                        code = error,
+                        message = isCart ? "Could not verify this cart. Please retry checkout." : "Verification failed or expired. Please retry checkout.",
+                        violationScore = failStatus.Score,
+                        cooldownSeconds = failStatus.CooldownSeconds,
+                        retryAfterSeconds = failStatus.RetryAfterSeconds,
+                        isHardCutoff = failStatus.IsHardCutoff
+                    });
             }
 
             logger.LogInformation(
                 "Checkout Challenge token verified ({Provider}). Elevating decision to ALLOW for {Email}.",
                 request.ChallengeProvider ?? "turnstile", request.BuyerEmail);
         }
-        else if (isChallengeRequired)
-        {
-            logger.LogInformation(
-                "Checkout CHALLENGED by AntiBotGuard. RiskScore={Score}. Triggering verification challenge.",
-                guardResult.RiskScore);
 
-            var preferred = policyManager?.GetPolicy().ChallengeMode;
-            if (string.IsNullOrWhiteSpace(preferred))
-            {
-                preferred = "recaptcha";
-            }
-
-            return StatusCode(StatusCodes.Status403Forbidden, new
-            {
-                message = "Verification challenge required to proceed with checkout.",
-                decision = "Challenge",
-                riskScore = guardResult.RiskScore,
-                executionDurationMs = guardResult.ExecutionDurationMs,
-                challengeRequired = true,
-                preferredProvider = preferred
-            });
-        }
-
-        // Tier 1: Allow (RiskScore < 0.35) hoặc Fail-Open -> Tiến hành lock trừ tồn kho nguyên tử (xmin)
-        var telemetry = guardResult.Telemetry ?? new ServerTransactionTelemetryResult(
-            TimeToCheckoutSeconds: guardResult.Vector.TimeToCheckout,
-            ConcurrentHoldCount: (int)guardResult.Vector.ConcurrentHold,
-            IssuedAtUtc: DateTimeOffset.MinValue,
-            ReceivedAtUtc: _clock.GetUtcNow(),
-            ExecutionDurationMs: guardResult.ExecutionDurationMs,
-            IsSessionValid: guardResult.Vector.TimeToCheckout >= 0,
-            BurstRate10s: (int)guardResult.Vector.BurstRate10s,
-            DeviceAccountOverlap: (int)guardResult.Vector.DeviceAccountOverlap
-        );
+        // Thu thập telemetry phục vụ log & cập nhật sliding window
+        var telemetry = await telemetryService.MeasureAsync(
+            request.SessionToken,
+            request.BuyerEmail,
+            request.ResolvedDeviceFingerprint,
+            clientIp,
+            ct);
 
         logger.LogInformation(
-            "Checkout allowed by AntiBotGuard (FailOpen={IsFailOpen}): RiskScore={Score}, GuardLatency={Duration}ms",
-            guardResult.IsFailOpen, guardResult.RiskScore, guardResult.ExecutionDurationMs);
+            "Checkout authorized by AntiBot Gateway: Decision={Decision}, RiskScore={Score}, GatewayLatency={Duration}ms",
+            gatewayDecision, gatewayScore, gatewayLatencyMs);
 
         var now = _clock.GetUtcNow();
 
@@ -449,10 +424,10 @@ public class OrdersController(
                     }),
                     antiBot = new
                     {
-                        decision        = guardResult.Decision.ToString(),
-                        riskScore       = guardResult.RiskScore,
-                        isFailOpen      = guardResult.IsFailOpen,
-                        guardDurationMs = guardResult.ExecutionDurationMs
+                        decision        = gatewayDecision.ToString(),
+                        riskScore       = gatewayScore,
+                        isFailOpen      = false,
+                        guardDurationMs = gatewayLatencyMs
                     },
                     telemetry          = new
                     {

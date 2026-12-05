@@ -1,14 +1,16 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using MockOrganizer.API.AntiBotScoring;
+using TicketShield.AntiBot.Gateway.Models;
+using TicketShield.AntiBot.Gateway.Services;
+using Xunit;
 using Xunit.Abstractions;
 
 namespace TicketShield.UnitTests.Services;
 
 /// <summary>
-/// TEST-8.3.3: In-Process Inference Latency Benchmark Under 10k Invocations
-/// Mục tiêu: Kiểm thử 10.000 lượt suy luận liên tục để chứng minh không có độ trễ mạng HTTP microservice (SLA p99 < 2ms trên CPU).
-/// Khóa kiểm thử hoàn tất US-8.3.
+/// TEST-8.3.3: In-Process Inference Latency Benchmark Under 10k Invocations (Single Model v2 at Gateway)
+/// Mục tiêu: Kiểm thử 10.000 lượt suy luận liên tục bằng ONNX v2.0 11D tại Gateway (SLA p99 < 2ms trên CPU).
 /// </summary>
 public class AntiBotInProcessBenchmarkTests
 {
@@ -19,135 +21,140 @@ public class AntiBotInProcessBenchmarkTests
         _output = output;
     }
 
+    private static string ResolveGatewayModelV2Path()
+    {
+        string modelPath = Path.Combine(AppContext.BaseDirectory, "models", "anti_bot_model_v2.onnx");
+        if (File.Exists(modelPath)) return modelPath;
+
+        var current = Directory.GetCurrentDirectory();
+        for (int i = 0; i < 6; i++)
+        {
+            var candidate = Path.Combine(current, "src", "TicketShield.AntiBot.Gateway", "models", "anti_bot_model_v2.onnx");
+            if (File.Exists(candidate)) return candidate;
+            var parent = Directory.GetParent(current);
+            if (parent == null) break;
+            current = parent.FullName;
+        }
+
+        return modelPath;
+    }
+
     [Fact]
     public void Test_8_3_3_InProcess_Inference_Latency_Benchmark_10k_Under_2ms_SLA()
     {
-        // 1. Arrange: Nạp mô hình ONNX Singleton
-        string modelPath = Path.Combine(AppContext.BaseDirectory, "models", "anti_bot_model.onnx");
-        if (!File.Exists(modelPath))
-        {
-            // Tìm ngược lên nếu chạy từ test runner runner directory
-            var current = Directory.GetCurrentDirectory();
-            for (int i = 0; i < 5; i++)
-            {
-                var candidate = Path.Combine(current, "src", "MockOrganizer", "MockOrganizer.API", "models", "anti_bot_model.onnx");
-                if (File.Exists(candidate))
-                {
-                    modelPath = candidate;
-                    break;
-                }
-                var parent = Directory.GetParent(current);
-                if (parent == null) break;
-                current = parent.FullName;
-            }
-        }
-
-        Assert.True(File.Exists(modelPath), $"Không tìm thấy file anti_bot_model.onnx tại {modelPath}");
+        string modelPath = ResolveGatewayModelV2Path();
+        Assert.True(File.Exists(modelPath), $"Không tìm thấy file anti_bot_model_v2.onnx tại {modelPath}");
 
         var options = Options.Create(new AntiBotScoringOptions
         {
-            ModelPath = modelPath,
+            ModelV2Path = modelPath,
             AllowThreshold = 0.35f,
             BlockThreshold = 0.75f
         });
 
         using var service = new AntiBotScoringService(options, NullLogger<AntiBotScoringService>.Instance);
 
-        // 2. Act: Thực thi 10.000 lượt suy luận liên tục
+        var sample = new BotRiskVectorV2
+        {
+            IsWebDriver = 0.0f,
+            VirtualGpuDetected = 0.0f,
+            PrototypeTampered = 0.0f,
+            CanvasTampered = 0.0f,
+            ActionIntervalStdDev = 150.0f,
+            UaMatchLevel = 0.0f,
+            NetworkInconsistencyScore = 0.0f,
+            TimeToCheckout = 15.0f,
+            BurstRate10s = 1.0f,
+            ConcurrentHold = 0.0f,
+            DeviceAccountOverlap = 1.0f
+        };
+
+        for (int w = 0; w < 50; w++) _ = service.EvaluateV2(sample);
+
         const int iterations = 10000;
-        var benchmark = service.RunBenchmark(iterations);
+        var latencies = new double[iterations];
+        var swTotal = Stopwatch.StartNew();
+        for (int i = 0; i < iterations; i++)
+        {
+            var t0 = Stopwatch.GetTimestamp();
+            _ = service.EvaluateV2(sample);
+            latencies[i] = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+        }
+        swTotal.Stop();
 
-        // 3. Log chi tiết số liệu phân vị
-        _output.WriteLine("=========================================================================");
-        _output.WriteLine(" TEST-8.3.3: IN-PROCESS INFERENCE BENCHMARK REPORT (10,000 INVOCATIONS)  ");
-        _output.WriteLine("=========================================================================");
-        _output.WriteLine($" Model Path          : {modelPath}");
-        _output.WriteLine($" Iterations          : {benchmark.Iterations:N0}");
-        _output.WriteLine($" Total Duration      : {benchmark.TotalDurationMs:F2} ms");
-        _output.WriteLine($" Throughput (RPS)    : {benchmark.ThroughputRps:N1} req/s");
-        _output.WriteLine("-------------------------------------------------------------------------");
-        _output.WriteLine($" Mean Latency        : {benchmark.MeanMs:F4} ms");
-        _output.WriteLine($" Min Latency         : {benchmark.MinMs:F4} ms");
-        _output.WriteLine($" Max Latency         : {benchmark.MaxMs:F4} ms");
-        _output.WriteLine($" Median (p50) Latency: {benchmark.P50Ms:F4} ms");
-        _output.WriteLine($" p90 Latency         : {benchmark.P90Ms:F4} ms");
-        _output.WriteLine($" p95 Latency         : {benchmark.P95Ms:F4} ms");
-        _output.WriteLine($" p99 Latency         : {benchmark.P99Ms:F4} ms  <-- SLA TARGET (< 2.0 ms)");
-        _output.WriteLine($" p99.9 Latency       : {benchmark.P999Ms:F4} ms");
-        _output.WriteLine($" SLA Met (p99 < 2ms) : {benchmark.SlaOk}");
-        _output.WriteLine("=========================================================================");
+        Array.Sort(latencies);
+        double mean = latencies.Average();
+        double p99 = latencies[(int)(iterations * 0.99)];
+        double rps = iterations / Math.Max(0.001, swTotal.Elapsed.TotalSeconds);
 
-        // 4. Assert: Kiểm định các ràng buộc SLA
-        Assert.Equal(iterations, benchmark.Iterations);
-        Assert.True(benchmark.SlaOk, $"SLA thất bại: p99 latency đạt {benchmark.P99Ms} ms (vượt ngưỡng 2.0 ms)");
-        Assert.True(benchmark.P99Ms < 2.0, $"p99 latency ({benchmark.P99Ms} ms) không nhỏ hơn 2.0 ms");
-        Assert.True(benchmark.MeanMs < 1.0, $"Mean latency ({benchmark.MeanMs} ms) phải < 1.0 ms đối với In-Process inference");
-        Assert.True(benchmark.ThroughputRps > 5000, $"Throughput ({benchmark.ThroughputRps} rps) phải > 5,000 rps");
+        _output.WriteLine($"Model={modelPath}, Mean={mean:F4}ms, P99={p99:F4}ms, RPS={rps:N1}");
+
+        Assert.True(p99 < 2.0, $"p99 latency ({p99} ms) không nhỏ hơn 2.0 ms");
+        Assert.True(mean < 1.0, $"Mean latency ({mean} ms) phải < 1.0 ms đối với In-Process inference");
+        Assert.True(rps > 5000, $"Throughput ({rps} rps) phải > 5,000 rps");
     }
 
     [Fact]
     public void Test_8_3_3_Three_Decision_Tiers_Accuracy()
     {
-        string modelPath = Path.Combine(AppContext.BaseDirectory, "models", "anti_bot_model.onnx");
-        if (!File.Exists(modelPath))
-        {
-            var current = Directory.GetCurrentDirectory();
-            for (int i = 0; i < 5; i++)
-            {
-                var candidate = Path.Combine(current, "src", "MockOrganizer", "MockOrganizer.API", "models", "anti_bot_model.onnx");
-                if (File.Exists(candidate))
-                {
-                    modelPath = candidate;
-                    break;
-                }
-                var parent = Directory.GetParent(current);
-                if (parent == null) break;
-                current = parent.FullName;
-            }
-        }
-
-        var options = Options.Create(new AntiBotScoringOptions { ModelPath = modelPath });
+        string modelPath = ResolveGatewayModelV2Path();
+        var options = Options.Create(new AntiBotScoringOptions { ModelV2Path = modelPath });
         using var service = new AntiBotScoringService(options, NullLogger<AntiBotScoringService>.Instance);
 
-        // Test 1: Human User -> Phải Allow (< 0.35)
-        var human = new BotRiskVector
+        // Test 1: Human User (bao gồm DeviceAccountOverlap = 1.0, ActionIntervalStdDev = -1.0 runtime) -> Allow (< 0.35)
+        var human = new BotRiskVectorV2
         {
+            IsWebDriver = 0.0f,
+            VirtualGpuDetected = 0.0f,
+            PrototypeTampered = 0.0f,
+            CanvasTampered = 0.0f,
+            ActionIntervalStdDev = -1.0f,
+            UaMatchLevel = 0.0f,
+            NetworkInconsistencyScore = 0.0f,
             TimeToCheckout = 12.5f,
-            ActionIntervalStdDev = 190.0f,
             BurstRate10s = 1.0f,
             ConcurrentHold = 0.0f,
-            IsWebDriver = 0.0f,
-            DeviceAccountOverlap = 0.02f
+            DeviceAccountOverlap = 1.0f
         };
-        var resHuman = service.Evaluate(human);
+        var resHuman = service.EvaluateV2(human);
         Assert.Equal(AntiBotDecision.Allow.ToString(), resHuman.Decision);
         Assert.True(resHuman.RiskScore < 0.35f);
 
-        // Test 2: Obvious Bot -> Phải Block (>= 0.75)
-        var bot = new BotRiskVector
+        // Test 2: Obvious Bot -> Block (>= 0.75)
+        var bot = new BotRiskVectorV2
         {
-            TimeToCheckout = 0.8f,
+            IsWebDriver = 1.0f,
+            VirtualGpuDetected = 0.0f,
+            PrototypeTampered = 0.0f,
+            CanvasTampered = 0.0f,
             ActionIntervalStdDev = 10.0f,
+            UaMatchLevel = 0.0f,
+            NetworkInconsistencyScore = 0.0f,
+            TimeToCheckout = 0.6f,
             BurstRate10s = 15.0f,
             ConcurrentHold = 8.0f,
-            IsWebDriver = 1.0f,
-            DeviceAccountOverlap = 0.95f
+            DeviceAccountOverlap = 1.0f
         };
-        var resBot = service.Evaluate(bot);
+        var resBot = service.EvaluateV2(bot);
         Assert.Equal(AntiBotDecision.Block.ToString(), resBot.Decision);
         Assert.True(resBot.RiskScore >= 0.75f);
 
-        // Test 3: Grey Zone / Phe vé -> Phải Challenge (0.35 <= Score < 0.75)
-        var grey = new BotRiskVector
+        // Test 3: Power-User / Grey Zone -> Challenge (0.35 <= Score < 0.75)
+        var grey = new BotRiskVectorV2
         {
-            TimeToCheckout = 4.0f,
-            ActionIntervalStdDev = 55.0f,
-            BurstRate10s = 4.0f,
-            ConcurrentHold = 3.0f,
             IsWebDriver = 0.0f,
-            DeviceAccountOverlap = 0.50f
+            VirtualGpuDetected = 0.0f,
+            PrototypeTampered = 0.0f,
+            CanvasTampered = 0.0f,
+            ActionIntervalStdDev = 95.0f,
+            UaMatchLevel = 0.0f,
+            NetworkInconsistencyScore = 0.0f,
+            TimeToCheckout = 3.5f,
+            BurstRate10s = 2.0f,
+            ConcurrentHold = 1.0f,
+            DeviceAccountOverlap = 0.0f
         };
-        var resGrey = service.Evaluate(grey);
+        var resGrey = service.EvaluateV2(grey);
         Assert.Equal(AntiBotDecision.Challenge.ToString(), resGrey.Decision);
         Assert.True(resGrey.RiskScore >= 0.35f && resGrey.RiskScore < 0.75f);
     }
