@@ -779,7 +779,7 @@ public static class AntiBotSelfTestRunner
             var isReady43 = scoringService.IsModelV2Ready;
             var hash43 = scoringService.ModelV2Sha256;
             sw.Stop();
-            var pass43 = isReady43 && !string.IsNullOrEmpty(hash43) && hash43 == "d647e87b5e23f3d6302ffb6ed597010388abc4e243a1c683f4293da2fa3f570c";
+            var pass43 = isReady43 && !string.IsNullOrEmpty(hash43) && hash43 == "a13e1f949d3cdfe1d5b58e23a02d08cd7f218ab651a1e7265e11a28d4be1767d";
             results.Add(new SelfTestResult(
                 "TC-43: Model v2.0 ONNX Initialization & SHA-256 Verification",
                 pass43,

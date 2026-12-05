@@ -23,7 +23,7 @@ public sealed class OrdersControllerReplayGuardTests : IDisposable
     private readonly OrganizerDbContext _db;
     private readonly MutableTimeProvider _clock;
     private readonly SessionTokenService _tokens;
-    private readonly Mock<IAntiBotGuardService> _guard;
+    private readonly Mock<IServerTransactionTelemetryService> _telemetry;
     private readonly OrdersController _controller;
     private readonly TicketTier _vip;
     private readonly TicketTier _ga;
@@ -49,23 +49,15 @@ public sealed class OrdersControllerReplayGuardTests : IDisposable
             .Build();
         _tokens = new SessionTokenService(config, _clock);
 
-        // Guard luôn Fail-Open Allow: mô phỏng Redis/ONNX chậm quá 20ms.
-        _guard = new Mock<IAntiBotGuardService>();
-        _guard.Setup(g => g.EvaluateCheckoutGuardAsync(It.IsAny<CheckoutRequest>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AntiBotGuardResult
-            {
-                Decision = AntiBotDecision.Allow,
-                IsFailOpen = true,
-                Vector = new BotRiskVector(),
-                Reason = "Fail-Open: SLA Timeout (> 20ms)"
-            });
+        _telemetry = new Mock<IServerTransactionTelemetryService>();
+        _telemetry.Setup(t => t.MeasureAsync(
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ServerTransactionTelemetryResult(10.0, 0, DateTimeOffset.UtcNow.AddSeconds(-10), DateTimeOffset.UtcNow, 0.2, true));
 
-        var telemetryService = new Mock<IServerTransactionTelemetryService>();
         _controller = new OrdersController(
             _db,
-            telemetryService.Object,
+            _telemetry.Object,
             _tokens,
-            _guard.Object,
             new ReplayGuardService(_tokens, clock: _clock),
             NullLogger<OrdersController>.Instance,
             clock: _clock);
@@ -127,7 +119,7 @@ public sealed class OrdersControllerReplayGuardTests : IDisposable
 
         Assert.Equal(ReplayRejectionCodes.Replay, CodeOf(replay));
         Assert.Equal(49, Available(_ga));
-        _guard.Verify(g => g.EvaluateCheckoutGuardAsync(It.IsAny<CheckoutRequest>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+        _telemetry.Verify(t => t.MeasureAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -139,7 +131,7 @@ public sealed class OrdersControllerReplayGuardTests : IDisposable
 
         Assert.Equal(ReplayRejectionCodes.TierMismatch, CodeOf(result));
         Assert.Equal(50, Available(_ga));
-        _guard.Verify(g => g.EvaluateCheckoutGuardAsync(It.IsAny<CheckoutRequest>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        _telemetry.Verify(t => t.MeasureAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -199,7 +191,7 @@ public sealed class OrdersControllerReplayGuardTests : IDisposable
 
         Assert.IsType<OkObjectResult>(result);
         Assert.Equal(49, Available(_ga));
-        _guard.Verify(g => g.EvaluateCheckoutGuardAsync(It.IsAny<CheckoutRequest>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+        _telemetry.Verify(t => t.MeasureAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

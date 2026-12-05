@@ -132,6 +132,24 @@ class TestOnnxV2Export(unittest.TestCase):
         self.assertTrue(bench["meets_sla_1ms"])
         self.assertTrue(bench["meets_sla_p99_2_5ms"])
 
+    def test_06_runtime_calibration_human_edge_cases(self):
+        """Kiểm định hiệu chỉnh runtime: người thật overlap=1.0, std=-1.0 không bị false-positive Block."""
+        import numpy as np
+        input_name = self.session.get_inputs()[0].name
+        cases = [
+            # [wd, vgpu, proto, canvas, std, ua, net, ttc, burst, hold, overlap]
+            ("human_overlap1_std_neg1", [0, 0, 0, 0, -1, 0, 0, 12.0, 1, 0, 1], 0.0, 0.35),
+            ("brave_overlap1_std_neg1", [0, 0, 0, 1, -1, 0, 0, 15.0, 1, 0, 1], 0.0, 0.35),
+            ("human_fast_clean_5s",     [0, 0, 0, 0, -1, 0, 0,  5.2, 1, 0, 1], 0.0, 0.35),
+            ("human_retry_3s_clean",    [0, 0, 0, 0, 100, 0, 0, 3.0, 2, 1, 1], 0.35, 0.75),
+            ("bot_scalper_overlap2",    [0, 0, 0, 0, 20, 0, 0,  1.0, 12, 5, 2], 0.75, 1.01),
+            ("bot_overlap3_fast",       [0, 0, 0, 0, -1, 0, 0,  0.4, 15, 4, 3], 0.75, 1.01),
+        ]
+        for label, vec, low, high in cases:
+            prob = float(self.session.run(None, {input_name: np.array([vec], dtype=np.float32)})[1][0, 1])
+            self.assertGreaterEqual(prob, low, f"{label}: prob={prob} < {low}")
+            self.assertLess(prob, high, f"{label}: prob={prob} >= {high}")
+
 
 if __name__ == "__main__":
     unittest.main()

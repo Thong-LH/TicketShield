@@ -12,4 +12,10 @@ public class CopilotTicketItemDto
     public decimal DiscountPercentage { get; set; }
     public DateTimeOffset EventStartAt { get; set; }
     public string Venue { get; set; } = string.Empty;
+    public Guid? BundleId { get; set; }
+    public bool IsBundleAllOrNothing { get; set; }
+    public int BundleTotalTickets { get; set; }
+    public Guid? PairGroupId { get; set; }
+    public decimal? PairTotalPrice { get; set; }
+    public bool AreSeatsAdjacent { get; set; }
 }

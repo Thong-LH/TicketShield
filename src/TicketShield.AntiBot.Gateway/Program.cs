@@ -358,7 +358,7 @@ app.MapGet("/api/organizer/orders/session", async (
         return Results.BadRequest(new { message = "TierId must not be empty." });
 
     var now = DateTimeOffset.UtcNow;
-    var (token, nonce, issuedAt, expiresInSeconds) = tokenService.GenerateSessionTokenWithNonce(tierId, now, 300);
+    var (token, nonce, issuedAt, sessionStart, expiresInSeconds) = tokenService.GenerateSessionTokenV3(tierId, null, now, 0, 300);
 
     // Đăng ký Nonce nguyên tử vào Store (Redis + In-Memory Fallback, TTL 300s)
     await nonceService.RegisterNonceAsync(nonce, tierId, TimeSpan.FromSeconds(expiresInSeconds));
@@ -369,6 +369,56 @@ app.MapGet("/api/organizer/orders/session", async (
         tierId = tierId,
         nonce = nonce,
         issuedAtUtc = issuedAt,
+        sessionStartUtc = sessionStart,
+        expiresInSeconds = expiresInSeconds
+    });
+});
+
+// Endpoint làm mới Nonce mà vẫn bảo toàn SessionStart gốc cho Challenge retry (tối đa 3 lần / 15 phút)
+app.MapGet("/api/organizer/orders/session/refresh", async (
+    [FromQuery] Guid tierId,
+    [FromQuery] string? previousToken,
+    [FromServices] ISessionTokenService tokenService,
+    [FromServices] INonceValidationService nonceService) =>
+{
+    if (tierId == Guid.Empty)
+        return Results.BadRequest(new { message = "TierId must not be empty." });
+
+    var now = DateTimeOffset.UtcNow;
+    DateTimeOffset? preservedStart = null;
+    var nextRefreshCount = 0;
+
+    if (!string.IsNullOrWhiteSpace(previousToken))
+    {
+        var prev = tokenService.ValidateSessionTokenV2(previousToken);
+        if (prev.IsValid && (prev.TierId == Guid.Empty || prev.TierId == tierId))
+        {
+            if (prev.RefreshCount >= 3)
+            {
+                return Results.Json(new
+                {
+                    code = "RefreshLimitExceeded",
+                    message = "Phiên đặt vé đã vượt quá số lần làm mới tối đa (3 lần). Vui lòng tải lại trang."
+                }, statusCode: StatusCodes.Status429TooManyRequests);
+            }
+
+            preservedStart = prev.SessionStart != default ? prev.SessionStart : prev.IssuedAt;
+            nextRefreshCount = prev.RefreshCount + 1;
+        }
+    }
+
+    var (token, nonce, issuedAt, sessionStart, expiresInSeconds) = tokenService.GenerateSessionTokenV3(
+        tierId, preservedStart, now, nextRefreshCount, 300);
+
+    await nonceService.RegisterNonceAsync(nonce, tierId, TimeSpan.FromSeconds(expiresInSeconds));
+
+    return Results.Ok(new
+    {
+        sessionToken = token,
+        tierId = tierId,
+        nonce = nonce,
+        issuedAtUtc = issuedAt,
+        sessionStartUtc = sessionStart,
         expiresInSeconds = expiresInSeconds
     });
 });

@@ -89,6 +89,46 @@ public class AntiBotCheckoutGuardMiddleware(
     RequestDelegate next,
     ILogger<AntiBotCheckoutGuardMiddleware> logger)
 {
+    private static bool TryGetProp(JsonElement obj, string name1, string name2, out JsonElement prop)
+    {
+        if (obj.TryGetProperty(name1, out prop) || obj.TryGetProperty(name2, out prop))
+            return prop.ValueKind != JsonValueKind.Null && prop.ValueKind != JsonValueKind.Undefined;
+        prop = default;
+        return false;
+    }
+
+    private static string? GetStringProp(JsonElement obj, string name1, string name2) =>
+        TryGetProp(obj, name1, name2, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()
+            : null;
+
+    private static bool TryGetGuidProp(JsonElement obj, string name1, string name2, out Guid value)
+    {
+        if (TryGetProp(obj, name1, name2, out var prop) && prop.ValueKind == JsonValueKind.String)
+        {
+            if (prop.TryGetGuid(out value)) return true;
+            if (Guid.TryParse(prop.GetString(), out value)) return true;
+        }
+        value = Guid.Empty;
+        return false;
+    }
+
+    private static bool TryGetInt64Prop(JsonElement obj, string name1, string name2, out long value)
+    {
+        if (TryGetProp(obj, name1, name2, out var prop) && prop.ValueKind == JsonValueKind.Number)
+            return prop.TryGetInt64(out value);
+        value = 0;
+        return false;
+    }
+
+    private static bool TryGetFloatProp(JsonElement obj, string name1, string name2, out float value)
+    {
+        if (TryGetProp(obj, name1, name2, out var prop) && prop.ValueKind == JsonValueKind.Number)
+            return prop.TryGetSingle(out value);
+        value = 0f;
+        return false;
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true
@@ -104,7 +144,8 @@ public class AntiBotCheckoutGuardMiddleware(
         ChallengeVerificationService? challengeVerifier = null,
         IHttpClientFactory? httpClientFactory = null,
         IAntiBotDynamicPolicyService? policyService = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        Microsoft.Extensions.Options.IOptions<AntiBotScoringOptions>? scoringOptions = null)
     {
         var path = context.Request.Path.Value?.TrimEnd('/');
         var cartCheckout = string.Equals(path, "/api/organizer/orders/checkout/cart", StringComparison.OrdinalIgnoreCase);
@@ -188,90 +229,48 @@ public class AntiBotCheckoutGuardMiddleware(
                     if (root.TryGetProperty("buyerEmail", out var be) || root.TryGetProperty("BuyerEmail", out be))
                         buyerEmail = be.GetString();
 
-                    if (root.TryGetProperty("tierId", out var ti) || root.TryGetProperty("TierId", out ti))
-                    {
-                        if (ti.TryGetGuid(out var parsedGuid))
-                            payloadTierId = parsedGuid;
-                        else if (Guid.TryParse(ti.GetString(), out var strGuid))
-                            payloadTierId = strGuid;
-                    }
+                    if (TryGetGuidProp(root, "tierId", "TierId", out var parsedTierId))
+                        payloadTierId = parsedTierId;
 
-                    if (root.TryGetProperty("deviceFingerprint", out var df) || root.TryGetProperty("device_fingerprint", out df))
-                        deviceFingerprint = df.GetString();
+                    deviceFingerprint = GetStringProp(root, "deviceFingerprint", "device_fingerprint");
 
                     if (root.TryGetProperty("telemetry", out var te) && te.ValueKind == JsonValueKind.Object)
                     {
-                        if (te.TryGetProperty("nonce", out var no) || te.TryGetProperty("Nonce", out no))
-                            clientNonce = no.GetString();
+                        clientNonce = GetStringProp(te, "nonce", "Nonce");
 
-                        if (te.TryGetProperty("client_timestamp", out var ct) || te.TryGetProperty("clientTimestamp", out ct))
-                        {
-                            if (ct.TryGetInt64(out var tsVal))
-                                clientTimestamp = tsVal;
-                        }
+                        if (TryGetInt64Prop(te, "client_timestamp", "clientTimestamp", out var tsVal))
+                            clientTimestamp = tsVal;
 
-                        if (te.TryGetProperty("is_webdriver", out var iw) || te.TryGetProperty("isWebdriver", out iw))
-                        {
-                            if (iw.TryGetSingle(out var iwVal))
-                                isWebdriver = iwVal;
-                        }
+                        if (TryGetFloatProp(te, "is_webdriver", "isWebdriver", out var iwVal))
+                            isWebdriver = iwVal;
 
-                        if (te.TryGetProperty("action_interval_std_dev", out var ai) || te.TryGetProperty("actionIntervalStdDev", out ai))
-                        {
-                            if (ai.TryGetSingle(out var aiVal))
-                                actionInterval = aiVal;
-                        }
+                        if (TryGetFloatProp(te, "action_interval_std_dev", "actionIntervalStdDev", out var aiVal))
+                            actionInterval = aiVal;
 
-                        if (te.TryGetProperty("client_user_agent", out var cua) || te.TryGetProperty("clientUserAgent", out cua))
-                        {
-                            clientUserAgent = cua.GetString();
-                        }
+                        clientUserAgent = GetStringProp(te, "client_user_agent", "clientUserAgent");
 
-                        if (te.TryGetProperty("virtual_gpu_detected", out var vgd) || te.TryGetProperty("virtualGpuDetected", out vgd))
-                        {
-                            if (vgd.TryGetSingle(out var vgdVal))
-                                virtualGpuDetected = vgdVal;
-                        }
+                        if (TryGetFloatProp(te, "virtual_gpu_detected", "virtualGpuDetected", out var vgdVal))
+                            virtualGpuDetected = vgdVal;
 
-                        if (te.TryGetProperty("prototype_tampered", out var pt) || te.TryGetProperty("prototypeTampered", out pt))
-                        {
-                            if (pt.TryGetSingle(out var ptVal))
-                                prototypeTampered = ptVal;
-                        }
+                        if (TryGetFloatProp(te, "prototype_tampered", "prototypeTampered", out var ptVal))
+                            prototypeTampered = ptVal;
 
-                        if (te.TryGetProperty("canvas_tampered", out var cat) || te.TryGetProperty("canvasTampered", out cat))
-                        {
-                            if (cat.TryGetSingle(out var catVal))
-                                canvasTampered = catVal;
-                        }
+                        if (TryGetFloatProp(te, "canvas_tampered", "canvasTampered", out var catVal))
+                            canvasTampered = catVal;
 
-                        if (te.TryGetProperty("canvas_hash", out var ch) || te.TryGetProperty("canvasHash", out ch))
-                            canvasHash = ch.GetString();
-
-                        if (te.TryGetProperty("webgl_renderer", out var wr) || te.TryGetProperty("webglRenderer", out wr))
-                            webglRenderer = wr.GetString();
-
-                        if (te.TryGetProperty("webgl_vendor", out var wv) || te.TryGetProperty("webglVendor", out wv))
-                            webglVendor = wv.GetString();
+                        canvasHash = GetStringProp(te, "canvas_hash", "canvasHash");
+                        webglRenderer = GetStringProp(te, "webgl_renderer", "webglRenderer");
+                        webglVendor = GetStringProp(te, "webgl_vendor", "webglVendor");
 
                         if (string.IsNullOrWhiteSpace(deviceFingerprint))
-                        {
-                            if (te.TryGetProperty("device_fingerprint", out var tdf) || te.TryGetProperty("deviceFingerprint", out tdf))
-                                deviceFingerprint = tdf.GetString();
-                        }
+                            deviceFingerprint = GetStringProp(te, "device_fingerprint", "deviceFingerprint");
                     }
 
                     if (string.IsNullOrWhiteSpace(clientUserAgent))
-                    {
-                        if (root.TryGetProperty("client_user_agent", out var rcua) || root.TryGetProperty("clientUserAgent", out rcua))
-                            clientUserAgent = rcua.GetString();
-                    }
+                        clientUserAgent = GetStringProp(root, "client_user_agent", "clientUserAgent");
 
-                    if (root.TryGetProperty("challengeToken", out var ctProp) || root.TryGetProperty("ChallengeToken", out ctProp))
-                        challengeToken = ctProp.GetString();
-
-                    if (root.TryGetProperty("challengeProvider", out var cpProp) || root.TryGetProperty("ChallengeProvider", out cpProp))
-                        challengeProvider = cpProp.GetString();
+                    challengeToken = GetStringProp(root, "challengeToken", "ChallengeToken");
+                    challengeProvider = GetStringProp(root, "challengeProvider", "ChallengeProvider");
                 }
             }
             catch (Exception ex)
@@ -532,6 +531,43 @@ public class AntiBotCheckoutGuardMiddleware(
             var clientIp = context.Request.Headers["X-Forwarded-For"].FirstOrDefault()
                            ?? context.Connection.RemoteIpAddress?.ToString();
 
+            // 4. Nếu request mang challengeToken (cho cả đơn lẻ và /orders/checkout/cart),
+            // xác thực CAPTCHA ngay tại Gateway TRƯỚC bước chấm điểm ONNX để:
+            //   - Không bị khóa 429 oan hoặc timeout 0.0000 Fail-Open sau khi đã giải đúng CAPTCHA
+            //   - Không ghi đẻ thêm dòng log Allow 0.0000 phía sau dòng Challenge
+            if (!isDataCollectionMode && !string.IsNullOrWhiteSpace(challengeToken))
+            {
+                var error = challengeVerifier == null
+                    ? "ChallengeVerificationUnavailable"
+                    : await challengeVerifier.VerifyAsync(challengeToken, challengeProvider, context.RequestAborted);
+                if (error != null)
+                {
+                    var unavailable = error == "ChallengeVerificationUnavailable";
+                    if (unavailable)
+                    {
+                        var jitter = Random.Shared.Next(2, 6);
+                        context.Response.Headers.RetryAfter = jitter.ToString();
+                    }
+
+                    context.Response.StatusCode = unavailable ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status403Forbidden;
+                    await context.Response.WriteAsJsonAsync(new
+                    {
+                        code = error,
+                        message = unavailable
+                            ? "Verification service unavailable. Please retry."
+                            : "Verification failed or expired. Please retry checkout."
+                    });
+                    return;
+                }
+
+                context.Request.Headers["X-AntiBot-Challenge-Verified"] = "True";
+                context.Request.Headers["X-AntiBot-Verified"] = "True";
+                context.Request.Headers["X-AntiBot-Decision"] = "Allow";
+                context.Request.Headers["X-AntiBot-Execution-Mode"] = (scoringOptions?.Value.ExecutionMode ?? AntiBotExecutionMode.Enforce).ToString();
+                await next(context);
+                return;
+            }
+
             // Cầu nối tín hiệu 3 tầng (Browser, Protocol, Behavioral) sang CheckoutTelemetryContext (ML-13.3.4.1)
             float uaMatchFloat = uaResult.MatchLevel switch
             {
@@ -684,30 +720,8 @@ public class AntiBotCheckoutGuardMiddleware(
                 return;
             }
 
-            // An Origin challenge can return through a Gateway that scored this retry Allow.
-            // Cart tokens are redeemed by the Origin once, after both guards evaluate the cart.
-            if (cartCheckout && !string.IsNullOrWhiteSpace(challengeToken))
-            {
-                if (guardResult.Decision == AntiBotDecision.Challenge)
-                    context.Request.Headers["X-AntiBot-Cart-Challenge"] = "True";
-            }
-            else if (!string.IsNullOrWhiteSpace(challengeToken))
-            {
-                var error = challengeVerifier == null ? "ChallengeVerificationUnavailable"
-                    : await challengeVerifier.VerifyAsync(challengeToken, challengeProvider, context.RequestAborted);
-                if (error != null)
-                {
-                    var unavailable = error == "ChallengeVerificationUnavailable";
-                    context.Response.StatusCode = unavailable ? 503 : 403;
-                    await context.Response.WriteAsJsonAsync(new {
-                        code = error, message = unavailable ? "Verification service unavailable. Please retry."
-                            : "Verification failed or expired. Please retry checkout."
-                    });
-                    return;
-                }
-                context.Request.Headers["X-AntiBot-Challenge-Verified"] = "True";
-            }
-            else if (guardResult.Decision == AntiBotDecision.Challenge)
+            // 2. Challenge -> Yêu cầu CAPTCHA theo ChallengeMode động (chỉ xảy ra khi chưa có challengeToken)
+            if (guardResult.Decision == AntiBotDecision.Challenge)
             {
                 ReportDecisionToOrganizer(httpClientFactory, logger, sessionToken, buyerEmail, guardResult, telemetryContext);
 
@@ -729,12 +743,8 @@ public class AntiBotCheckoutGuardMiddleware(
                 return;
             }
 
-            // 3. Allow -> Ghi nhận 1 log Allow (chỉ cho request sạch không mang challengeToken tránh log đúp sau khi giải CAPTCHA),
-            // gắn header xác thực và chuyển tiếp trong suốt qua YARP sang MockOrganizer
-            if (string.IsNullOrWhiteSpace(challengeToken))
-            {
-                ReportDecisionToOrganizer(httpClientFactory, logger, sessionToken, buyerEmail, guardResult, telemetryContext);
-            }
+            // 3. Allow -> Ghi nhận 1 log Allow, gắn header xác thực và chuyển tiếp sang MockOrganizer
+            ReportDecisionToOrganizer(httpClientFactory, logger, sessionToken, buyerEmail, guardResult, telemetryContext);
 
             context.Request.Headers["X-AntiBot-Execution-Mode"] = guardResult.ExecutionMode.ToString();
             context.Request.Headers["X-AntiBot-Verified"] = "True";

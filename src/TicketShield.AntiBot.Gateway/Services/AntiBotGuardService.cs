@@ -80,7 +80,7 @@ public class AntiBotGuardService(
                     "AntiBot Gateway: {TimeoutMs}ms SLA timeout exceeded ({ElapsedMs:F2}ms). Triggering Fail-Open fallback to ALLOW.",
                     _guardTimeout.TotalMilliseconds, sw.Elapsed.TotalMilliseconds);
 
-                return CreateFailOpenResult(sw.Elapsed.TotalMilliseconds, $"SLA Timeout (> {_guardTimeout.TotalMilliseconds}ms)", context);
+                return CreateFailOpenResult(sw.Elapsed.TotalMilliseconds, $"SLA Timeout (> {_guardTimeout.TotalMilliseconds}ms)", _options.ExecutionMode, context);
             }
 
             return await evaluateTask;
@@ -92,7 +92,7 @@ public class AntiBotGuardService(
                 "AntiBot Gateway: Operation timed out at {TimeoutMs}ms ({ElapsedMs:F2}ms). Triggering Fail-Open fallback to ALLOW.",
                 _guardTimeout.TotalMilliseconds, sw.Elapsed.TotalMilliseconds);
 
-            return CreateFailOpenResult(sw.Elapsed.TotalMilliseconds, "SLA Timeout", context);
+            return CreateFailOpenResult(sw.Elapsed.TotalMilliseconds, "SLA Timeout", _options.ExecutionMode, context);
         }
         catch (Exception ex)
         {
@@ -101,7 +101,7 @@ public class AntiBotGuardService(
                 "AntiBot Gateway: Error during evaluation ({ElapsedMs:F2}ms). Triggering Fail-Open fallback to ALLOW.",
                 sw.Elapsed.TotalMilliseconds);
 
-            return CreateFailOpenResult(sw.Elapsed.TotalMilliseconds, $"Exception: {ex.Message}", context);
+            return CreateFailOpenResult(sw.Elapsed.TotalMilliseconds, $"Exception: {ex.Message}", _options.ExecutionMode, context);
         }
     }
 
@@ -112,14 +112,25 @@ public class AntiBotGuardService(
     {
         var now = _clock.GetUtcNow();
 
-        // 1. Đo time_to_checkout từ SessionToken nếu chưa được trích xuất
+        // 1. Đo time_to_checkout từ SessionStart gốc (hoặc IssuedAt) trong SessionToken v2/v3
         float timeToCheckout = context.TimeToCheckout;
         if (timeToCheckout <= 0 && !string.IsNullOrWhiteSpace(context.SessionToken))
         {
-            var (isValid, issuedAt, _) = sessionTokenService.ValidateSessionToken(context.SessionToken);
-            timeToCheckout = isValid
-                ? (float)Math.Max(0.01, Math.Round((now - issuedAt).TotalSeconds, 4))
-                : -1.0f;
+            var tokenResult = sessionTokenService.ValidateSessionTokenV2(context.SessionToken);
+            if (tokenResult.IsValid)
+            {
+                var originTime = tokenResult.SessionStart != default && tokenResult.SessionStart > DateTimeOffset.MinValue
+                    ? tokenResult.SessionStart
+                    : tokenResult.IssuedAt;
+                timeToCheckout = (float)Math.Max(0.01, Math.Round((now - originTime).TotalSeconds, 4));
+            }
+            else
+            {
+                var (isValid, issuedAt, _) = sessionTokenService.ValidateSessionToken(context.SessionToken);
+                timeToCheckout = isValid
+                    ? (float)Math.Max(0.01, Math.Round((now - issuedAt).TotalSeconds, 4))
+                    : -1.0f;
+            }
         }
 
         // 2. Tra cứu Redis Sliding Window Telemetry
@@ -149,31 +160,14 @@ public class AntiBotGuardService(
             : null;
 
         // =========================================================================
-        // CASE A: CHẾ ĐỘ ENFORCE (Mô hình v2.0 nắm quyền quyết định traffic)
+        // CASE A: CHẾ ĐỘ ENFORCE (Duy nhất Model v2.0 11D, không gọi lặp Model v1)
         // =========================================================================
         if (mode == AntiBotExecutionMode.Enforce)
         {
             var v2Score = ApplyDynamicPolicy(scoringService.EvaluateV2(vectorV2), dynamicPolicy);
-            AntiBotScoreResponse? v1Score = null;
-            try
-            {
-                v1Score = ApplyDynamicPolicy(scoringService.Evaluate(vectorV1), dynamicPolicy);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "AntiBot Gateway: Failed to evaluate v1 baseline during Enforce mode.");
-            }
+            const string cohort = "enforce_v2_only";
 
-            string cohort = v1Score != null
-                ? ComputeCohort(v1Score.Decision, v2Score.Decision)
-                : "enforce_v2_only";
-
-            double delta = v1Score != null
-                ? Math.Round(Math.Abs(v1Score.RiskScore - v2Score.RiskScore), 4)
-                : 0.0;
-            bool matches = v1Score != null && string.Equals(v1Score.Decision, v2Score.Decision, StringComparison.OrdinalIgnoreCase);
-
-            metricsAggregator?.RecordEvaluation(cohort, matches, delta, isError: false);
+            metricsAggregator?.RecordEvaluation(cohort, decisionMatches: true, riskScoreDelta: 0.0, isError: false);
 
             if (fprLogger != null)
             {
@@ -182,7 +176,7 @@ public class AntiBotGuardService(
                     executionMode: AntiBotExecutionMode.Enforce,
                     context: enrichedContext,
                     primary: v2Score,
-                    shadow: v1Score,
+                    shadow: null,
                     cohort: cohort,
                     evaluationMs: v2Score.InferenceTimeMs,
                     totalGuardMs: sw.Elapsed.TotalMilliseconds);
@@ -203,8 +197,8 @@ public class AntiBotGuardService(
                 Reason = v2Score.Details,
                 ExecutionMode = AntiBotExecutionMode.Enforce,
                 ShadowCohort = cohort,
-                ShadowRiskScore = v1Score?.RiskScore,
-                ShadowDecision = v1Score?.Decision,
+                ShadowRiskScore = null,
+                ShadowDecision = null,
                 TelemetryContext = enrichedContext
             };
         }
@@ -301,7 +295,11 @@ public class AntiBotGuardService(
         return $"v1_{d1}_v2_{d2}";
     }
 
-    private static AntiBotGuardResult CreateFailOpenResult(double elapsedMs, string reason, CheckoutTelemetryContext? context = null) =>
+    private static AntiBotGuardResult CreateFailOpenResult(
+        double elapsedMs,
+        string reason,
+        AntiBotExecutionMode executionMode,
+        CheckoutTelemetryContext? context = null) =>
         new()
         {
             Decision = AntiBotDecision.Allow,
@@ -311,7 +309,7 @@ public class AntiBotGuardService(
             Vector = new BotRiskVector(),
             VectorV2 = new BotRiskVectorV2(),
             Reason = $"Fail-Open: {reason}",
-            ExecutionMode = AntiBotExecutionMode.Shadow,
+            ExecutionMode = executionMode,
             ShadowCohort = "fail_open",
             TelemetryContext = context
         };

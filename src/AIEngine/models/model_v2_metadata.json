@@ -1,11 +1,11 @@
 {
   "model_name": "TicketShield Anti-Bot Classifier v2.0",
   "model_version": "2.0.0",
-  "exported_at": "2026-11-19T18:25:45Z",
+  "exported_at": "2026-12-05T07:33:34Z",
   "model_format": "ONNX",
   "target_opset": 17,
-  "file_size_bytes": 14821,
-  "sha256_hash": "d647e87b5e23f3d6302ffb6ed597010388abc4e243a1c683f4293da2fa3f570c",
+  "file_size_bytes": 245910,
+  "sha256_hash": "a13e1f949d3cdfe1d5b58e23a02d08cd7f218ab651a1e7265e11a28d4be1767d",
   "contract": {
     "input_node_name": "float_input",
     "input_shape": [
@@ -46,16 +46,16 @@
     "block_rule": "risk_score >= 0.75 -> Block"
   },
   "quality_and_benchmarks": {
-    "training_serving_skew_max_diff": 0.0,
+    "training_serving_skew_max_diff": 1.1920928955078125e-07,
     "skew_check_passed": true,
     "latency_benchmark": {
       "num_runs": 1000,
-      "min_latency_ms": 0.0157,
-      "mean_latency_ms": 0.02184,
-      "p50_latency_ms": 0.0204,
-      "p90_latency_ms": 0.0255,
-      "p99_latency_ms": 0.0515,
-      "max_latency_ms": 0.1119,
+      "min_latency_ms": 0.0254,
+      "mean_latency_ms": 0.04315,
+      "p50_latency_ms": 0.0372,
+      "p90_latency_ms": 0.0466,
+      "p99_latency_ms": 0.2224,
+      "max_latency_ms": 0.6023,
       "meets_sla_1ms": true,
       "meets_sla_p99_2_5ms": true
     }

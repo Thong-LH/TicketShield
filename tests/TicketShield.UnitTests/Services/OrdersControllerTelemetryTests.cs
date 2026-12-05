@@ -46,39 +46,10 @@ public sealed class OrdersControllerTelemetryTests : IDisposable
         _slidingWindow = new RedisSlidingWindowService();
         _telemetryService = new ServerTransactionTelemetryService(_db, _sessionTokenService, _slidingWindow);
 
-        var guardMock = new Mock<IAntiBotGuardService>();
-        guardMock.Setup(g => g.EvaluateCheckoutGuardAsync(
-                It.IsAny<CheckoutRequest>(),
-                It.IsAny<string?>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync((CheckoutRequest req, string? ip, CancellationToken ct) =>
-            {
-                var telem = _telemetryService.MeasureAsync(req.SessionToken, req.BuyerEmail, req.ResolvedDeviceFingerprint, ip, ct).GetAwaiter().GetResult();
-                return new AntiBotGuardResult
-                {
-                    Decision = AntiBotDecision.Allow,
-                    RiskScore = 0.1f,
-                    IsFailOpen = false,
-                    ExecutionDurationMs = 0.5,
-                    Vector = new BotRiskVector
-                    {
-                        TimeToCheckout = (float)telem.TimeToCheckoutSeconds,
-                        ActionIntervalStdDev = 200f,
-                        IsWebDriver = 0f,
-                        DeviceAccountOverlap = (float)telem.DeviceAccountOverlap,
-                        BurstRate10s = (float)telem.BurstRate10s,
-                        ConcurrentHold = (float)telem.ConcurrentHoldCount
-                    },
-                    Telemetry = telem,
-                    Reason = string.Empty
-                };
-            });
-
         _controller = new OrdersController(
             _db,
             _telemetryService,
             _sessionTokenService,
-            guardMock.Object,
             new ReplayGuardService(_sessionTokenService),
             NullLogger<OrdersController>.Instance,
             _slidingWindow
@@ -97,42 +68,93 @@ public sealed class OrdersControllerTelemetryTests : IDisposable
         _db.TicketTiers.AddRange(first, second);
         await _db.SaveChangesAsync();
 
-        var guard = new Mock<IAntiBotGuardService>();
-        guard.Setup(g => g.EvaluateCheckoutGuardAsync(It.IsAny<CheckoutRequest>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AntiBotGuardResult { Decision = AntiBotDecision.Challenge, Vector = new BotRiskVector(), Reason = "test" });
+        var gatewayGuardMock = new Mock<TicketShield.AntiBot.Gateway.Services.IAntiBotGuardService>();
+        gatewayGuardMock.Setup(g => g.EvaluateCheckoutGuardAsync(
+                It.IsAny<TicketShield.AntiBot.Gateway.Models.CheckoutTelemetryContext>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TicketShield.AntiBot.Gateway.Models.AntiBotGuardResult
+            {
+                Decision = TicketShield.AntiBot.Gateway.Models.AntiBotDecision.Challenge,
+                RiskScore = 0.55f,
+                Reason = "test"
+            });
+
         var handler = new CaptchaResponseHandler(verified);
         var clients = new Mock<IHttpClientFactory>();
         clients.Setup(c => c.CreateClient("captcha")).Returns(() => new HttpClient(handler, false));
         using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+        var captchaConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
             ["AntiBotScoring:RecaptchaSecretKey"] = "test-only"
         }).Build();
         var verifier = new TicketShield.AntiBot.Verification.ChallengeVerificationService(
-            clients.Object, config, Mock.Of<Microsoft.Extensions.Hosting.IHostEnvironment>(), cache);
-        var controller = new OrdersController(_db, _telemetryService, _sessionTokenService,
-            guard.Object, new ReplayGuardService(_sessionTokenService), NullLogger<OrdersController>.Instance,
-            cartVerifier: verifier);
-        controller.ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() };
-        controller.Request.Path = "/api/organizer/orders/checkout/cart";
+            clients.Object, captchaConfig, Mock.Of<Microsoft.Extensions.Hosting.IHostEnvironment>(), cache);
 
-        CheckoutRequest NewAttempt(string? answer)
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["SessionToken:SecretKey"] = "SecretKey_OrdersController_Telemetry_Test_Key!"
+        }).Build();
+        var gatewayTokens = new TicketShield.AntiBot.Gateway.Services.SessionTokenService(config);
+        var nonceService = new TicketShield.AntiBot.Gateway.Services.NonceValidationService();
+        var netMock = new Mock<TicketShield.AntiBot.Gateway.Services.Network.INetworkConsistencyService>();
+        netMock.Setup(n => n.EvaluateAsync(It.IsAny<Microsoft.AspNetCore.Http.HttpContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TicketShield.AntiBot.Gateway.Models.Network.NetworkConsistencySummary());
+        var uaMock = new Mock<TicketShield.AntiBot.Gateway.Services.Network.IUserAgentCrossValidator>();
+        uaMock.Setup(u => u.Validate(It.IsAny<string?>(), It.IsAny<string?>()))
+            .Returns(new TicketShield.AntiBot.Gateway.Models.Network.UserAgentCrossValidationResult { IsConsistent = true });
+
+        var controller = new OrdersController(
+            _db, _telemetryService, _sessionTokenService,
+            new ReplayGuardService(_sessionTokenService),
+            NullLogger<OrdersController>.Instance);
+
+        async Task<(int StatusCode, string Body)> SendCartThroughGatewayAsync(string? answer)
         {
             var now = DateTimeOffset.UtcNow;
-            var a = _sessionTokenService.GenerateSessionTokenWithNonce(first.Id, now);
+            var a = gatewayTokens.GenerateSessionTokenWithNonce(first.Id, now);
             var b = _sessionTokenService.GenerateSessionTokenWithNonce(second.Id, now);
-            return new CheckoutRequest {
-                TierId = first.Id, Quantity = 5, SessionToken = a.Token, BuyerEmail = "cart@example.invalid",
+            await nonceService.RegisterNonceAsync(a.Nonce, first.Id, TimeSpan.FromMinutes(5));
+
+            var req = new CheckoutRequest
+            {
+                TierId = first.Id,
+                Quantity = 5,
+                SessionToken = a.Token,
+                BuyerEmail = "cart@example.invalid",
                 Telemetry = new ClientTelemetryDto { Nonce = a.Nonce, ClientTimestamp = now.ToUnixTimeMilliseconds() },
-                AdditionalItems = [new(second.Id, 5, b.Token)], ChallengeToken = answer, ChallengeProvider = "recaptcha"
+                AdditionalItems = [new(second.Id, 5, b.Token)],
+                ChallengeToken = answer,
+                ChallengeProvider = "recaptcha"
             };
+
+            var ctx = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+            ctx.Request.Method = "POST";
+            ctx.Request.Path = "/api/organizer/orders/checkout/cart";
+            var json = System.Text.Json.JsonSerializer.Serialize(req, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
+            ctx.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
+            ctx.Request.ContentType = "application/json";
+            ctx.Response.Body = new MemoryStream();
+
+            var mw = new TicketShield.AntiBot.Gateway.Middleware.AntiBotCheckoutGuardMiddleware(async httpCtx =>
+            {
+                controller.ControllerContext = new ControllerContext { HttpContext = httpCtx };
+                var res = await controller.Checkout(req, default);
+                if (res is ObjectResult obj) httpCtx.Response.StatusCode = obj.StatusCode ?? 200;
+                else if (res is StatusCodeResult sc) httpCtx.Response.StatusCode = sc.StatusCode;
+            }, NullLogger<TicketShield.AntiBot.Gateway.Middleware.AntiBotCheckoutGuardMiddleware>.Instance);
+
+            await mw.InvokeAsync(ctx, gatewayGuardMock.Object, netMock.Object, gatewayTokens, nonceService, uaMock.Object, challengeVerifier: verifier);
+            ctx.Response.Body.Position = 0;
+            var respBody = await new StreamReader(ctx.Response.Body).ReadToEndAsync();
+            return (ctx.Response.StatusCode, respBody);
         }
 
-        var challenge = Assert.IsAssignableFrom<ObjectResult>(await controller.Checkout(NewAttempt(null), default));
-        Assert.Equal(403, challenge.StatusCode);
+        var (challengeStatus, challengeBody) = await SendCartThroughGatewayAsync(null);
+        Assert.True(challengeStatus == 403, $"Expected 403 on first attempt, got {challengeStatus}: {challengeBody}");
         Assert.Equal(0, handler.Calls);
         Assert.Empty(await _db.MockTickets.ToListAsync());
-        var result = Assert.IsAssignableFrom<ObjectResult>(await controller.Checkout(NewAttempt("widget-answer"), default));
-        Assert.Equal(expectedStatus, result.StatusCode);
+
+        var (finalStatus, finalBody) = await SendCartThroughGatewayAsync("widget-answer");
+        Assert.True(finalStatus == expectedStatus, $"Expected {expectedStatus}, got {finalStatus}: {finalBody}");
         Assert.Equal(1, handler.Calls);
         _db.ChangeTracker.Clear();
         Assert.Equal(expectedTickets, await _db.MockTickets.CountAsync());
@@ -214,5 +236,77 @@ public sealed class OrdersControllerTelemetryTests : IDisposable
         // Sau lần 2, store phải tăng lũy tiến lên 5 vé đang giữ
         var holdAfterReq2 = await _slidingWindow.GetConcurrentHoldAsync(buyerEmail);
         Assert.Equal(5, holdAfterReq2);
+    }
+
+    [Fact]
+    public async Task Checkout_WhenRequireGatewayVerificationEnabled_AndHeaderMissing_Returns403()
+    {
+        var controller = new OrdersController(
+            _db,
+            _telemetryService,
+            _sessionTokenService,
+            new ReplayGuardService(_sessionTokenService),
+            NullLogger<OrdersController>.Instance,
+            _slidingWindow,
+            antiBotOptions: Microsoft.Extensions.Options.Options.Create(new MockOrganizer.API.AntiBotScoring.AntiBotScoringOptions
+            {
+                RequireGatewayVerification = true
+            }));
+        controller.ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() };
+
+        var tier = new TicketTier { EventId = "ev-direct", TierName = "VIP", Price = 100_000, TotalQuantity = 10, AvailableQuantity = 10 };
+        _db.TicketTiers.Add(tier);
+        await _db.SaveChangesAsync();
+
+        var token = _sessionTokenService.GenerateSessionToken(tier.Id);
+        var result = await controller.Checkout(new CheckoutRequest
+        {
+            TierId = tier.Id,
+            Quantity = 1,
+            BuyerEmail = "direct@test.vn",
+            SessionToken = token
+        }, CancellationToken.None);
+
+        var obj = Assert.IsAssignableFrom<ObjectResult>(result);
+        Assert.Equal(403, obj.StatusCode);
+    }
+
+    [Fact]
+    public async Task Checkout_WhenChallengeVerificationUnavailable_Returns503WithoutRecordingViolation()
+    {
+        var trackerMock = new Mock<IAntiBotViolationTracker>();
+        trackerMock.Setup(t => t.GetViolationStatusAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ViolationStatus { Score = 0, CooldownSeconds = 0, IsHardCutoff = false, RetryAfterSeconds = 0 });
+
+        var controller = new OrdersController(
+            _db,
+            _telemetryService,
+            _sessionTokenService,
+            new ReplayGuardService(_sessionTokenService),
+            NullLogger<OrdersController>.Instance,
+            _slidingWindow,
+            violationTracker: trackerMock.Object);
+        controller.ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() };
+
+        var tier = new TicketTier { EventId = "ev-503", TierName = "GA", Price = 100_000, TotalQuantity = 10, AvailableQuantity = 10 };
+        _db.TicketTiers.Add(tier);
+        await _db.SaveChangesAsync();
+
+        var token = _sessionTokenService.GenerateSessionToken(tier.Id);
+        var result = await controller.Checkout(new CheckoutRequest
+        {
+            TierId = tier.Id,
+            Quantity = 1,
+            BuyerEmail = "buyer503@test.vn",
+            DeviceFingerprint = "fp-503",
+            SessionToken = token,
+            ChallengeToken = "some-token",
+            ChallengeProvider = "recaptcha"
+        }, CancellationToken.None);
+
+        var obj = Assert.IsAssignableFrom<ObjectResult>(result);
+        Assert.Equal(503, obj.StatusCode);
+        trackerMock.Verify(t => t.RecordViolationAsync(
+            It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

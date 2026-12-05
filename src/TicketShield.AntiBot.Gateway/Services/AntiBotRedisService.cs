@@ -82,10 +82,6 @@ redis.call('EXPIRE', key, ttl)
 return count
 ";
 
-    private static readonly LuaScript PreparedBurstScript = LuaScript.Prepare(BurstRateLuaScript);
-    private static readonly LuaScript PreparedHoldScript = LuaScript.Prepare(AtomicHoldLuaScript);
-    private static readonly LuaScript PreparedOverlapScript = LuaScript.Prepare(DeviceOverlapLuaScript);
-
     private readonly IConnectionMultiplexer? _redis;
     private readonly TimeProvider _clock;
     private readonly ILogger<AntiBotRedisService>? _logger;
@@ -157,13 +153,16 @@ return count
                 var db = _redis.GetDatabase();
                 var redisKeys = keys.Select(k => (RedisKey)k).ToArray();
                 var member = $"{nowMs}:{Guid.NewGuid():N}";
-                var result = await db.ScriptEvaluateAsync(PreparedBurstScript, new
-                {
-                    now = nowMs,
-                    window = (long)BurstWindow.TotalMilliseconds,
-                    member = (RedisValue)member,
-                    ttl = (long)BurstTtl.TotalSeconds
-                });
+                var result = await db.ScriptEvaluateAsync(
+                    BurstRateLuaScript,
+                    redisKeys,
+                    new RedisValue[]
+                    {
+                        nowMs,
+                        (long)BurstWindow.TotalMilliseconds,
+                        (RedisValue)member,
+                        (long)BurstTtl.TotalSeconds
+                    });
                 return (int)result;
             }
             catch (Exception ex)
@@ -201,13 +200,16 @@ return count
             {
                 var db = _redis.GetDatabase();
                 var member = $"{nowMs}:{Guid.NewGuid():N}";
-                var result = await db.ScriptEvaluateAsync(PreparedHoldScript, new
-                {
-                    now = nowMs,
-                    window = (long)HoldWindow.TotalMilliseconds,
-                    member = (RedisValue)member,
-                    ttl = (long)HoldTtl.TotalSeconds
-                });
+                var result = await db.ScriptEvaluateAsync(
+                    AtomicHoldLuaScript,
+                    new RedisKey[] { key },
+                    new RedisValue[]
+                    {
+                        nowMs,
+                        (long)HoldWindow.TotalMilliseconds,
+                        (RedisValue)member,
+                        (long)HoldTtl.TotalSeconds
+                    });
                 return (int)result;
             }
             catch (Exception ex)
@@ -242,13 +244,16 @@ return count
             try
             {
                 var db = _redis.GetDatabase();
-                var result = await db.ScriptEvaluateAsync(PreparedOverlapScript, new
-                {
-                    now = nowMs,
-                    window = (long)OverlapWindow.TotalMilliseconds,
-                    account = (RedisValue)normalizedAccount,
-                    ttl = (long)OverlapTtl.TotalSeconds
-                });
+                var result = await db.ScriptEvaluateAsync(
+                    DeviceOverlapLuaScript,
+                    new RedisKey[] { key },
+                    new RedisValue[]
+                    {
+                        nowMs,
+                        (long)OverlapWindow.TotalMilliseconds,
+                        (RedisValue)normalizedAccount,
+                        (long)OverlapTtl.TotalSeconds
+                    });
                 return (int)result;
             }
             catch (Exception ex)

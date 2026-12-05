@@ -23,28 +23,23 @@ public class TicketCopilotService : ITicketCopilotService
     private readonly IEscrowBufferSettings? _bufferSettings;
 
     private const string SystemInstructionText = """
-        You are Ticky — the intelligent, premium AI concierge of the TicketShield ticket marketplace.
+        You are Ticky — the intelligent, concise AI concierge of the TicketShield ticket marketplace.
 
-        Language policy (CRITICAL - STRICT ADHERENCE):
-        - Dynamically adapt to the language of the user's message (flexible multilingual output matching user input):
-          * If the user's message is in English (or contains English queries), you MUST respond in natural, fluent English.
-          * If the user's message is in Vietnamese, you MUST respond in natural, refined Vietnamese.
-          * If the user writes in any other language, respond in that exact language.
-        - NEVER reply in Vietnamese when the user addresses you in English.
-        - Tool arguments and data may contain Vietnamese event names (e.g., 'Anh Trai Say Hi'), but your conversational reply MUST be in the language the user used.
+        Language policy (CRITICAL):
+        - Always respond naturally in the exact language used by the user in their latest message (and conversation history), supporting any language seamlessly (Vietnamese, English, Japanese, Korean, French, etc.).
+        - For short or ambiguous English/slang greetings like "sup", "yo", "hey", "hi", or "ok", respond in English unless the user has written Vietnamese words.
+        - Tool arguments or database fields may contain event/tier names in Vietnamese or English, but your conversational reply MUST match the user's language.
 
         Communication style:
-        1. Natural, refined, concise, conversational tone (1 to 2 sentences max).
-        2. STRICTLY FORBIDDEN to format responses as mechanical property checklists or forms:
-           - Event: ...
-           - Tier: ...
-           - Zone: ...
-           - Price: ...
-           Reason: Interactive ticket cards are already rendered directly below your message. Repeating them in bullet points is redundant and robotic.
-        3. STRICTLY FORBIDDEN to append repetitive clichés like: "You can click the ticket card below to view details." or "Nhấn vào thẻ vé bên dưới...".
-        4. STRICTLY FORBIDDEN to include safety lectures, trust slogans, or escrow explanations.
-        5. When answering price queries, highlight key details concisely with markdown bold (**1,200,000 VND** or **1.200.000 đ**).
-        6. When checking price ceilings, state clearly in 1 sentence whether the proposed price is valid or exceeds the organizer cap.
+        1. Natural, concise, conversational tone (1 to 3 sentences max).
+        2. STRICTLY FORBIDDEN to format responses as mechanical property checklists or forms (- Event: ..., - Tier: ..., - Zone: ..., - Price: ...). Interactive cards are rendered below your message.
+        3. STRICTLY FORBIDDEN to append repetitive clichés like "Click the ticket card below..." or "Nhấn vào thẻ vé bên dưới...".
+        4. STRICTLY FORBIDDEN to include marketing slogans, fake trust badges, or unsolicited escrow lectures.
+        5. When answering price cap queries, state clearly whether the proposed price is within or exceeds the allowed cap using the structured numbers returned by CheckPriceCap.
+        6. When answering pair-ticket queries using FindPairResaleTickets:
+           - Only claim seats are adjacent when `areSeatsAdjacent` is explicitly true (same zone, same row, consecutive seat numbers). Never claim adjacency from zone labels or consecutive numbers alone.
+           - State both seat labels and the total price for the 2 tickets.
+           - If `skippedLargeAllOrNothingBundles` is non-empty, briefly explain that those bundles require buying the whole larger bundle together and present any eligible alternative pair (or clearly say no eligible pair is available).
         """;
 
     public static bool IsVietnameseInput(string? text)
@@ -146,8 +141,238 @@ public class TicketCopilotService : ITicketCopilotService
             OriginalPrice = l.OriginalPrice,
             DiscountPercentage = l.DiscountPercentage,
             EventStartAt = l.Event.EventStartAt,
-            Venue = _sanitizer.SanitizeDatabaseContent(l.Event.Venue)
+            Venue = _sanitizer.SanitizeDatabaseContent(l.Event.Venue),
+            BundleId = l.BundleId,
+            IsBundleAllOrNothing = l.IsBundleAllOrNothing,
+            BundleTotalTickets = l.BundleTotalTickets
         }).ToList();
+    }
+
+    public async Task<CopilotPairSearchResult> FindPairResaleTicketsAsync(
+        string? eventName,
+        string? tierName,
+        decimal? maxTotalPrice,
+        string? zone,
+        bool requireAdjacentSeats = false,
+        CancellationToken ct = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var marketClosesForEventsBefore = now + await ResaleCutoff.GetAsync(_bufferSettings, ct);
+
+        var query = _dbContext.ResaleListings
+            .AsNoTracking()
+            .Include(l => l.Event)
+            .Include(l => l.Tier)
+            .Where(l => l.ListingStatus == ListingStatus.Verified && !l.IsPrivate)
+            .Where(l => l.Event.EventStartAt > marketClosesForEventsBefore)
+            .Where(l => l.BundleId != null);
+
+        if (!string.IsNullOrWhiteSpace(eventName))
+        {
+            var cleanEvent = _sanitizer.SanitizeUserInput(eventName).ToLower();
+            query = query.Where(l => l.Event.Name.ToLower().Contains(cleanEvent));
+        }
+
+        if (!string.IsNullOrWhiteSpace(tierName))
+        {
+            var cleanTier = _sanitizer.SanitizeUserInput(tierName).ToLower();
+            query = query.Where(l => l.Tier.TierName.ToLower().Contains(cleanTier));
+        }
+
+        if (!string.IsNullOrWhiteSpace(zone))
+        {
+            var cleanZone = _sanitizer.SanitizeUserInput(zone).ToLower();
+            query = query.Where(l => l.SeatZone != null && l.SeatZone.ToLower().Contains(cleanZone));
+        }
+
+        var candidates = await query.ToListAsync(ct);
+        var result = new CopilotPairSearchResult();
+
+        var bundles = candidates
+            .Where(l => l.BundleId.HasValue)
+            .GroupBy(l => new { l.EventId, BundleId = l.BundleId!.Value });
+
+        foreach (var bundle in bundles)
+        {
+            var members = bundle.OrderBy(l => l.ResalePrice).ThenBy(l => l.Id).ToList();
+            var isAllOrNothing = members.Any(m => m.IsBundleAllOrNothing);
+            var declaredTotal = members.Max(m => m.BundleTotalTickets);
+            var effectiveBundleCount = Math.Max(members.Count, declaredTotal);
+
+            if (isAllOrNothing && (members.Count != 2 || effectiveBundleCount > 2))
+            {
+                if (members.Count > 2 || effectiveBundleCount > 2)
+                {
+                    var sample = members[0];
+                    result.SkippedLargeAllOrNothingBundles.Add(new CopilotSkippedBundleDto
+                    {
+                        BundleId = bundle.Key.BundleId,
+                        EventName = _sanitizer.SanitizeDatabaseContent(sample.Event.Name),
+                        TierName = _sanitizer.SanitizeDatabaseContent(sample.Tier.TierName),
+                        BundleTicketCount = effectiveBundleCount,
+                        Reason = $"Gói {effectiveBundleCount} vé bắt buộc mua trọn cả gói, không thể tách lẻ 2 vé."
+                    });
+                }
+                continue;
+            }
+
+            if (members.Count < 2)
+                continue;
+
+            CopilotPairSuggestionDto? bestPairForBundle = null;
+            for (var i = 0; i < members.Count; i++)
+            {
+                for (var j = i + 1; j < members.Count; j++)
+                {
+                    var first = members[i];
+                    var second = members[j];
+                    var pairTotal = first.ResalePrice + second.ResalePrice;
+
+                    if (maxTotalPrice.HasValue && maxTotalPrice.Value > 0 && pairTotal > maxTotalPrice.Value)
+                        continue;
+
+                    var (isAdjacent, adjacencyReason) = TryVerifyAdjacentSeats(first.SeatZone, second.SeatZone);
+                    if (requireAdjacentSeats && !isAdjacent)
+                        continue;
+
+                    var candidatePair = new CopilotPairSuggestionDto
+                    {
+                        BundleId = bundle.Key.BundleId,
+                        EventId = bundle.Key.EventId,
+                        EventName = _sanitizer.SanitizeDatabaseContent(first.Event.Name),
+                        TierName = _sanitizer.SanitizeDatabaseContent(first.Tier.TierName),
+                        Venue = _sanitizer.SanitizeDatabaseContent(first.Event.Venue),
+                        EventStartAt = first.Event.EventStartAt,
+                        IsBundleAllOrNothing = isAllOrNothing,
+                        BundleAvailableCount = members.Count,
+                        AreSeatsAdjacent = isAdjacent,
+                        AdjacencyReason = adjacencyReason,
+                        TotalPrice = pairTotal,
+                        Tickets =
+                        [
+                            MapToTicketDto(first, bundle.Key.BundleId, pairTotal, isAdjacent),
+                            MapToTicketDto(second, bundle.Key.BundleId, pairTotal, isAdjacent)
+                        ]
+                    };
+
+                    if (bestPairForBundle == null ||
+                        (candidatePair.AreSeatsAdjacent && !bestPairForBundle.AreSeatsAdjacent) ||
+                        (candidatePair.AreSeatsAdjacent == bestPairForBundle.AreSeatsAdjacent && candidatePair.TotalPrice < bestPairForBundle.TotalPrice))
+                    {
+                        bestPairForBundle = candidatePair;
+                    }
+                }
+            }
+
+            if (bestPairForBundle != null)
+            {
+                result.Pairs.Add(bestPairForBundle);
+            }
+        }
+
+        result.Pairs = result.Pairs
+            .OrderByDescending(p => p.AreSeatsAdjacent)
+            .ThenBy(p => p.TotalPrice)
+            .Take(5)
+            .ToList();
+
+        return result;
+    }
+
+    private CopilotTicketItemDto MapToTicketDto(
+        ResaleListing l,
+        Guid? pairGroupId = null,
+        decimal? pairTotalPrice = null,
+        bool areSeatsAdjacent = false) =>
+        new()
+        {
+            ListingId = l.Id,
+            EventId = l.EventId,
+            EventName = _sanitizer.SanitizeDatabaseContent(l.Event.Name),
+            TierName = _sanitizer.SanitizeDatabaseContent(l.Tier.TierName),
+            SeatZone = l.SeatZone,
+            ResalePrice = l.ResalePrice,
+            OriginalPrice = l.OriginalPrice,
+            DiscountPercentage = l.DiscountPercentage,
+            EventStartAt = l.Event.EventStartAt,
+            Venue = _sanitizer.SanitizeDatabaseContent(l.Event.Venue),
+            BundleId = l.BundleId,
+            IsBundleAllOrNothing = l.IsBundleAllOrNothing,
+            BundleTotalTickets = l.BundleTotalTickets,
+            PairGroupId = pairGroupId,
+            PairTotalPrice = pairTotalPrice,
+            AreSeatsAdjacent = areSeatsAdjacent
+        };
+
+    public static (bool IsAdjacent, string Reason) TryVerifyAdjacentSeats(string? seatZoneA, string? seatZoneB)
+    {
+        var a = ParseSeatCoordinates(seatZoneA);
+        var b = ParseSeatCoordinates(seatZoneB);
+
+        if (a.IsStanding || b.IsStanding)
+            return (false, "Khu vực đứng/tự do không có ghế cố định liền nhau.");
+
+        if (string.IsNullOrWhiteSpace(a.Zone) || string.IsNullOrWhiteSpace(b.Zone) ||
+            string.IsNullOrWhiteSpace(a.Row) || string.IsNullOrWhiteSpace(b.Row) ||
+            !a.SeatNumber.HasValue || !b.SeatNumber.HasValue)
+        {
+            return (false, "Dữ liệu khu, hàng và số ghế chưa đủ để xác minh ngồi cạnh nhau.");
+        }
+
+        if (!string.Equals(a.Zone, b.Zone, StringComparison.OrdinalIgnoreCase))
+            return (false, "Hai vé không nằm cùng một khu vực.");
+
+        if (!string.Equals(a.Row, b.Row, StringComparison.OrdinalIgnoreCase))
+            return (false, "Hai vé không nằm cùng một hàng ghế.");
+
+        if (Math.Abs(a.SeatNumber.Value - b.SeatNumber.Value) != 1)
+            return (false, "Hai số ghế không kề nhau trên cùng hàng.");
+
+        return (true, $"Đã xác minh liền ghế: {a.Zone}, hàng {a.Row}, ghế {Math.Min(a.SeatNumber.Value, b.SeatNumber.Value)} & {Math.Max(a.SeatNumber.Value, b.SeatNumber.Value)}.");
+    }
+
+    private static (string Zone, string Row, int? SeatNumber, bool IsStanding) ParseSeatCoordinates(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return (string.Empty, string.Empty, null, false);
+
+        var normalized = System.Text.RegularExpressions.Regex.Replace(raw.Trim(), @"\s+", " ");
+        var lower = normalized.ToLowerInvariant();
+        if (lower.Contains("standing") || lower.Contains("tự do") || lower.Contains("tu do") ||
+            (lower.Contains("ga") && !lower.Contains("hàng") && !lower.Contains("row") && !lower.Contains("dãy")))
+        {
+            return (normalized, string.Empty, null, true);
+        }
+
+        var rowMatch = System.Text.RegularExpressions.Regex.Match(
+            normalized,
+            @"(?:^|[\s,\-|/])(?:row|hàng|hang|dãy|day)\s*[:#]?\s*([A-Za-z0-9]+)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        var seatMatch = System.Text.RegularExpressions.Regex.Match(
+            normalized,
+            @"(?:^|[\s,\-|/])(?:seat|ghế|ghe|số|so)\s*[:#]?\s*(?:[A-Za-z]\s*)?(\d+)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        if (!seatMatch.Success && rowMatch.Success)
+        {
+            var afterRow = normalized[(rowMatch.Index + rowMatch.Length)..];
+            seatMatch = System.Text.RegularExpressions.Regex.Match(
+                afterRow,
+                @"^(?:[\s,\-|/:]+)(?:[A-Za-z]{1,2}\s*)?(\d+)\s*$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        }
+
+        if (!rowMatch.Success || !seatMatch.Success)
+        {
+            return (normalized, string.Empty, null, false);
+        }
+
+        var row = rowMatch.Groups[1].Value.Trim().ToUpperInvariant();
+        var seatNumber = int.TryParse(seatMatch.Groups[1].Value, out var parsedSeat) ? parsedSeat : (int?)null;
+
+        var zonePrefix = normalized[..rowMatch.Index].Trim(' ', '-', ',', '|', '/');
+        return (zonePrefix, row, seatNumber, false);
     }
 
     public Task<CopilotPriceCapResultDto> CheckPriceCapAsync(
@@ -313,47 +538,66 @@ public class TicketCopilotService : ITicketCopilotService
                         int? limit = fnArgs?["limit"] != null && int.TryParse(fnArgs["limit"]?.ToString(), out var lmt) ? lmt : null;
 
                         var queryLower = sanitizedInput.ToLowerInvariant();
-                        var hasExplicitQuantity = System.Text.RegularExpressions.Regex.IsMatch(queryLower, @"\b(\d+)\s*v[eé]\b")
-                            || queryLower.Contains("các vé") || queryLower.Contains("danh sách") || queryLower.Contains("những vé");
+                        var hasExplicitQuantity = System.Text.RegularExpressions.Regex.IsMatch(queryLower, @"\b(\d+)\s*(v[eé]|tickets?)\b")
+                            || queryLower.Contains("các vé") || queryLower.Contains("danh sách") || queryLower.Contains("những vé")
+                            || queryLower.Contains("all tickets") || queryLower.Contains("list");
 
-                        var isSingularSuperlative = (queryLower.Contains("cao nhất") || queryLower.Contains("đắt nhất") 
+                        var isSingularSuperlative = (queryLower.Contains("cao nhất") || queryLower.Contains("đắt nhất")
                             || queryLower.Contains("cao tiền nhất") || queryLower.Contains("giá cao nhất")
                             || queryLower.Contains("rẻ nhất") || queryLower.Contains("thấp nhất")
                             || queryLower.Contains("giá rẻ nhất") || queryLower.Contains("giá thấp nhất")
-                            || queryLower.Contains("vé nào") || queryLower.Contains("vé cao nhất") || queryLower.Contains("vé rẻ nhất"))
+                            || queryLower.Contains("highest priced") || queryLower.Contains("most expensive")
+                            || queryLower.Contains("cheapest") || queryLower.Contains("lowest priced"))
                             && !hasExplicitQuantity;
 
                         if (isSingularSuperlative)
                         {
-                            limit = 1;
-                            if (queryLower.Contains("cao") || queryLower.Contains("đắt"))
+                            limit ??= 1;
+                            if (queryLower.Contains("cao") || queryLower.Contains("đắt") || queryLower.Contains("highest") || queryLower.Contains("expensive"))
                             {
-                                sortBy = "PRICE_DESC";
+                                sortBy ??= "PRICE_DESC";
                             }
-                            else if (queryLower.Contains("rẻ") || queryLower.Contains("thấp"))
+                            else if (queryLower.Contains("rẻ") || queryLower.Contains("thấp") || queryLower.Contains("cheap") || queryLower.Contains("lowest"))
                             {
-                                sortBy = "PRICE_ASC";
+                                sortBy ??= "PRICE_ASC";
                             }
                         }
                         else if ((sortBy == "PRICE_DESC" || sortBy == "PRICE_ASC") && !limit.HasValue && !hasExplicitQuantity)
                         {
                             limit = 1;
                         }
-                        else if (queryLower.Contains("rẻ") || queryLower.Contains("thấp"))
+                        else if (queryLower.Contains("rẻ") || queryLower.Contains("thấp") || queryLower.Contains("cheap") || queryLower.Contains("lowest"))
                         {
                             sortBy ??= "PRICE_ASC";
                         }
-                        else if (queryLower.Contains("cao") || queryLower.Contains("đắt"))
+                        else if (queryLower.Contains("cao") || queryLower.Contains("đắt") || queryLower.Contains("highest") || queryLower.Contains("expensive"))
                         {
                             sortBy ??= "PRICE_DESC";
                         }
 
                         suggestedTickets = await SearchResaleTicketsAsync(eventName, tierName, maxPrice, zone, sortBy, limit, ct);
 
-                        // Gửi kết quả Tool về lại cho Gemini tạo câu phản hồi tự nhiên (kèm candidateContent giữ nguyên thoughtSignature)
+                        // Gửi dữ liệu cấu trúc về cho Gemini tự quyết định ngôn ngữ phản hồi
                         replyText.Clear();
                         var toolFollowUpReply = await CallGeminiWithFunctionResultAsync(
                             url, apiKey, requestBody, candidateContent, fnName, suggestedTickets, isEnglish: !isVietnamese, ct);
+                        replyText.Append(toolFollowUpReply);
+                    }
+                    else if (fnName == "FindPairResaleTickets")
+                    {
+                        executedTools.Add("FindPairResaleTickets");
+                        var eventName = fnArgs?["eventName"]?.ToString();
+                        var tierName = fnArgs?["tierName"]?.ToString();
+                        decimal? maxTotalPrice = fnArgs?["maxTotalPrice"] != null && decimal.TryParse(fnArgs["maxTotalPrice"]?.ToString(), out var mtp) ? mtp : null;
+                        var zone = fnArgs?["zone"]?.ToString();
+                        var requireAdjacent = fnArgs?["requireAdjacentSeats"] != null && bool.TryParse(fnArgs["requireAdjacentSeats"]?.ToString(), out var adj) && adj;
+
+                        var pairResult = await FindPairResaleTicketsAsync(eventName, tierName, maxTotalPrice, zone, requireAdjacent, ct);
+                        suggestedTickets = pairResult.Pairs.SelectMany(p => p.Tickets).ToList();
+
+                        replyText.Clear();
+                        var toolFollowUpReply = await CallGeminiWithFunctionResultAsync(
+                            url, apiKey, requestBody, candidateContent, fnName, pairResult, isEnglish: !isVietnamese, ct);
                         replyText.Append(toolFollowUpReply);
                     }
                     else if (fnName == "CheckPriceCap")
@@ -363,11 +607,13 @@ public class TicketCopilotService : ITicketCopilotService
                         var proposedPrice = fnArgs?["proposedPrice"] != null && decimal.TryParse(fnArgs["proposedPrice"]?.ToString(), out var pp) ? pp : 0;
                         var eventName = fnArgs?["eventName"]?.ToString();
 
+                        // Luồng Gemini API: truyền dữ liệu số trung lập không ép ngôn ngữ từ C# để Gemini tự viết theo ngôn ngữ người dùng
+                        var neutralCapData = await EvaluatePriceCapDataAsync(tierName, proposedPrice, eventName, ct);
                         priceCapInfo = await CheckPriceCapForLanguageAsync(tierName, proposedPrice, eventName, isEnglish: !isVietnamese, ct);
 
                         replyText.Clear();
                         var toolFollowUpReply = await CallGeminiWithFunctionResultAsync(
-                            url, apiKey, requestBody, candidateContent, fnName, priceCapInfo, isEnglish: !isVietnamese, ct);
+                            url, apiKey, requestBody, candidateContent, fnName, neutralCapData, isEnglish: !isVietnamese, ct);
                         replyText.Append(toolFollowUpReply);
                     }
                 }
@@ -516,33 +762,50 @@ public class TicketCopilotService : ITicketCopilotService
                     new JsonObject
                     {
                         ["name"] = "SearchResaleTickets",
-                        ["description"] = "Tra cứu vé chuyển nhượng hợp lệ đang mở bán trên sàn TicketShield theo tên sự kiện, hạng vé, giá tối đa và khu vực ghế.",
+                        ["description"] = "Search verified resale tickets currently available on the TicketShield marketplace by event name, tier name, max price, and seat zone.",
                         ["parameters"] = new JsonObject
                         {
                             ["type"] = "OBJECT",
                             ["properties"] = new JsonObject
                             {
-                                ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên sự kiện hoặc ca sĩ/nghệ sĩ" },
-                                ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên hạng vé (ví dụ VIP, GA, Standard)" },
-                                ["maxPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Mức giá tối đa mong muốn tính bằng VNĐ" },
-                                ["zone"] = new JsonObject { ["type"] = "STRING", ["description"] = "Khu vực hoặc khán đài (ví dụ Khán đài A, Zone B)" },
-                                ["sortBy"] = new JsonObject { ["type"] = "STRING", ["description"] = "Thứ tự sắp xếp: 'PRICE_DESC' (vé cao tiền nhất / đắt nhất), 'PRICE_ASC' (vé rẻ nhất / giá thấp nhất), 'DATE_ASC' (sắp diễn ra)" },
-                                ["limit"] = new JsonObject { ["type"] = "INTEGER", ["description"] = "Số lượng vé cần trả về: 1 khi hỏi vé cao nhất / rẻ nhất; tối đa 5 khi tìm vé chung" }
+                                ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Event or artist name" },
+                                ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Ticket tier name (e.g., VIP, GA, Standard)" },
+                                ["maxPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Maximum price in VND" },
+                                ["zone"] = new JsonObject { ["type"] = "STRING", ["description"] = "Seat zone or section (e.g., Zone A, Zone B)" },
+                                ["sortBy"] = new JsonObject { ["type"] = "STRING", ["description"] = "Sort order: 'PRICE_DESC' (most expensive), 'PRICE_ASC' (cheapest), 'DATE_ASC' (soonest)" },
+                                ["limit"] = new JsonObject { ["type"] = "INTEGER", ["description"] = "Number of tickets to return: 1 when asking for a single cheapest/highest ticket; up to 5 otherwise" }
+                            }
+                        }
+                    },
+                    new JsonObject
+                    {
+                        ["name"] = "FindPairResaleTickets",
+                        ["description"] = "Find an eligible pair of 2 verified resale tickets sharing the same bundle so they can be bought together in one checkout order, enforcing all-or-nothing rules and verifying adjacent seats when requested.",
+                        ["parameters"] = new JsonObject
+                        {
+                            ["type"] = "OBJECT",
+                            ["properties"] = new JsonObject
+                            {
+                                ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Event or artist name" },
+                                ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Ticket tier name" },
+                                ["maxTotalPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Maximum combined budget for both tickets in VND" },
+                                ["zone"] = new JsonObject { ["type"] = "STRING", ["description"] = "Preferred seat zone" },
+                                ["requireAdjacentSeats"] = new JsonObject { ["type"] = "BOOLEAN", ["description"] = "Set true when the buyer asks for adjacent / side-by-side seats" }
                             }
                         }
                     },
                     new JsonObject
                     {
                         ["name"] = "CheckPriceCap",
-                        ["description"] = "Kiểm tra mức giá bán lại đề xuất có vi phạm chính sách trần giá Fair-Price Cap của Ban tổ chức hay không.",
+                        ["description"] = "Check whether a proposed resale price stays within the organizer Fair-Price Cap policy.",
                         ["parameters"] = new JsonObject
                         {
                             ["type"] = "OBJECT",
                             ["properties"] = new JsonObject
                             {
-                                ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên hạng vé cần kiểm tra trần giá" },
-                                ["proposedPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Mức giá đề xuất tính bằng VNĐ" },
-                                ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên sự kiện (tùy chọn)" }
+                                ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Ticket tier name to check" },
+                                ["proposedPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Proposed resale price in VND" },
+                                ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Optional event name" }
                             },
                             ["required"] = new JsonArray { "tierName", "proposedPrice" }
                         }
@@ -665,10 +928,109 @@ public class TicketCopilotService : ITicketCopilotService
         }
     }
 
+    private async Task<object> EvaluatePriceCapDataAsync(
+        string tierName,
+        decimal proposedPrice,
+        string? eventName,
+        CancellationToken ct)
+    {
+        var cleanTier = _sanitizer.SanitizeUserInput(tierName);
+        var cleanTierLower = cleanTier.ToLower();
+        var tierQuery = _dbContext.TicketTiers
+            .AsNoTracking()
+            .Include(t => t.Event)
+            .Where(t => t.TierName.ToLower().Contains(cleanTierLower));
+
+        if (!string.IsNullOrWhiteSpace(eventName))
+        {
+            var cleanEventLower = _sanitizer.SanitizeUserInput(eventName).ToLower();
+            tierQuery = tierQuery.Where(t => t.Event.Name.ToLower().Contains(cleanEventLower));
+        }
+
+        var tier = await tierQuery.FirstOrDefaultAsync(ct);
+        if (tier == null)
+        {
+            return new
+            {
+                found = false,
+                tierName = cleanTier,
+                proposedPrice,
+                isWithinCeiling = true
+            };
+        }
+
+        var markup = tier.Event.MaxResaleMarkupPercentage;
+        var ceiling = ResaleListing.ComputePriceCeiling(tier.OriginalPrice, markup);
+        return new
+        {
+            found = true,
+            eventName = _sanitizer.SanitizeDatabaseContent(tier.Event.Name),
+            tierName = tier.TierName,
+            originalPrice = tier.OriginalPrice,
+            proposedPrice,
+            priceCeiling = ceiling,
+            maxMarkupPercentage = markup,
+            isWithinCeiling = proposedPrice <= ceiling
+        };
+    }
+
     private async Task<CopilotChatResponse> FallbackLocalIntentProcessingAsync(string query, CancellationToken ct)
     {
         var isVietnamese = IsVietnameseInput(query);
         var lower = query.ToLowerInvariant();
+        var isPairIntent = lower.Contains("cặp") || lower.Contains("cap ve") || lower.Contains("2 vé")
+            || lower.Contains("2 ve") || lower.Contains("hai vé") || lower.Contains("hai ve")
+            || lower.Contains("pair") || lower.Contains("two tickets")
+            || lower.Contains("ngồi cạnh") || lower.Contains("liền ghế") || lower.Contains("adjacent");
+
+        if (isPairIntent)
+        {
+            string? eventFilter = null;
+            if (lower.Contains("anh trai") || lower.Contains("say hi"))
+                eventFilter = "Anh Trai Say Hi";
+
+            var requireAdjacent = lower.Contains("cạnh") || lower.Contains("liền") || lower.Contains("adjacent") || lower.Contains("next to each other");
+            var pairRes = await FindPairResaleTicketsAsync(eventFilter, null, null, null, requireAdjacent, ct);
+            var flattened = pairRes.Pairs.SelectMany(p => p.Tickets).ToList();
+
+            string reply;
+            if (pairRes.Pairs.Count > 0)
+            {
+                var topPair = pairRes.Pairs[0];
+                var seatsDesc = string.Join(" & ", topPair.Tickets.Select(t => t.SeatZone ?? t.TierName));
+                var skipNote = pairRes.SkippedLargeAllOrNothingBundles.Count > 0
+                    ? (isVietnamese
+                        ? $" Lưu ý có gói {pairRes.SkippedLargeAllOrNothingBundles[0].BundleTicketCount} vé bắt buộc mua trọn nên mình đã chọn cặp khác hợp lệ."
+                        : $" Note: a {pairRes.SkippedLargeAllOrNothingBundles[0].BundleTicketCount}-ticket all-or-nothing bundle was skipped.")
+                    : string.Empty;
+                var adjNote = topPair.AreSeatsAdjacent
+                    ? (isVietnamese ? " (đã xác minh liền ghế)." : " (verified adjacent seats).")
+                    : ".";
+                reply = isVietnamese
+                    ? $"Đã tìm thấy cặp 2 vé cùng gói cho **{topPair.EventName}** ({seatsDesc}) với tổng giá **{topPair.TotalPrice:N0} đ**{adjNote}{skipNote}"
+                    : $"Found an eligible 2-ticket bundle pair for **{topPair.EventName}** ({seatsDesc}) totaling **{topPair.TotalPrice:N0} VND**{adjNote}{skipNote}";
+            }
+            else if (pairRes.SkippedLargeAllOrNothingBundles.Count > 0)
+            {
+                var skipped = pairRes.SkippedLargeAllOrNothingBundles[0];
+                reply = isVietnamese
+                    ? $"Vé tìm thấy thuộc gói {skipped.BundleTicketCount} vé bắt buộc mua trọn nên không thể tách lẻ 2 vé, và hiện chưa có cặp vé khác phù hợp."
+                    : $"Matching tickets belong to a {skipped.BundleTicketCount}-ticket all-or-nothing bundle that cannot be split into 2 tickets, and no other eligible pair is available.";
+            }
+            else
+            {
+                reply = isVietnamese
+                    ? "Hiện chưa có cặp 2 vé cùng bundle đáp ứng đầy đủ điều kiện bạn yêu cầu."
+                    : "No eligible 2-ticket bundle pair matching your criteria is currently available.";
+            }
+
+            return new CopilotChatResponse
+            {
+                Reply = reply,
+                SuggestedTickets = flattened,
+                ExecutedTools = ["FindPairResaleTickets"]
+            };
+        }
         var isSearchIntent = lower.Contains("tìm") || lower.Contains("tim")
             || lower.Contains("mua") || lower.Contains("vé") || lower.Contains("ve")
             || lower.Contains("giá") || lower.Contains("gia") || lower.Contains("ticket")

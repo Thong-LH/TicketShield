@@ -150,7 +150,7 @@ public class AntiBotGatewayServicesTests
 
         // Assert
         Assert.True(scoring.IsModelV2Ready);
-        Assert.Equal("d647e87b5e23f3d6302ffb6ed597010388abc4e243a1c683f4293da2fa3f570c", scoring.ModelV2Sha256);
+        Assert.Equal("a13e1f949d3cdfe1d5b58e23a02d08cd7f218ab651a1e7265e11a28d4be1767d", scoring.ModelV2Sha256);
     }
 
     [Fact]
@@ -436,5 +436,104 @@ public class AntiBotGatewayServicesTests
 
         // Assert
         Assert.True(downstreamReached);
+    }
+
+    [Fact]
+    public async Task AntiBotRedisService_WhenRedisConnected_InvokesRawLuaWithKeysAndArgs()
+    {
+        var dbMock = new Moq.Mock<StackExchange.Redis.IDatabase>();
+        dbMock.Setup(d => d.ScriptEvaluateAsync(
+                Moq.It.IsAny<string>(),
+                Moq.It.Is<StackExchange.Redis.RedisKey[]>(k => k.Length > 0),
+                Moq.It.Is<StackExchange.Redis.RedisValue[]>(v => v.Length == 4),
+                Moq.It.IsAny<StackExchange.Redis.CommandFlags>()))
+            .ReturnsAsync(StackExchange.Redis.RedisResult.Create(3));
+
+        var muxMock = new Moq.Mock<StackExchange.Redis.IConnectionMultiplexer>();
+        muxMock.Setup(m => m.IsConnected).Returns(true);
+        muxMock.Setup(m => m.GetDatabase(Moq.It.IsAny<int>(), Moq.It.IsAny<object>())).Returns(dbMock.Object);
+
+        var sut = new AntiBotRedisService(muxMock.Object, _config, _clock);
+        var res = await sut.MeasureTelemetryAsync("10.0.0.1", "fp-device-1", "buyer@test.vn");
+
+        Assert.Equal(3.0f, res.BurstRate10s);
+        Assert.Equal(3.0f, res.ConcurrentHold);
+        Assert.Equal(3.0f, res.DeviceAccountOverlap);
+        dbMock.Verify(d => d.ScriptEvaluateAsync(
+            Moq.It.IsAny<string>(),
+            Moq.It.Is<StackExchange.Redis.RedisKey[]>(k => k.Length > 0),
+            Moq.It.Is<StackExchange.Redis.RedisValue[]>(v => v.Length == 4),
+            Moq.It.IsAny<StackExchange.Redis.CommandFlags>()), Moq.Times.Exactly(3));
+    }
+
+    [Fact]
+    public async Task ChallengeMiddleware_WithValidChallengeToken_VerifiesBeforeScoringAndDoesNotEmitDuplicateLog()
+    {
+        var tokenService = new SessionTokenService(_config, _clock);
+        var now = _clock.GetUtcNow();
+        var tierId = Guid.NewGuid();
+        var (token, nonce, _, _) = tokenService.GenerateSessionTokenWithNonce(tierId, now, 300);
+
+        var nonceService = new NonceValidationService();
+        await nonceService.RegisterNonceAsync(nonce, tierId, TimeSpan.FromMinutes(5));
+
+        var guardMock = new Moq.Mock<IAntiBotGuardService>();
+        var netMock = new Moq.Mock<TicketShield.AntiBot.Gateway.Services.Network.INetworkConsistencyService>();
+        netMock.Setup(n => n.EvaluateAsync(Moq.It.IsAny<Microsoft.AspNetCore.Http.HttpContext>(), Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TicketShield.AntiBot.Gateway.Models.Network.NetworkConsistencySummary());
+        var uaMock = new Moq.Mock<TicketShield.AntiBot.Gateway.Services.Network.IUserAgentCrossValidator>();
+        uaMock.Setup(u => u.Validate(Moq.It.IsAny<string?>(), Moq.It.IsAny<string?>()))
+            .Returns(new TicketShield.AntiBot.Gateway.Models.Network.UserAgentCrossValidationResult { IsConsistent = true });
+
+        var httpHandler = new MockHttpHandler(System.Net.HttpStatusCode.OK, "{\"success\":true}");
+        var factoryMock = new Moq.Mock<IHttpClientFactory>();
+        factoryMock.Setup(f => f.CreateClient("captcha")).Returns(() => new HttpClient(httpHandler, false));
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var captchaCfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["AntiBotScoring:RecaptchaSecretKey"] = "test-secret"
+        }).Build();
+        var verifier = new TicketShield.AntiBot.Verification.ChallengeVerificationService(
+            factoryMock.Object, captchaCfg, Moq.Mock.Of<Microsoft.Extensions.Hosting.IHostEnvironment>(), cache);
+
+        bool nextCalled = false;
+        var middleware = new TicketShield.AntiBot.Gateway.Middleware.AntiBotCheckoutGuardMiddleware(ctx =>
+        {
+            nextCalled = true;
+            Assert.Equal("True", ctx.Request.Headers["X-AntiBot-Challenge-Verified"]);
+            Assert.Equal("True", ctx.Request.Headers["X-AntiBot-Verified"]);
+            return Task.CompletedTask;
+        }, NullLogger<TicketShield.AntiBot.Gateway.Middleware.AntiBotCheckoutGuardMiddleware>.Instance);
+
+        var ctx = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        ctx.Request.Method = "POST";
+        ctx.Request.Path = "/api/organizer/orders/checkout";
+        var payload = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            tierId,
+            quantity = 1,
+            sessionToken = token,
+            challengeToken = "valid-captcha-answer",
+            challengeProvider = "recaptcha",
+            telemetry = new { nonce, clientTimestamp = now.ToUnixTimeMilliseconds() }
+        });
+        ctx.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(payload));
+        ctx.Request.ContentType = "application/json";
+
+        await middleware.InvokeAsync(ctx, guardMock.Object, netMock.Object, tokenService, nonceService, uaMock.Object, verifier, factoryMock.Object, clock: _clock);
+
+        Assert.True(nextCalled);
+        guardMock.Verify(g => g.EvaluateCheckoutGuardAsync(
+            Moq.It.IsAny<CheckoutTelemetryContext>(), Moq.It.IsAny<CancellationToken>()), Moq.Times.Never);
+        factoryMock.Verify(f => f.CreateClient("organizer-analytics"), Moq.Times.Never);
+    }
+
+    private sealed class MockHttpHandler(System.Net.HttpStatusCode status, string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json")
+            });
     }
 }

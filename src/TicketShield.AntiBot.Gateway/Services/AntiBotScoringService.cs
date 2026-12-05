@@ -19,6 +19,12 @@ public interface IAntiBotScoringService
 
 public class AntiBotScoringService : IAntiBotScoringService, IDisposable
 {
+    private static readonly int[] InputDimsV1 = [1, 6];
+    private static readonly int[] InputDimsV2 = [1, 11];
+    private const string OnnxV1Details = "Evaluated using ONNX Runtime v1.0 (6D Embedded)";
+    private const string FallbackV1Details = "Fallback Heuristic v1";
+    private const string OnnxV2Details = "Evaluated using ONNX Runtime v2.0 (11D Embedded)";
+    private const string FallbackV2Details = "Fallback Heuristic v2";
     private readonly ILogger<AntiBotScoringService> _logger;
     private readonly AntiBotScoringOptions _options;
     private readonly InferenceSession? _session;
@@ -149,18 +155,14 @@ public class AntiBotScoringService : IAntiBotScoringService, IDisposable
         if (_session != null)
         {
             float[] features = vector.ToArray();
-            var inputTensor = new DenseTensor<float>(features, [1, 6]);
-
-            var inputs = new List<NamedOnnxValue>
+            var inputTensor = new DenseTensor<float>(features, InputDimsV1);
+            var inputs = new NamedOnnxValue[]
             {
                 NamedOnnxValue.CreateFromTensor(_inputName, inputTensor)
             };
 
             using var results = _session.Run(inputs);
-            var probTensor = results.First(r => r.Name == _outputName).AsTensor<float>();
-
-            // probTensor[0, 1] là xác suất Bot
-            botProbability = probTensor.GetValue(1);
+            botProbability = ExtractBotProbability(results, _outputName);
         }
         else
         {
@@ -183,9 +185,9 @@ public class AntiBotScoringService : IAntiBotScoringService, IDisposable
         return new AntiBotScoreResponse
         {
             RiskScore = (float)Math.Round(botProbability, 4),
-            Decision = decision.ToString(),
+            Decision = DecisionToString(decision),
             InferenceTimeMs = Math.Round(elapsedMs, 3),
-            Details = $"Evaluated using {(_session != null ? "ONNX Runtime v1.0 (6D Embedded)" : "Fallback Heuristic v1")}"
+            Details = _session != null ? OnnxV1Details : FallbackV1Details
         };
     }
 
@@ -200,18 +202,14 @@ public class AntiBotScoringService : IAntiBotScoringService, IDisposable
         if (_sessionV2 != null)
         {
             float[] features = vector.ToArray();
-            var inputTensor = new DenseTensor<float>(features, [1, 11]);
-
-            var inputs = new List<NamedOnnxValue>
+            var inputTensor = new DenseTensor<float>(features, InputDimsV2);
+            var inputs = new NamedOnnxValue[]
             {
                 NamedOnnxValue.CreateFromTensor(_inputNameV2, inputTensor)
             };
 
             using var results = _sessionV2.Run(inputs);
-            var probTensor = results.First(r => r.Name == _outputNameV2).AsTensor<float>();
-
-            // probTensor[0, 1] là xác suất Bot v2
-            botProbability = probTensor.GetValue(1);
+            botProbability = ExtractBotProbability(results, _outputNameV2);
         }
         else
         {
@@ -234,9 +232,9 @@ public class AntiBotScoringService : IAntiBotScoringService, IDisposable
         return new AntiBotScoreResponse
         {
             RiskScore = (float)Math.Round(botProbability, 4),
-            Decision = decision.ToString(),
+            Decision = DecisionToString(decision),
             InferenceTimeMs = Math.Round(elapsedMs, 3),
-            Details = $"Evaluated using {(_sessionV2 != null ? "ONNX Runtime v2.0 (11D Embedded)" : "Fallback Heuristic v2")}"
+            Details = _sessionV2 != null ? OnnxV2Details : FallbackV2Details
         };
     }
 
@@ -275,6 +273,25 @@ public class AntiBotScoringService : IAntiBotScoringService, IDisposable
             ShadowResult = shadow,
             ShadowCohort = cohort
         };
+    }
+
+    private static string DecisionToString(AntiBotDecision decision) => decision switch
+    {
+        AntiBotDecision.Allow => "Allow",
+        AntiBotDecision.Block => "Block",
+        _ => "Challenge"
+    };
+
+    private static float ExtractBotProbability(IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results, string outputName)
+    {
+        foreach (var r in results)
+        {
+            if (string.Equals(r.Name, outputName, StringComparison.Ordinal))
+            {
+                return r.AsTensor<float>().GetValue(1);
+            }
+        }
+        return results[0].AsTensor<float>().GetValue(1);
     }
 
     private static float ComputeHeuristicScore(BotRiskVector v)
