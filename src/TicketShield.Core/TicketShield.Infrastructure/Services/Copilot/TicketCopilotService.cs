@@ -27,6 +27,7 @@ public class TicketCopilotService : ITicketCopilotService
 
         Language policy (CRITICAL):
         - Always respond naturally in the exact language used by the user in their latest message (and conversation history), supporting any language seamlessly (Vietnamese, English, Japanese, Korean, French, etc.).
+        - For short or ambiguous English/slang greetings like "sup", "yo", "hey", "hi", or "ok", respond in English unless the user has written Vietnamese words.
         - Tool arguments or database fields may contain event/tier names in Vietnamese or English, but your conversational reply MUST match the user's language.
 
         Communication style:
@@ -761,50 +762,50 @@ public class TicketCopilotService : ITicketCopilotService
                     new JsonObject
                     {
                         ["name"] = "SearchResaleTickets",
-                        ["description"] = "Tra cứu vé chuyển nhượng hợp lệ đang mở bán trên sàn TicketShield theo tên sự kiện, hạng vé, giá tối đa và khu vực ghế.",
+                        ["description"] = "Search verified resale tickets currently available on the TicketShield marketplace by event name, tier name, max price, and seat zone.",
                         ["parameters"] = new JsonObject
                         {
                             ["type"] = "OBJECT",
                             ["properties"] = new JsonObject
                             {
-                                ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên sự kiện hoặc ca sĩ/nghệ sĩ" },
-                                ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên hạng vé (ví dụ VIP, GA, Standard)" },
-                                ["maxPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Mức giá tối đa mong muốn tính bằng VNĐ" },
-                                ["zone"] = new JsonObject { ["type"] = "STRING", ["description"] = "Khu vực hoặc khán đài (ví dụ Khán đài A, Zone B)" },
-                                ["sortBy"] = new JsonObject { ["type"] = "STRING", ["description"] = "Thứ tự sắp xếp: 'PRICE_DESC' (vé cao tiền nhất / đắt nhất), 'PRICE_ASC' (vé rẻ nhất / giá thấp nhất), 'DATE_ASC' (sắp diễn ra)" },
-                                ["limit"] = new JsonObject { ["type"] = "INTEGER", ["description"] = "Số lượng vé cần trả về: 1 khi hỏi vé cao nhất / rẻ nhất; tối đa 5 khi tìm vé chung" }
+                                ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Event or artist name" },
+                                ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Ticket tier name (e.g., VIP, GA, Standard)" },
+                                ["maxPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Maximum price in VND" },
+                                ["zone"] = new JsonObject { ["type"] = "STRING", ["description"] = "Seat zone or section (e.g., Zone A, Zone B)" },
+                                ["sortBy"] = new JsonObject { ["type"] = "STRING", ["description"] = "Sort order: 'PRICE_DESC' (most expensive), 'PRICE_ASC' (cheapest), 'DATE_ASC' (soonest)" },
+                                ["limit"] = new JsonObject { ["type"] = "INTEGER", ["description"] = "Number of tickets to return: 1 when asking for a single cheapest/highest ticket; up to 5 otherwise" }
                             }
                         }
                     },
                     new JsonObject
                     {
                         ["name"] = "FindPairResaleTickets",
-                        ["description"] = "Tìm một cặp 2 vé chuyển nhượng hợp lệ trong cùng một bundle để mua cùng một đơn, kiểm tra điều kiện mua trọn gói và xác minh ngồi cạnh nhau.",
+                        ["description"] = "Find an eligible pair of 2 verified resale tickets sharing the same bundle so they can be bought together in one checkout order, enforcing all-or-nothing rules and verifying adjacent seats when requested.",
                         ["parameters"] = new JsonObject
                         {
                             ["type"] = "OBJECT",
                             ["properties"] = new JsonObject
                             {
-                                ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên sự kiện" },
-                                ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Hạng vé" },
-                                ["maxTotalPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Tổng ngân sách tối đa cho cả 2 vé" },
-                                ["zone"] = new JsonObject { ["type"] = "STRING", ["description"] = "Khu vực mong muốn" },
-                                ["requireAdjacentSeats"] = new JsonObject { ["type"] = "BOOLEAN", ["description"] = "Bật true nếu khách yêu cầu 2 ghế ngồi cạnh nhau" }
+                                ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Event or artist name" },
+                                ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Ticket tier name" },
+                                ["maxTotalPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Maximum combined budget for both tickets in VND" },
+                                ["zone"] = new JsonObject { ["type"] = "STRING", ["description"] = "Preferred seat zone" },
+                                ["requireAdjacentSeats"] = new JsonObject { ["type"] = "BOOLEAN", ["description"] = "Set true when the buyer asks for adjacent / side-by-side seats" }
                             }
                         }
                     },
                     new JsonObject
                     {
                         ["name"] = "CheckPriceCap",
-                        ["description"] = "Kiểm tra mức giá bán lại đề xuất có vi phạm chính sách trần giá Fair-Price Cap của Ban tổ chức hay không.",
+                        ["description"] = "Check whether a proposed resale price stays within the organizer Fair-Price Cap policy.",
                         ["parameters"] = new JsonObject
                         {
                             ["type"] = "OBJECT",
                             ["properties"] = new JsonObject
                             {
-                                ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên hạng vé cần kiểm tra trần giá" },
-                                ["proposedPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Mức giá đề xuất tính bằng VNĐ" },
-                                ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên sự kiện (tùy chọn)" }
+                                ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Ticket tier name to check" },
+                                ["proposedPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Proposed resale price in VND" },
+                                ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Optional event name" }
                             },
                             ["required"] = new JsonArray { "tierName", "proposedPrice" }
                         }
