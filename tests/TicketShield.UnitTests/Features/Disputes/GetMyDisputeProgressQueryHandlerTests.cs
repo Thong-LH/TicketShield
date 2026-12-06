@@ -16,7 +16,7 @@ namespace TicketShield.UnitTests.Features.Disputes;
 
 public class GetMyDisputeProgressQueryHandlerTests
 {
-    private const string StaffNote = "Bác bỏ khiếu nại và giải ngân Escrow cho Người bán.";
+    private const string PublicResolutionNote = "Bác bỏ khiếu nại và giải ngân Escrow cho Người bán.";
 
     [Fact]
     public async Task Handle_WhenCallerIsMissing_Returns401()
@@ -81,6 +81,7 @@ public class GetMyDisputeProgressQueryHandlerTests
         Assert.Equal("BUYER", result.Data!.ViewerRole);
         Assert.Equal(seeded.DisputeId, result.Data.DisputeId);
         Assert.Equal(MyDisputeProgressMapper.BuyerRejectedMessage, result.Data.ResolutionMessage);
+        Assert.Equal(PublicResolutionNote, result.Data.ResolutionNote);
         Assert.Null(result.Data.Money);
     }
 
@@ -98,10 +99,11 @@ public class GetMyDisputeProgressQueryHandlerTests
         Assert.Equal("PAYOUT", result.Data.Money!.Kind);
         Assert.Equal("SUCCESS", result.Data.Money.Status);
         Assert.Equal(seeded.PayoutProcessedAt, result.Data.Money.ProcessedAt);
+        Assert.Equal(PublicResolutionNote, result.Data.ResolutionNote);
     }
 
     [Fact]
-    public async Task Handle_NeverLeaksStaffOrInternalData()
+    public async Task Handle_ReturnsPublicDecisionNoteWithoutInternalReviewData()
     {
         await using var db = CreateDb();
         var seeded = await SeedAsync(db);
@@ -116,11 +118,31 @@ public class GetMyDisputeProgressQueryHandlerTests
 
         Assert.Contains("DP-MINE", json);
         Assert.Contains(MyDisputeProgressMapper.BuyerRejectedMessage, json);
-        Assert.DoesNotContain(StaffNote, json);
+        // The final verdict's reason is shown as Moderator / Admin Note in the progress drawer.
+        Assert.Equal(PublicResolutionNote, result.Data!.ResolutionNote);
         Assert.DoesNotContain("NEW-1", json);
         Assert.DoesNotContain(DisputeRecommendation.RecommendRejectFraud, json);
         Assert.DoesNotContain("Cổng A", json);
         Assert.DoesNotContain(seeded.StaffId.ToString(), json);
+    }
+
+    [Fact]
+    public async Task Handle_WhenDisputeIsOpen_DoesNotExposeUnfinishedDecisionOrOrganizerNote()
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedAsync(db);
+        var dispute = await db.Disputes.SingleAsync();
+        dispute.Status = DisputeStatus.Open;
+        dispute.OrganizerResponseNote = "Organizer investigation still in progress";
+        await db.SaveChangesAsync();
+
+        foreach (var viewer in new[] { seeded.BuyerId, seeded.SellerId })
+        {
+            var result = await new GetMyDisputeProgressQueryHandler(db, new StubUser(viewer))
+                .Handle(new GetMyDisputeProgressQuery { DisputeId = seeded.DisputeId }, CancellationToken.None);
+            Assert.Null(result.Data!.ResolutionNote);
+            Assert.Null(result.Data.OrganizerResponseNote);
+        }
     }
 
     private static TicketShieldDbContext CreateDb()
@@ -167,7 +189,7 @@ public class GetMyDisputeProgressQueryHandlerTests
             Description = "Vé không vào được cổng.",
             Status = DisputeStatus.Rejected,
             Resolution = DisputeResolution.ReleaseSeller,
-            AdminNotes = StaffNote,
+            AdminNotes = PublicResolutionNote,
             Recommendation = DisputeRecommendation.RecommendRejectFraud,
             GateLogSnapshot = "[{\"ticketCode\":\"NEW-1\",\"gateName\":\"Cổng A\"}]",
             HarvestedAt = created.AddMinutes(10),

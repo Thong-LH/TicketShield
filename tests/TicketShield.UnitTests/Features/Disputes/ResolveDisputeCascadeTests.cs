@@ -85,6 +85,8 @@ public class ResolveDisputeCascadeTests
             EscrowId = escrow.Id,
             BuyerId = buyerId,
             DisputeCode = "DP-CASCADE-01",
+            OrganizerReviewStatus = "REFUND_RECOMMENDED",
+            OrganizerRespondedAt = DateTimeOffset.UtcNow,
             Status = DisputeStatus.Open,
             Description = "Vé không hợp lệ"
         };
@@ -226,6 +228,8 @@ public class ResolveDisputeCascadeTests
             EscrowId = escrow.Id,
             BuyerId = buyerId,
             DisputeCode = "DP-CASCADE-02",
+            OrganizerReviewStatus = "REFUND_RECOMMENDED",
+            OrganizerRespondedAt = DateTimeOffset.UtcNow,
             Status = DisputeStatus.Open,
             Description = "Vé trùng lặp"
         };

@@ -9,12 +9,13 @@ using TicketShield.Application.Features.Disputes.Queries.GetDisputeEvidenceFile;
 using TicketShield.Application.Features.Disputes.Queries.GetDisputeRecommendation;
 using TicketShield.Application.Features.Disputes.Queries.GetMyDisputeProgress;
 using TicketShield.Application.Features.Disputes.Queries.GetDisputes;
+using TicketShield.API.Services;
 
 namespace TicketShield.API.Controllers;
 
 [Authorize]
 [Route("api/v1/disputes")]
-public class DisputesController : ApiControllerBase
+public class DisputesController(DisputeRealtimeNotifier realtime) : ApiControllerBase
 {
     [HttpGet]
     [Authorize(Roles = "Admin,Cskh,Moderator")]
@@ -37,6 +38,7 @@ public class DisputesController : ApiControllerBase
     public async Task<IActionResult> Create([FromBody] CreateDisputeCommand command, CancellationToken cancellationToken)
     {
         var result = await Mediator.Send(command, cancellationToken);
+        if (result.Success && result.Data != null) await realtime.NotifyChangedAsync(result.Data.DisputeId);
         return Ok(result);
     }
 
@@ -65,6 +67,7 @@ public class DisputesController : ApiControllerBase
             Content = content,
             ContentType = file?.ContentType
         }, cancellationToken);
+        if (result.Success) await realtime.NotifyChangedAsync(id);
         return Ok(result);
     }
 
@@ -80,6 +83,7 @@ public class DisputesController : ApiControllerBase
     {
         command.DisputeId = id;
         var result = await Mediator.Send(command, cancellationToken);
+        if (result.Success) await realtime.NotifyChangedAsync(id);
         return Ok(result);
     }
 
@@ -114,6 +118,7 @@ public class DisputesController : ApiControllerBase
         var command = body ?? new ForwardDisputeToOrganizerCommand();
         command.DisputeId = id;
         var result = await Mediator.Send(command, cancellationToken);
+        if (result.Success) await realtime.NotifyChangedAsync(id);
         return Ok(result);
     }
 
@@ -147,6 +152,7 @@ public class DisputesController : ApiControllerBase
     {
         command.DisputeId = id;
         var result = await Mediator.Send(command, cancellationToken);
+        if (result.Success) await realtime.NotifyChangedAsync(id);
         return Ok(result);
     }
 

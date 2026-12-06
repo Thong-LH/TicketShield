@@ -10,6 +10,7 @@ using TicketShield.Application.Common.Behaviors;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Disputes;
+using TicketShield.Application.Features.Disputes.OrganizerReview;
 using TicketShield.Application.Features.Disputes.Commands.ResolveDispute;
 using TicketShield.Application.Features.Disputes.Queries.GetDisputes;
 using TicketShield.Domain.Entities;
@@ -22,6 +23,33 @@ namespace TicketShield.UnitTests.Features.Disputes;
 
 public class ResolveDisputeCommandHandlerTests
 {
+    [Theory]
+    [InlineData(null, DisputeDecision.Approve)]
+    [InlineData("PENDING", DisputeDecision.Approve)]
+    [InlineData(null, DisputeDecision.Reject)]
+    [InlineData("PENDING", DisputeDecision.Reject)]
+    [InlineData(null, DisputeDecision.ResolveReleaseSeller)]
+    [InlineData("PENDING", DisputeDecision.ResolveReleaseSeller)]
+    public async Task Handle_WithoutOrganizerResponse_LeavesDisputeAndMoneyFrozen(string? organizerStatus, DisputeDecision decision)
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedAsync(db, accountNumber: "0123456789", organizerReviewStatus: organizerStatus);
+        var gateway = CreateOrganizerGatewayMock();
+        var handler = CreateHandler(db, new StubUser(seeded.AdminId, "Admin", true), gateway);
+
+        var error = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+            handler.Handle(Command(seeded.DisputeId, decision, "Review complete"), CancellationToken.None));
+        Assert.Contains("wait for their response", error.Message);
+        db.ChangeTracker.Clear();
+        var dispute = await db.Disputes.AsNoTracking().SingleAsync();
+        Assert.Equal(DisputeStatus.Open, dispute.Status);
+        Assert.Null(dispute.AdminNotes);
+        Assert.Equal(EscrowStatus.Disputed, (await db.EscrowTransactions.AsNoTracking().SingleAsync()).Status);
+        Assert.Empty(await db.PayoutTransactions.AsNoTracking().ToListAsync());
+        Assert.Empty(await db.OutboxMessages.AsNoTracking().ToListAsync());
+        gateway.Verify(service => service.InvalidateTicket(It.IsAny<InvalidateTicketRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task Handle_WhenModeratorApproves_RecordsFullRefundAndWritesNoPayout()
     {
@@ -207,6 +235,8 @@ public class ResolveDisputeCommandHandlerTests
             EscrowId = escrow.Id,
             BuyerId = buyerId,
             DisputeCode = "DP-PARTIAL-01",
+            OrganizerReviewStatus = OrganizerReviewStatuses.RefundRecommended,
+            OrganizerRespondedAt = DateTimeOffset.UtcNow,
             Status = DisputeStatus.Open,
             Description = "Vé 1 không vào cổng được",
             DisputedTicketCode = "TCK-BUNDLE-01"
@@ -475,7 +505,8 @@ public class ResolveDisputeCommandHandlerTests
         string accountNumber = "",
         DisputeStatus disputeStatus = DisputeStatus.Open,
         EscrowStatus escrowStatus = EscrowStatus.Disputed,
-        string buyerAccountNumber = "987654321")
+        string buyerAccountNumber = "987654321",
+        string? organizerReviewStatus = OrganizerReviewStatuses.RefundRecommended)
     {
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var admin = new ShadowUser
@@ -568,6 +599,8 @@ public class ResolveDisputeCommandHandlerTests
             EscrowId = escrow.Id,
             BuyerId = buyer.Id,
             DisputeCode = "DP-RESOLVE",
+            OrganizerReviewStatus = organizerReviewStatus,
+            OrganizerRespondedAt = OrganizerReviewStatuses.IsValidResponse(organizerReviewStatus) ? DateTimeOffset.UtcNow : null,
             Status = disputeStatus,
             Description = "Vé lỗi",
             Recommendation = recommendation

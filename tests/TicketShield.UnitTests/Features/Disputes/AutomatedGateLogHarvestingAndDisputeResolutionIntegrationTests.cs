@@ -167,6 +167,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
             var staffUser = new StubCurrentUser(seed.StaffId, "Admin");
             var resolveHandler = new ResolveDisputeCommandHandler(db, staffUser, ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object);
 
+            await OrganizerReviewTestFlow.CompleteAsync(db, createdDisputeId, staffUser, "REJECTED");
             var resolutionResult = await resolveHandler.Handle(new ResolveDisputeCommand
             {
                 DisputeId = createdDisputeId,
@@ -313,6 +314,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
             var staffUser = new StubCurrentUser(seed.StaffId, "Moderator");
             var resolveHandler = new ResolveDisputeCommandHandler(db, staffUser, ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object);
 
+            await OrganizerReviewTestFlow.CompleteAsync(db, createdDisputeId, staffUser, "REFUND_RECOMMENDED");
             var resolutionResult = await resolveHandler.Handle(new ResolveDisputeCommand
             {
                 DisputeId = createdDisputeId,
@@ -403,6 +405,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
         {
             var staffUser = new StubCurrentUser(seed.StaffId, "Cskh");
             var handler = new ResolveDisputeCommandHandler(db, staffUser, ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object);
+            await OrganizerReviewTestFlow.CompleteAsync(db, disputeId, staffUser, "REFUND_RECOMMENDED");
             var res = await handler.Handle(new ResolveDisputeCommand
             {
                 DisputeId = disputeId,
@@ -476,6 +479,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
         await using (var db = CreateDbContext())
         {
             var staffUser = new StubCurrentUser(seed.StaffId, "Admin");
+            await OrganizerReviewTestFlow.CompleteAsync(db, disputeId, staffUser, "REFUND_RECOMMENDED");
             var result = await new ResolveDisputeCommandHandler(db, staffUser, ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object).Handle(new ResolveDisputeCommand
             {
                 DisputeId = disputeId,
@@ -649,6 +653,7 @@ public class AutomatedGateLogHarvestingAndDisputeResolutionIntegrationTests : ID
             var staffUser = new StubCurrentUser(seed.StaffId, "Admin");
             var resolveHandler = new ResolveDisputeCommandHandler(db, staffUser, ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object);
 
+            await OrganizerReviewTestFlow.CompleteAsync(db, dispute.Id, staffUser, "REJECTED");
             var ex = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
                 resolveHandler.Handle(new ResolveDisputeCommand
                 {

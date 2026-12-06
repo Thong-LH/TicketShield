@@ -126,9 +126,23 @@ builder.Services.AddAuthentication(options =>
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret)),
         ClockSkew = TimeSpan.FromSeconds(15)
     };
+    options.Events = new JwtBearerEvents
+    {
+        OnMessageReceived = context =>
+        {
+            // Browser WebSockets cannot set an Authorization header. Scope query tokens to this hub.
+            if (context.HttpContext.Request.Path.StartsWithSegments("/hubs/disputes")
+                && context.Request.Query.TryGetValue("access_token", out var accessToken))
+            {
+                context.Token = accessToken;
+            }
+            return Task.CompletedTask;
+        }
+    };
 });
 builder.Services.AddAuthorization();
 builder.Services.AddSignalR();
+builder.Services.AddScoped<DisputeRealtimeNotifier>();
 builder.Services.AddScoped<IPaymentRealtimeNotifier, SignalRPaymentRealtimeNotifier>();
 builder.Services.AddScoped<IPayoutRealtimeNotifier, SignalRPayoutRealtimeNotifier>();
 
@@ -180,5 +194,6 @@ app.UseAuthorization();
 
 app.MapControllers();
 app.MapHub<PaymentHub>("/hubs/payment");
+app.MapHub<DisputeHub>("/hubs/disputes");
 
 app.Run();

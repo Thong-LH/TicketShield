@@ -123,9 +123,11 @@ public class CreateDisputePerTicketTests
         var combo = await SeedComboAsync(db, [100_000m, 150_000m], scanned: [1]);
         var response = await ReportAsync(db, combo, "PASS-2");
 
+        var staff = new StubUser(Guid.NewGuid(), "Admin");
+        await OrganizerReviewTestFlow.CompleteAsync(db, response.DisputeId, staff, "REFUND_RECOMMENDED");
         await new ResolveDisputeCommandHandler(
             db,
-            new StubUser(Guid.NewGuid(), "Admin"),
+            staff,
             ResolveDisputeCommandHandlerTests.CreateOrganizerGatewayMock().Object).Handle(
             new ResolveDisputeCommand { DisputeId = response.DisputeId, Decision = DisputeDecision.Approve, Reason = "Vé lỗi" },
             CancellationToken.None);
