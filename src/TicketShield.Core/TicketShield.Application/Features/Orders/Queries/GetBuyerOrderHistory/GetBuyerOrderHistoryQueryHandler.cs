@@ -1,6 +1,5 @@
 using MediatR;
 using Microsoft.EntityFrameworkCore;
-using TicketShield.Application.Common.Helpers;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Orders.Models;
@@ -37,14 +36,13 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
         var size = request.Size > 0 ? request.Size : 20;
 
         // 1. Thống kê tài chính cá nhân của Buyer: chỉ đơn đã có tiền vào, chia tiền từng đơn như trang Admin.
-        var paidOrders = await _dbContext.EscrowTransactions
+        var buyerOrders = await _dbContext.EscrowTransactions
             .AsNoTracking()
             .Include(e => e.Dispute)
             .Include(e => e.PayoutTransaction)
             .Where(e => e.BuyerId == buyerId)
-            .Where(EscrowMoneyBuckets.IsInflow)
             .ToListAsync(cancellationToken);
-        var summary = BuyerOrderSummaryCalculator.Compute(paidOrders);
+        var summary = BuyerOrderSummaryCalculator.Compute(buyerOrders);
 
         // 2. Truy vấn danh sách đơn hàng có áp dụng bộ lọc
         var query = _dbContext.EscrowTransactions
@@ -61,6 +59,13 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
         if (request.Status.HasValue)
         {
             query = query.Where(e => e.Status == request.Status.Value);
+        }
+
+        if (request.HasDispute.HasValue)
+        {
+            query = request.HasDispute.Value
+                ? query.Where(e => e.Dispute != null)
+                : query.Where(e => e.Dispute == null);
         }
 
         if (request.FromDate.HasValue)
@@ -144,7 +149,7 @@ public class GetBuyerOrderHistoryQueryHandler : IRequestHandler<GetBuyerOrderHis
                 OrderCode = orderCode,
                 ListingId = e.ListingId,
                 BundleId = e.BundleId,
-                BundleTotalTickets = e.Listing?.BundleTotalTickets ?? (e.BundleId.HasValue ? 1 : 0),
+                BundleTotalTickets = tickets.Count >= 2 ? tickets.Count : 0,
                 EventId = e.Listing?.EventId ?? Guid.Empty,
                 EventName = e.Listing?.Event?.Name ?? string.Empty,
                 EventVenue = e.Listing?.Event?.Venue ?? string.Empty,

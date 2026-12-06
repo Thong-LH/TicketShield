@@ -12,6 +12,56 @@ namespace TicketShield.UnitTests.Features;
 
 public class BuyerOrderHistoryQueryTests
 {
+    [Theory]
+    [InlineData(EscrowStatus.Disputed, DisputeStatus.Open)]
+    [InlineData(EscrowStatus.Released, DisputeStatus.Resolved)]
+    [InlineData(EscrowStatus.Released, DisputeStatus.Rejected)]
+    [InlineData(EscrowStatus.Refunded, DisputeStatus.Resolved)]
+    public async Task Handle_DisputeHistory_IncludesOpenAndClosedCases(EscrowStatus status, DisputeStatus disputeStatus)
+    {
+        await using var db = CreateDb();
+        var buyerId = Guid.NewGuid();
+        await SeedSampleOrdersAsync(db, buyerId, Guid.NewGuid());
+        var dispute = await db.Disputes.SingleAsync();
+        dispute.Status = disputeStatus;
+        var escrow = await db.EscrowTransactions.SingleAsync(e => e.Id == dispute.EscrowId);
+        escrow.Status = status;
+        await db.SaveChangesAsync();
+
+        var handler = new GetBuyerOrderHistoryQueryHandler(db, new MockCurrentUserService(buyerId));
+        var result = await handler.Handle(new GetBuyerOrderHistoryQuery { HasDispute = true }, CancellationToken.None);
+
+        var order = Assert.Single(result.Data!.Orders.Items);
+        Assert.Equal(dispute.Id, order.DisputeId);
+        Assert.Equal(disputeStatus, order.DisputeStatus);
+        Assert.Equal(status, order.Status);
+        Assert.Equal(3, result.Data.Summary.TotalOrderEntries);
+        Assert.Equal(1, result.Data.Summary.DisputeOrdersCount);
+    }
+
+    [Fact]
+    public async Task Handle_SplitCombo_CountsEachHistoryEntryAndUsesActualTicketCount()
+    {
+        await using var db = CreateDb();
+        var buyerId = Guid.NewGuid();
+        await SeedSampleOrdersAsync(db, buyerId, Guid.NewGuid());
+        var parent = await db.EscrowTransactions.SingleAsync(e => e.PaymentReference == "PAY-REF-001");
+        var child = await db.EscrowTransactions.SingleAsync(e => e.PaymentReference == "PAY-REF-003");
+        parent.PaymentReference = "TSCOMBO001";
+        child.PaymentReference = "TSCOMBO001-1";
+        var listing = await db.ResaleListings.SingleAsync(l => l.Id == parent.ListingId);
+        listing.BundleTotalTickets = 2;
+        await db.SaveChangesAsync();
+
+        var handler = new GetBuyerOrderHistoryQueryHandler(db, new MockCurrentUserService(buyerId));
+        var result = await handler.Handle(new GetBuyerOrderHistoryQuery(), CancellationToken.None);
+
+        Assert.Equal(result.Data!.Orders.TotalCount, result.Data.Summary.TotalOrderEntries);
+        Assert.Equal(3, result.Data.Summary.TotalOrderEntries);
+        Assert.Equal(2, result.Data.Summary.TotalOrders);
+        Assert.Equal(0, result.Data.Orders.Items.Single(e => e.OrderId == parent.Id).BundleTotalTickets);
+    }
+
     [Fact]
     public async Task Handle_WhenUserNotAuthenticated_ThrowsUnauthorized()
     {
@@ -158,6 +208,7 @@ public class BuyerOrderHistoryQueryTests
         Assert.Equal(
             new (string, string?)[] { ("NEW-CB-1", "A1"), ("NEW-CB-2", "A2"), ("NEW-CB-3", "B1") },
             order.Tickets.Select(t => (t.TicketCode, t.SeatZone)).ToArray());
+        Assert.Equal(3, order.BundleTotalTickets);
     }
 
     [Fact]
@@ -175,6 +226,7 @@ public class BuyerOrderHistoryQueryTests
         Assert.Equal(
             new (string, string?)[] { ("TC******01", "A1"), ("TC******02", "A2"), ("TC******03", "B1") },
             order.Tickets.Select(t => (t.TicketCode, t.SeatZone)).ToArray());
+        Assert.Equal(4, result.Data.Summary.TotalOrderEntries);
         var json = JsonSerializer.Serialize(result);
         Assert.DoesNotContain("TCK-CB-001", json);
         Assert.DoesNotContain("TCK-CB-002", json);

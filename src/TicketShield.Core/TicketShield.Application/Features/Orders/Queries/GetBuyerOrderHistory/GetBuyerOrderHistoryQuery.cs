@@ -14,6 +14,7 @@ public class GetBuyerOrderHistoryQuery : IRequest<ApiResponse<BuyerOrderHistoryR
     public int Page { get; set; } = 1;
     public int Size { get; set; } = 20;
     public EscrowStatus? Status { get; set; }
+    public bool? HasDispute { get; set; }
     public string? Keyword { get; set; }
     public DateTimeOffset? FromDate { get; set; }
     public DateTimeOffset? ToDate { get; set; }

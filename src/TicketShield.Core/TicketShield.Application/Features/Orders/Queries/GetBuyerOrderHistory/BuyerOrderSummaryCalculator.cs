@@ -15,10 +15,13 @@ public static class BuyerOrderSummaryCalculator
     /// <param name="orders">All the buyer's orders, loaded with their dispute and payout.</param>
     public static BuyerOrderSummaryDto Compute(IEnumerable<EscrowTransaction> orders)
     {
-        var paid = orders.Where(e => OrderMoney.IsOpen(e.Status) || OrderMoney.IsClosed(e.Status)).ToList();
+        var entries = orders.ToList();
+        var paid = entries.Where(e => OrderMoney.IsOpen(e.Status) || OrderMoney.IsClosed(e.Status)).ToList();
 
         return new BuyerOrderSummaryDto
         {
+            TotalOrderEntries = entries.Count,
+            DisputeOrdersCount = entries.Count(e => e.Dispute != null),
             TotalOrders = paid.Select(OrderKey).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
             TotalSpent = paid.Sum(e => OrderMoney.Split(e).In),
             TotalRefunded = paid.Sum(e => OrderMoney.Split(e).Refunded),

@@ -6,6 +6,12 @@ namespace TicketShield.Application.Features.Orders.Models;
 /// </summary>
 public class BuyerOrderSummaryDto
 {
+    /// <summary>All order entries shown in history, including split combo parts and unpaid orders.</summary>
+    public int TotalOrderEntries { get; set; }
+
+    /// <summary>Order entries with a dispute, including open, resolved and rejected cases.</summary>
+    public int DisputeOrdersCount { get; set; }
+
     /// <summary>
     /// Số đơn đã trả tiền. Đơn con tách ra khi khiếu nại một vé trong combo (mã "TSXXXXXXXX-1") được tính chung
     /// với đơn gốc. Giữ chỗ chưa trả (Pending, Expired, Cancelled) không tính.

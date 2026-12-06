@@ -11,6 +11,21 @@ namespace TicketShield.UnitTests.Features;
 /// </summary>
 public class BuyerOrderSummaryCalculatorTests
 {
+    [Fact]
+    public void Dispute_count_includes_open_and_closed_cases_but_not_ordinary_orders()
+    {
+        var summary = BuyerOrderSummaryCalculator.Compute([
+            Order("TSOPEN0001", EscrowStatus.Disputed, 100m, new Dispute { Status = DisputeStatus.Open }),
+            Order("TSREVIEW01", EscrowStatus.Disputed, 100m, new Dispute { Status = DisputeStatus.UnderReview }),
+            Order("TSCLOSED01", EscrowStatus.Released, 100m, new Dispute { Status = DisputeStatus.Resolved }),
+            Order("TSREJECT01", EscrowStatus.Released, 100m, new Dispute { Status = DisputeStatus.Rejected }),
+            Order("TSNORMAL01", EscrowStatus.Released, 100m)
+        ]);
+
+        Assert.Equal(4, summary.DisputeOrdersCount);
+        Assert.Equal(0, BuyerOrderSummaryCalculator.Compute([]).DisputeOrdersCount);
+    }
+
     private static EscrowTransaction Order(string reference, EscrowStatus status, decimal paid, Dispute? dispute = null) => new()
     {
         Id = Guid.NewGuid(), PaymentReference = reference, Status = status, TotalBuyerPaid = paid, Dispute = dispute
@@ -30,6 +45,7 @@ public class BuyerOrderSummaryCalculatorTests
         var summary = BuyerOrderSummaryCalculator.Compute(Demo(EscrowStatus.Disputed));
 
         Assert.Equal(1, summary.TotalOrders);
+        Assert.Equal(4, summary.TotalOrderEntries);
         Assert.Equal(189_000m, summary.TotalSpent);
         Assert.Equal(0m, summary.TotalRefunded);
         Assert.Equal(0m, summary.TotalRefundPending);
@@ -72,6 +88,7 @@ public class BuyerOrderSummaryCalculatorTests
             [Order("TSHOLD0001", EscrowStatus.Pending, 63_000m), Order("TSHOLD0002", EscrowStatus.Expired, 63_000m)]);
 
         Assert.Equal(0, summary.TotalOrders);
+        Assert.Equal(2, summary.TotalOrderEntries);
         Assert.Equal(0m, summary.TotalSpent);
     }
 
