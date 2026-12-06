@@ -398,7 +398,7 @@ app.MapGet("/api/organizer/orders/session/refresh", async (
                 return Results.Json(new
                 {
                     code = "RefreshLimitExceeded",
-                    message = "Phiên đặt vé đã vượt quá số lần làm mới tối đa (3 lần). Vui lòng tải lại trang."
+                    message = "The booking session has reached the maximum number of refresh attempts (3). Please reload the page."
                 }, statusCode: StatusCodes.Status429TooManyRequests);
             }
 

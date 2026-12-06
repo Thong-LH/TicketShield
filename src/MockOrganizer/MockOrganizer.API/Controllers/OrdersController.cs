@@ -74,7 +74,7 @@ public class OrdersController(
                     return StatusCode(StatusCodes.Status429TooManyRequests, new
                     {
                         code = "RefreshLimitExceeded",
-                        message = "Phiên đặt vé đã vượt quá số lần làm mới tối đa (3 lần). Vui lòng tải lại trang."
+                        message = "The booking session has reached the maximum number of refresh attempts (3). Please reload the page."
                     });
                 }
 
@@ -215,8 +215,8 @@ public class OrdersController(
                 return StatusCode(StatusCodes.Status429TooManyRequests, new
                 {
                     message = currentStatus.IsHardCutoff
-                        ? "Phiên mua vé bị hủy do vi phạm quá ngưỡng 5 điểm (Khóa 15 phút)."
-                        : $"Tạm thời khóa thử lại ({currentStatus.Score} điểm vi phạm). Vui lòng chờ {currentStatus.RetryAfterSeconds}s.",
+                        ? "The booking session has been canceled for exceeding the 5-point violation threshold. Please try again in 15 minutes."
+                        : $"Retries are temporarily blocked ({currentStatus.Score} violation points). Please wait {currentStatus.RetryAfterSeconds} seconds.",
                     decision = "Block",
                     violationScore = currentStatus.Score,
                     cooldownSeconds = currentStatus.CooldownSeconds,
