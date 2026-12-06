@@ -126,6 +126,20 @@ public class DisputesController : ApiControllerBase
         return Ok(result);
     }
 
+    [HttpGet("organizer-queue/{id:guid}/evidence/{evidenceId:guid}")]
+    [AllowAnonymous]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetOrganizerEvidence(Guid id, Guid evidenceId, CancellationToken cancellationToken)
+    {
+        var file = await Mediator.Send(new GetOrganizerDisputeEvidenceFileQuery
+        {
+            DisputeId = id,
+            EvidenceId = evidenceId
+        }, cancellationToken);
+        return File(file.Content, file.ContentType);
+    }
+
     [HttpPost("{id:guid}/organizer-response")]
     [AllowAnonymous]
     [ProducesResponseType(typeof(ApiResponse<OrganizerDisputeItemDto>), StatusCodes.Status200OK)]

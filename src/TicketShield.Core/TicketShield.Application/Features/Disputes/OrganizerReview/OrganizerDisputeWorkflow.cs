@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Disputes;
+using TicketShield.Application.Features.Disputes.Queries.GetDisputeEvidenceFile;
+using TicketShield.Application.Features.Disputes.Queries.GetDisputes;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
 
@@ -54,6 +56,7 @@ public class ForwardDisputeToOrganizerCommandHandler
 
         var dispute = await _db.Disputes
             .Include(d => d.Buyer)
+            .Include(d => d.Evidences)
             .Include(d => d.Escrow).ThenInclude(e => e.Seller)
             .Include(d => d.Escrow).ThenInclude(e => e.Listing).ThenInclude(l => l.Event)
             .FirstOrDefaultAsync(d => d.Id == request.DisputeId, cancellationToken)
@@ -101,6 +104,7 @@ public class GetOrganizerDisputesQueryHandler
         var list = await _db.Disputes
             .AsNoTracking()
             .Include(d => d.Buyer)
+            .Include(d => d.Evidences)
             .Include(d => d.Escrow).ThenInclude(e => e.Seller)
             .Include(d => d.Escrow).ThenInclude(e => e.Listing).ThenInclude(l => l.Event)
             .Where(d => d.OrganizerReviewStatus != null)
@@ -145,6 +149,7 @@ public class SubmitOrganizerDisputeResponseCommandHandler
 
         var dispute = await _db.Disputes
             .Include(d => d.Buyer)
+            .Include(d => d.Evidences)
             .Include(d => d.Escrow).ThenInclude(e => e.Seller)
             .Include(d => d.Escrow).ThenInclude(e => e.Listing).ThenInclude(l => l.Event)
             .FirstOrDefaultAsync(d => d.Id == request.DisputeId, cancellationToken)
@@ -192,6 +197,54 @@ public class OrganizerDisputeItemDto
     public string? OrganizerResponseNote { get; set; }
     public string? AdminNotes { get; set; }
     public List<GateScan> Scans { get; set; } = new();
+    public List<DisputeEvidenceDto> Evidences { get; set; } = new();
+}
+
+// ── 4. Organizer Portal fetches an evidence image for a forwarded dispute ──
+
+public class GetOrganizerDisputeEvidenceFileQuery : IRequest<DisputeEvidenceFileResult>
+{
+    public Guid DisputeId { get; set; }
+    public Guid EvidenceId { get; set; }
+}
+
+public class GetOrganizerDisputeEvidenceFileQueryHandler
+    : IRequestHandler<GetOrganizerDisputeEvidenceFileQuery, DisputeEvidenceFileResult>
+{
+    private readonly ITicketShieldDbContext _db;
+    private readonly IDisputeEvidenceFileStore _files;
+
+    public GetOrganizerDisputeEvidenceFileQueryHandler(
+        ITicketShieldDbContext db,
+        IDisputeEvidenceFileStore files)
+    {
+        _db = db;
+        _files = files;
+    }
+
+    public async Task<DisputeEvidenceFileResult> Handle(
+        GetOrganizerDisputeEvidenceFileQuery request,
+        CancellationToken cancellationToken)
+    {
+        var dispute = await _db.Disputes
+            .AsNoTracking()
+            .FirstOrDefaultAsync(row => row.Id == request.DisputeId && row.OrganizerReviewStatus != null, cancellationToken)
+            ?? throw new NotFoundException("Dispute", request.DisputeId);
+
+        var evidence = await _db.DisputeEvidences
+            .AsNoTracking()
+            .FirstOrDefaultAsync(row => row.Id == request.EvidenceId && row.DisputeId == dispute.Id, cancellationToken)
+            ?? throw new NotFoundException("Dispute evidence", request.EvidenceId);
+
+        var content = await _files.ReadAsync(evidence.FileUrl, cancellationToken)
+            ?? throw new NotFoundException("Dispute evidence", request.EvidenceId);
+
+        return new DisputeEvidenceFileResult
+        {
+            Content = content,
+            ContentType = DisputeEvidenceImages.MediaTypeFor(evidence.FileUrl)
+        };
+    }
 }
 
 internal static class OrganizerDisputeMapper
@@ -229,6 +282,15 @@ internal static class OrganizerDisputeMapper
             OrganizerResponseNote = d.OrganizerResponseNote,
             AdminNotes = d.AdminNotes,
             Scans = scans,
+            Evidences = (d.Evidences ?? [])
+                .OrderBy(e => e.CreatedAt)
+                .Select(e => new DisputeEvidenceDto
+                {
+                    EvidenceId = e.Id,
+                    FileUrl = string.Empty,
+                    CreatedAt = e.CreatedAt
+                })
+                .ToList(),
         };
     }
 }
