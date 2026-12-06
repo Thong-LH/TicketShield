@@ -350,6 +350,57 @@ public class GetSellerListingsQueryHandlerTests
         (await new GetSellerListingsQueryHandler(db, new MockCurrentUserService(seller.Id))
             .Handle(new GetSellerListingsQuery(), CancellationToken.None)).Data!;
 
+    [Theory]
+    [InlineData(EscrowStatus.Refunded, false, 0, 1_260_000, 1_140_000)]
+    [InlineData(EscrowStatus.Refunded, true, 210_000, 210_000, 190_000)]
+    [InlineData(EscrowStatus.RefundQueued, true, 210_000, 0, 0)]
+    [InlineData(EscrowStatus.Disputed, false, 0, 0, 0)]
+    public async Task Buyer_refunds_use_actual_completed_amount_and_split_combo_shares(
+        EscrowStatus status, bool approvedDispute, int refund, int expectedTotal, int expectedSellerTotal)
+    {
+        var (db, seller, a, b, unsold, order) = await SeedCombo(status);
+        if (approvedDispute)
+        {
+            db.Disputes.Add(new Dispute
+            {
+                Id = Guid.NewGuid(), EscrowId = order.Id, BuyerId = order.BuyerId,
+                DisputeCode = "DP-REFUND", Status = DisputeStatus.Resolved,
+                Resolution = DisputeResolution.RefundBuyer, RefundAmount = refund
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var rows = await Listings(db, seller);
+        Assert.Equal(expectedTotal / 2m, rows.Single(row => row.ListingId == a.Id).BuyerRefundAmount);
+        Assert.Equal(expectedTotal / 2m, rows.Single(row => row.ListingId == b.Id).BuyerRefundAmount);
+        Assert.Equal(0m, rows.Single(row => row.ListingId == unsold.Id).BuyerRefundAmount);
+        Assert.Equal(expectedTotal, rows.Sum(row => row.BuyerRefundAmount));
+        Assert.Equal(expectedSellerTotal / 2m, rows.Single(row => row.ListingId == a.Id).SellerRefundAmount);
+        Assert.Equal(expectedSellerTotal / 2m, rows.Single(row => row.ListingId == b.Id).SellerRefundAmount);
+        Assert.Equal(0m, rows.Single(row => row.ListingId == unsold.Id).SellerRefundAmount);
+        Assert.Equal(expectedSellerTotal, rows.Sum(row => row.SellerRefundAmount));
+    }
+
+    [Fact]
+    public async Task Seller_refund_uses_recorded_partial_payout_to_preserve_rounding()
+    {
+        var payout = new PayoutTransaction
+        {
+            Id = Guid.NewGuid(), PayoutCode = "PO-PARTIAL", Amount = 570_000m, Status = PayoutStatus.Pending
+        };
+        var (db, seller, _, _, _, order) = await SeedCombo(EscrowStatus.Refunded, payout);
+        db.Disputes.Add(new Dispute
+        {
+            Id = Guid.NewGuid(), EscrowId = order.Id, BuyerId = order.BuyerId,
+            DisputeCode = "DP-PARTIAL", Status = DisputeStatus.Resolved,
+            Resolution = DisputeResolution.RefundBuyer, RefundAmount = 630_001m
+        });
+        await db.SaveChangesAsync();
+
+        var rows = await Listings(db, seller);
+        Assert.Equal(570_000m, rows.Sum(row => row.SellerRefundAmount));
+    }
+
     [Fact]
     public async Task Unsold_combo_ticket_shows_no_money()
     {

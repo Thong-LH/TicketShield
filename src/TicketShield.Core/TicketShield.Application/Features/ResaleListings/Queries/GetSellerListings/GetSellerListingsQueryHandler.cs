@@ -119,6 +119,8 @@ public class GetSellerListingsQueryHandler : IRequestHandler<GetSellerListingsQu
             decimal? buyerFee = null;
             decimal? totalBuyerPaid = null;
             decimal? payoutAmount = null;
+            decimal buyerRefundAmount = 0m;
+            decimal sellerRefundAmount = 0m;
 
             if (paidEscrow != null)
             {
@@ -130,6 +132,21 @@ public class GetSellerListingsQueryHandler : IRequestHandler<GetSellerListingsQu
                 sellerFee = Share(paidEscrow.SellerFee);
                 buyerFee = Share(paidEscrow.BuyerFee);
                 totalBuyerPaid = Share(paidEscrow.TotalBuyerPaid);
+                var refunded = OrderMoney.Split(paidEscrow).Refunded;
+                buyerRefundAmount = Share(refunded);
+                if (refunded > 0)
+                {
+                    // A partial dispute preserves the remainder in its payout record. Use that exact
+                    // allocation when available; otherwise remove fees proportionally from the refund.
+                    var netRefund = paidEscrow.Dispute?.Resolution == DisputeResolution.RefundBuyer
+                        && paidEscrow.PayoutTransaction != null
+                        ? paidEscrow.NetSellerPayout - paidEscrow.PayoutTransaction.Amount
+                        : paidEscrow.TotalBuyerPaid > 0
+                            ? Math.Round(paidEscrow.NetSellerPayout * Math.Clamp(refunded / paidEscrow.TotalBuyerPaid, 0m, 1m),
+                                0, MidpointRounding.AwayFromZero)
+                            : 0m;
+                    sellerRefundAmount = Share(Math.Clamp(netRefund, 0m, Math.Max(0m, paidEscrow.NetSellerPayout)));
+                }
                 // What the bank really sent (a dispute can lower it), this ticket's share of it.
                 payoutAmount = paidEscrow.PayoutTransaction?.Status == PayoutStatus.Success
                     ? Share(paidEscrow.PayoutTransaction.Amount)
@@ -164,6 +181,8 @@ public class GetSellerListingsQueryHandler : IRequestHandler<GetSellerListingsQu
                 SellerFee = sellerFee,
                 BuyerFee = buyerFee,
                 TotalBuyerPaid = totalBuyerPaid,
+                BuyerRefundAmount = buyerRefundAmount,
+                SellerRefundAmount = sellerRefundAmount,
                 UnlockAt = latestEscrow?.UnlockAt,
                 // The real flag: a Locked order whose payout failed is not counting down any more (C4).
                 InSettlementBuffer = latestEscrow != null && latestEscrow.Status == EscrowStatus.Locked &&

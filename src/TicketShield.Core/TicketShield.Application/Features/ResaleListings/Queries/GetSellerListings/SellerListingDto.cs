@@ -32,6 +32,10 @@ public class SellerListingDto
     public decimal? SellerFee { get; set; }
     public decimal? BuyerFee { get; set; }
     public decimal? TotalBuyerPaid { get; set; }
+    /// <summary>Money already refunded to the buyer, allocated to this ticket. Excludes queued refunds.</summary>
+    public decimal BuyerRefundAmount { get; set; }
+    /// <summary>Seller's net proceeds returned in a completed refund, excluding platform fees.</summary>
+    public decimal SellerRefundAmount { get; set; }
     public DateTimeOffset? UnlockAt { get; set; }
     public bool InSettlementBuffer { get; set; }
     public string? PayoutStatus { get; set; }
