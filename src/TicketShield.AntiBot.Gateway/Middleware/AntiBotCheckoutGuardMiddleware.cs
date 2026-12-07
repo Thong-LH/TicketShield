@@ -134,6 +134,20 @@ public class AntiBotCheckoutGuardMiddleware(
         PropertyNameCaseInsensitive = true
     };
 
+    private static Task WriteCooldownAsync(HttpContext context, ViolationStatus status, int statusCode, string code)
+    {
+        context.Response.StatusCode = statusCode;
+        context.Response.Headers.RetryAfter = status.RetryAfterSeconds.ToString();
+        return context.Response.WriteAsJsonAsync(new
+        {
+            code,
+            decision = "Block",
+            message = "Please wait before trying checkout again.",
+            retryAfterSeconds = status.RetryAfterSeconds,
+            isHardCutoff = status.IsHardCutoff
+        });
+    }
+
     public async Task InvokeAsync(
         HttpContext context,
         IAntiBotGuardService guardService,
@@ -145,7 +159,8 @@ public class AntiBotCheckoutGuardMiddleware(
         IHttpClientFactory? httpClientFactory = null,
         IAntiBotDynamicPolicyService? policyService = null,
         TimeProvider? clock = null,
-        Microsoft.Extensions.Options.IOptions<AntiBotScoringOptions>? scoringOptions = null)
+        Microsoft.Extensions.Options.IOptions<AntiBotScoringOptions>? scoringOptions = null,
+        IAntiBotViolationTracker? violationTracker = null)
     {
         var path = context.Request.Path.Value?.TrimEnd('/');
         var cartCheckout = string.Equals(path, "/api/organizer/orders/checkout/cart", StringComparison.OrdinalIgnoreCase);
@@ -286,6 +301,18 @@ public class AntiBotCheckoutGuardMiddleware(
             clientUserAgent ??= context.Request.Headers["X-Client-User-Agent"].FirstOrDefault();
             challengeToken ??= context.Request.Headers["X-Challenge-Token"].FirstOrDefault();
             challengeProvider ??= context.Request.Headers["X-Challenge-Provider"].FirstOrDefault();
+
+            var clientIp = context.Request.Headers["X-Forwarded-For"].FirstOrDefault()
+                ?? context.Connection.RemoteIpAddress?.ToString();
+            if (violationTracker != null)
+            {
+                var status = await violationTracker.GetViolationStatusAsync(sessionToken, deviceFingerprint, clientIp, context.RequestAborted);
+                if (status.RetryAfterSeconds > 0)
+                {
+                    await WriteCooldownAsync(context, status, StatusCodes.Status429TooManyRequests, "CheckoutCooldown");
+                    return;
+                }
+            }
 
             // 2. Xác thực SessionToken v2 & Chống Replay Nonce (US-13.2.3, SCRUM-376)
             if (!string.IsNullOrWhiteSpace(sessionToken))
@@ -528,8 +555,6 @@ public class AntiBotCheckoutGuardMiddleware(
                 }
             }
 
-            var clientIp = context.Request.Headers["X-Forwarded-For"].FirstOrDefault()
-                           ?? context.Connection.RemoteIpAddress?.ToString();
 
             // 4. Nếu request mang challengeToken (cho cả đơn lẻ và /orders/checkout/cart),
             // xác thực CAPTCHA ngay tại Gateway TRƯỚC bước chấm điểm ONNX để:
@@ -543,6 +568,12 @@ public class AntiBotCheckoutGuardMiddleware(
                 if (error != null)
                 {
                     var unavailable = error == "ChallengeVerificationUnavailable";
+                    if (!unavailable && violationTracker != null)
+                    {
+                        var status = await violationTracker.RecordViolationAsync(sessionToken, deviceFingerprint, clientIp, 1, context.RequestAborted);
+                        await WriteCooldownAsync(context, status, StatusCodes.Status403Forbidden, error);
+                        return;
+                    }
                     if (unavailable)
                     {
                         var jitter = Random.Shared.Next(2, 6);
@@ -708,6 +739,12 @@ public class AntiBotCheckoutGuardMiddleware(
 
                 ReportDecisionToOrganizer(httpClientFactory, logger, sessionToken, buyerEmail, guardResult, telemetryContext);
 
+                if (violationTracker != null)
+                {
+                    var status = await violationTracker.RecordViolationAsync(sessionToken, deviceFingerprint, clientIp, 1, context.RequestAborted);
+                    await WriteCooldownAsync(context, status, StatusCodes.Status429TooManyRequests, "PerimeterDefenseBlocked");
+                    return;
+                }
                 context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
                 context.Response.ContentType = "application/json";
                 await context.Response.WriteAsJsonAsync(new

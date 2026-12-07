@@ -1,3 +1,4 @@
+using TicketShield.AntiBot.Verification;
 using Microsoft.EntityFrameworkCore;
 using MockOrganizer.API.Data;
 using MockOrganizer.API.Resale;
@@ -27,7 +28,7 @@ builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
     {
-        policy.WithOrigins(allowedOrigins).AllowAnyMethod().AllowAnyHeader();
+        policy.WithOrigins(allowedOrigins).AllowAnyMethod().AllowAnyHeader().WithExposedHeaders("Retry-After");
     });
 });
 builder.Services.AddMemoryCache();
@@ -78,7 +79,7 @@ builder.Services.AddSingleton<MockOrganizer.API.Services.IRedisSlidingWindowServ
 builder.Services.AddSingleton<MockOrganizer.API.Services.IReplayGuardService, MockOrganizer.API.Services.ReplayGuardService>();
 
 // SCRUM-403: Bộ đếm vi phạm thống nhất và thang Cooldown lũy tiến (Technical Memo v5)
-builder.Services.AddSingleton<MockOrganizer.API.Services.IAntiBotViolationTracker, MockOrganizer.API.Services.AntiBotViolationTracker>();
+builder.Services.AddSingleton<IAntiBotViolationTracker, AntiBotViolationTracker>();
 
 builder.Services.AddScoped<MockOrganizer.API.Services.IServerTransactionTelemetryService, MockOrganizer.API.Services.ServerTransactionTelemetryService>();
 

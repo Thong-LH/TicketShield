@@ -258,7 +258,7 @@ builder.Services.AddCors(options =>
     {
         policy.WithOrigins(allowedOrigins)
               .AllowAnyMethod()
-              .AllowAnyHeader();
+              .AllowAnyHeader().WithExposedHeaders("Retry-After");
     });
 });
 
@@ -286,6 +286,8 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
         return null!;
     }
 });
+
+builder.Services.AddSingleton<IAntiBotViolationTracker, AntiBotViolationTracker>();
 
 // 4. Core Anti-Bot Services
 builder.Services.AddSingleton<ISessionTokenService, SessionTokenService>();

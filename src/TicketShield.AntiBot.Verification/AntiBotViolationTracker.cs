@@ -1,7 +1,9 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
 using StackExchange.Redis;
 
-namespace MockOrganizer.API.Services;
+namespace TicketShield.AntiBot.Verification;
 
 /// <summary>
 /// Dịch vụ theo dõi bộ đếm vi phạm thống nhất và thang Cooldown lũy tiến (SCRUM-403 - Technical Memo v5).
@@ -30,7 +32,7 @@ public class AntiBotViolationTracker : IAntiBotViolationTracker
         _redis = redis;
         _clock = clock ?? TimeProvider.System;
         _logger = logger;
-        _prefix = config?.GetValue<string>("Redis:InstanceName") ?? "ts:";
+        _prefix = config?["Redis:ViolationInstanceName"] ?? config?["Redis:InstanceName"] ?? "ts:";
     }
 
     public async Task<ViolationStatus> GetViolationStatusAsync(
@@ -106,19 +108,23 @@ public class AntiBotViolationTracker : IAntiBotViolationTracker
                 var scoreKey = $"{_prefix}antibot:violation:{key}";
                 var cdKey = $"{_prefix}antibot:cooldown:{key}";
 
-                var newScore = (int)await db.StringIncrementAsync(scoreKey, points);
-                await db.KeyExpireAsync(scoreKey, SlidingWindowTtl);
-
-                var cooldownSec = GetCooldownDurationSeconds(newScore);
-                var cooldownUntilMs = nowMs + (cooldownSec * 1000L);
-
-                await db.StringSetAsync(cdKey, cooldownUntilMs, TimeSpan.FromSeconds(cooldownSec));
-
-                _logger?.LogInformation(
-                    "AntiBotViolationTracker: Ghi nhận vi phạm +{Points}đ cho {Key}. Tổng điểm: {Score}, Khóa: {Cd}s",
-                    points, key, newScore, cooldownSec);
-
-                return CalculateStatus(newScore, cooldownUntilMs, nowMs);
+                // Update score and expiry together so concurrent requests cannot shorten a lock.
+                const string record = """
+                    local untilMs = tonumber(redis.call('GET', KEYS[2]) or '0')
+                    local now = tonumber(ARGV[1])
+                    if untilMs > now then
+                        return { tonumber(redis.call('GET', KEYS[1]) or '0'), untilMs }
+                    end
+                    local score = redis.call('INCRBY', KEYS[1], ARGV[2])
+                    redis.call('PEXPIRE', KEYS[1], ARGV[3])
+                    local seconds = score == 1 and 5 or score == 2 and 15 or score < 5 and 60 or 900
+                    untilMs = now + seconds * 1000
+                    redis.call('SET', KEYS[2], untilMs, 'EX', seconds)
+                    return { score, untilMs }
+                    """;
+                var result = (RedisResult[])(await db.ScriptEvaluateAsync(record,
+                    [scoreKey, cdKey], [nowMs, points, (long)SlidingWindowTtl.TotalMilliseconds]))!;
+                return CalculateStatus((int)result[0], (long)result[1], nowMs);
             }
             catch (Exception ex)
             {
@@ -135,6 +141,7 @@ public class AntiBotViolationTracker : IAntiBotViolationTracker
             },
             (_, existing) =>
             {
+                if (existing.CooldownUntilMs > nowMs) return existing;
                 var currentScore = nowMs > existing.ExpireAtMs ? 0 : existing.Score;
                 var nextScore = currentScore + points;
                 var cd = GetCooldownDurationSeconds(nextScore);
