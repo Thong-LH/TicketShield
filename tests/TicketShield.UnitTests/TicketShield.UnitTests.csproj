@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.2" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="8.0.11" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.11" />
+    <PackageReference Include="Microsoft.Extensions.Configuration" Version="8.0.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="Moq" Version="4.20.72" />
+    <PackageReference Include="StackExchange.Redis" Version="3.4.5" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\TicketShield.Core\TicketShield.Domain\TicketShield.Domain.csproj" />
+    <ProjectReference Include="..\..\src\TicketShield.Core\TicketShield.Application\TicketShield.Application.csproj" />
+    <ProjectReference Include="..\..\src\TicketShield.Core\TicketShield.Infrastructure\TicketShield.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\TicketShield.Core\TicketShield.API\TicketShield.API.csproj" />
+    <ProjectReference Include="..\..\src\TicketShield.Identity\TicketShield.Identity.Domain\TicketShield.Identity.Domain.csproj" />
+    <ProjectReference Include="..\..\src\TicketShield.Identity\TicketShield.Identity.Application\TicketShield.Identity.Application.csproj" />
+    <ProjectReference Include="..\..\src\TicketShield.Identity\TicketShield.Identity.Infrastructure\TicketShield.Identity.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\TicketShield.Identity\TicketShield.Identity.API\TicketShield.Identity.API.csproj" />
+    <ProjectReference Include="..\..\src\TicketShield.Settlement.API\TicketShield.Settlement.API.csproj" />
+    <ProjectReference Include="..\..\src\MockOrganizer\MockOrganizer.API\MockOrganizer.API.csproj" />
+    <ProjectReference Include="..\..\src\TicketShield.AntiBot.Gateway\TicketShield.AntiBot.Gateway.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+</Project>

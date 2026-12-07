@@ -2,13 +2,27 @@
 
 # Security & Local Context
 .context/
+.agents/
+local_docs/
+scratch/
 
-# Non-code Documents & Research (Local only)
-docs/
-scripts/
-FA26SE261_Student_Research_Checklist.md
-TicketShield - Antigravity Agent Context (Core & KI) V2.md
+# Documents & Guides
+docs/*
+!docs/reports/
+!docs/specs/
+!docs/contracts/
+!docs/*.md
+
+# Scripts (allow script source files, ignore heavy binary executables)
+scripts/*.exe
+!scripts/*.bat
+!scripts/*.ps1
+!scripts/*.md
+!scripts/*.sql
+!scripts/*.py
+
 ACTIVITY_LOG.md
+AGENTS.md
 
 # Build artifacts (.NET)
 **/bin/
@@ -59,6 +73,17 @@ yarn-error.log*
 .env
 .env.*
 !.env.example
+appsettings.Local.json
+appsettings.*.Local.json
+*.Secret.json
+scripts/jira_config.json
+scripts/jira/
+scripts/*jira*
 
 # Docker / Volumes
 postgres_data/
+deploy/backups/
+
+# Local Development Scripts
+reset-db.bat
+
