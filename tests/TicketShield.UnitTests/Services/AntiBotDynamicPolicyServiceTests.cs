@@ -300,6 +300,7 @@ public class AntiBotDynamicPolicyServiceTests
         {
             tierId = tierId,
             quantity = 1,
+            deviceFingerprint = "fp-checkout-test",
             sessionToken = token,
             telemetry = new
             {

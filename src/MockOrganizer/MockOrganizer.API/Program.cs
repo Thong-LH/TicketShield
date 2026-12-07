@@ -155,6 +155,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors();
+app.UseMiddleware<CooldownStoreErrorMiddleware>();
 app.UseAuthorization();
 app.MapControllers();
 

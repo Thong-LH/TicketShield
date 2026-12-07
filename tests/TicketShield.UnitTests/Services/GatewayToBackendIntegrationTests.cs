@@ -422,6 +422,7 @@ public sealed class GatewayToBackendIntegrationTests : IDisposable
 
         var request = new CheckoutRequest
         {
+            DeviceFingerprint = "fp-checkout-test",
             TierId = _ga.Id,
             Quantity = 1,
             BuyerEmail = "replay_user@test.vn",
@@ -456,6 +457,7 @@ public sealed class GatewayToBackendIntegrationTests : IDisposable
 
         var request = new CheckoutRequest
         {
+            DeviceFingerprint = "fp-checkout-test",
             TierId = _ga.Id,
             Quantity = 1,
             BuyerEmail = "attacker@test.vn",
@@ -491,6 +493,7 @@ public sealed class GatewayToBackendIntegrationTests : IDisposable
         await _nonceService.RegisterNonceAsync(rootNonce, _ga.Id, TimeSpan.FromMinutes(10));
         var request = new CheckoutRequest
         {
+            DeviceFingerprint = "fp-checkout-test",
             TierId = _ga.Id,
             Quantity = 1,
             BuyerEmail = "cart_user@test.vn",
@@ -535,6 +538,7 @@ public sealed class GatewayToBackendIntegrationTests : IDisposable
             TierId = _ga.Id,
             Quantity = 1,
             BuyerEmail = "cart_user@test.vn",
+            DeviceFingerprint = "fp-cart",
             SessionToken = root.Token,
             AdditionalItems = [new CheckoutLine(_vip.Id, 2, line.Token)],
             Telemetry = new ClientTelemetryDto { Nonce = root.Nonce, ClientTimestamp = now.ToUnixTimeMilliseconds() }
@@ -561,6 +565,7 @@ public sealed class GatewayToBackendIntegrationTests : IDisposable
 
         var request = new CheckoutRequest
         {
+            DeviceFingerprint = "fp-checkout-test",
             TierId = _ga.Id,
             Quantity = 1,
             BuyerEmail = "dup_nonce@test.vn",
@@ -598,6 +603,7 @@ public sealed class GatewayToBackendIntegrationTests : IDisposable
 
         var request = new CheckoutRequest
         {
+            DeviceFingerprint = "fp-checkout-test",
             TierId = _ga.Id,
             Quantity = 1,
             BuyerEmail = "tamper@test.vn",
@@ -634,6 +640,7 @@ public sealed class GatewayToBackendIntegrationTests : IDisposable
 
         var request = new CheckoutRequest
         {
+            DeviceFingerprint = "fp-checkout-test",
             TierId = _ga.Id,
             Quantity = 1,
             BuyerEmail = "timeout_user@test.vn",
@@ -672,6 +679,7 @@ public sealed class GatewayToBackendIntegrationTests : IDisposable
 
         var request = new CheckoutRequest
         {
+            DeviceFingerprint = "fp-checkout-test",
             TierId = _ga.Id,
             Quantity = 1,
             BuyerEmail = "redis_down@test.vn",

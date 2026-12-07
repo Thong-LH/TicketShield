@@ -87,7 +87,8 @@ public class ClientTelemetryDto
 /// </summary>
 public class AntiBotCheckoutGuardMiddleware(
     RequestDelegate next,
-    ILogger<AntiBotCheckoutGuardMiddleware> logger)
+    ILogger<AntiBotCheckoutGuardMiddleware> logger,
+    IHostEnvironment? environment = null)
 {
     private static bool TryGetProp(JsonElement obj, string name1, string name2, out JsonElement prop)
     {
@@ -199,7 +200,9 @@ public class AntiBotCheckoutGuardMiddleware(
             context.Request.EnableBuffering();
 
             // Nhận diện chế độ Data Collection phục vụ huấn luyện mô hình v2.0 (US-13.3, ML-13.3.1)
-            var isDataCollectionMode = context.Request.Headers.TryGetValue("X-Data-Collection-Mode", out var dcmVal) &&
+            var isDataCollectionMode = environment?.IsDevelopment() == true &&
+                context.Connection.RemoteIpAddress is { } peer && System.Net.IPAddress.IsLoopback(peer) &&
+                context.Request.Headers.TryGetValue("X-Data-Collection-Mode", out var dcmVal) &&
                 (string.Equals(dcmVal, "true", StringComparison.OrdinalIgnoreCase) || dcmVal == "1");
 
             int collectionStatusCode = StatusCodes.Status200OK;
@@ -301,6 +304,13 @@ public class AntiBotCheckoutGuardMiddleware(
             clientUserAgent ??= context.Request.Headers["X-Client-User-Agent"].FirstOrDefault();
             challengeToken ??= context.Request.Headers["X-Challenge-Token"].FirstOrDefault();
             challengeProvider ??= context.Request.Headers["X-Challenge-Provider"].FirstOrDefault();
+
+            if (!isDataCollectionMode && string.IsNullOrWhiteSpace(deviceFingerprint))
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                await context.Response.WriteAsJsonAsync(new { code = "CheckoutContextMissing", message = "Please try checkout again." });
+                return;
+            }
 
             var clientIp = context.Request.Headers["X-Forwarded-For"].FirstOrDefault()
                 ?? context.Connection.RemoteIpAddress?.ToString();

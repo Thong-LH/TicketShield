@@ -106,6 +106,11 @@ public class OrdersController(
     public async Task<IActionResult> Checkout(
         [FromBody] CheckoutRequest request, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(request.ResolvedDeviceFingerprint))
+            request.DeviceFingerprint = Request?.Headers["X-Device-Fingerprint"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(request.ResolvedDeviceFingerprint))
+            return BadRequest(new { code = "CheckoutContextMissing", message = "Please try checkout again." });
+
         if (request.Quantity <= 0)
             return BadRequest(new { message = "Quantity must be greater than 0." });
 

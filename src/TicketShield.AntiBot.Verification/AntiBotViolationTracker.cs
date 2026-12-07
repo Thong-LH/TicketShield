@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
 using StackExchange.Redis;
 
@@ -7,13 +6,13 @@ namespace TicketShield.AntiBot.Verification;
 
 /// <summary>
 /// Dịch vụ theo dõi bộ đếm vi phạm thống nhất và thang Cooldown lũy tiến (SCRUM-403 - Technical Memo v5).
-/// Tích hợp Redis Sliding Window TTL 30 phút và cơ chế Fallback In-Memory khi Redis offline.
+/// Tích hợp Redis Sliding Window TTL 30 phút và cơ chế Fallback In-Memory khi Redis được tắt trong cấu hình.
 /// </summary>
 public class AntiBotViolationTracker : IAntiBotViolationTracker
 {
     private readonly IConnectionMultiplexer? _redis;
     private readonly TimeProvider _clock;
-    private readonly ILogger<AntiBotViolationTracker>? _logger;
+    private readonly bool _requiresRedis;
     private readonly string _prefix;
 
     private static readonly TimeSpan SlidingWindowTtl = TimeSpan.FromMinutes(30);
@@ -26,12 +25,11 @@ public class AntiBotViolationTracker : IAntiBotViolationTracker
     public AntiBotViolationTracker(
         IConnectionMultiplexer? redis = null,
         IConfiguration? config = null,
-        TimeProvider? clock = null,
-        ILogger<AntiBotViolationTracker>? logger = null)
+        TimeProvider? clock = null)
     {
         _redis = redis;
+        _requiresRedis = config?.GetValue("Redis:Enabled", true) ?? redis != null;
         _clock = clock ?? TimeProvider.System;
-        _logger = logger;
         _prefix = config?["Redis:ViolationInstanceName"] ?? config?["Redis:InstanceName"] ?? "ts:";
     }
 
@@ -67,7 +65,7 @@ public class AntiBotViolationTracker : IAntiBotViolationTracker
             }
             catch (Exception ex)
             {
-                _logger?.LogWarning(ex, "AntiBotViolationTracker: Lỗi truy vấn Redis. Sử dụng In-Memory fallback.");
+                throw new CooldownStoreUnavailableException(ex);
             }
         }
 
@@ -128,7 +126,7 @@ public class AntiBotViolationTracker : IAntiBotViolationTracker
             }
             catch (Exception ex)
             {
-                _logger?.LogWarning(ex, "AntiBotViolationTracker: Lỗi ghi Redis. Sử dụng In-Memory fallback.");
+                throw new CooldownStoreUnavailableException(ex);
             }
         }
 
@@ -169,7 +167,7 @@ public class AntiBotViolationTracker : IAntiBotViolationTracker
             }
             catch (Exception ex)
             {
-                _logger?.LogWarning(ex, "AntiBotViolationTracker: Lỗi xóa key Redis.");
+                throw new CooldownStoreUnavailableException(ex);
             }
         }
 
@@ -213,5 +211,10 @@ public class AntiBotViolationTracker : IAntiBotViolationTracker
         return !string.IsNullOrWhiteSpace(clientIp) ? clientIp : string.Empty;
     }
 
-    private bool IsRedisReady() => _redis != null && _redis.IsConnected;
+    private bool IsRedisReady()
+    {
+        if (_redis?.IsConnected == true) return true;
+        if (_requiresRedis) throw new CooldownStoreUnavailableException();
+        return false;
+    }
 }

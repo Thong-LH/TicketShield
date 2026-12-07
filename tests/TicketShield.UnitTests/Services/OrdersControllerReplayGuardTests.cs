@@ -155,6 +155,7 @@ public sealed class OrdersControllerReplayGuardTests : IDisposable
 
         var request = new CheckoutRequest
         {
+            DeviceFingerprint = "fp-checkout-test",
             TierId = _ga.Id,
             Quantity = 1,
             SessionToken = t1,
@@ -185,13 +186,14 @@ public sealed class OrdersControllerReplayGuardTests : IDisposable
     }
 
     [Fact]
-    public async Task Checkout_WhenNoTelemetry_GoesThroughGuardAsBefore()
+    public async Task Checkout_WhenFingerprintMissing_RejectsBeforeIssuingTickets()
     {
         var result = await _controller.Checkout(Request(_ga, nonce: null, withTelemetry: false), CancellationToken.None);
 
-        Assert.IsType<OkObjectResult>(result);
-        Assert.Equal(49, Available(_ga));
-        _telemetry.Verify(t => t.MeasureAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+        var bad = Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Equal("CheckoutContextMissing", System.Text.Json.JsonSerializer.SerializeToElement(bad.Value).GetProperty("code").GetString());
+        Assert.Equal(50, Available(_ga));
+        _telemetry.Verify(t => t.MeasureAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

@@ -466,8 +466,10 @@ public class AntiBotGatewayServicesTests
             Moq.It.IsAny<StackExchange.Redis.CommandFlags>()), Moq.Times.Exactly(3));
     }
 
-    [Fact]
-    public async Task ChallengeMiddleware_WithValidChallengeToken_VerifiesBeforeScoringAndDoesNotEmitDuplicateLog()
+    [Theory]
+    [InlineData("Production", "127.0.0.1")]
+    [InlineData("Development", "192.0.2.1")]
+    public async Task ChallengeMiddleware_WithValidChallengeToken_VerifiesBeforeScoringAndDoesNotEmitDuplicateLog(string environmentName, string peer)
     {
         var tokenService = new SessionTokenService(_config, _clock);
         var now = _clock.GetUtcNow();
@@ -503,15 +505,19 @@ public class AntiBotGatewayServicesTests
             Assert.Equal("True", ctx.Request.Headers["X-AntiBot-Challenge-Verified"]);
             Assert.Equal("True", ctx.Request.Headers["X-AntiBot-Verified"]);
             return Task.CompletedTask;
-        }, NullLogger<TicketShield.AntiBot.Gateway.Middleware.AntiBotCheckoutGuardMiddleware>.Instance);
+        }, NullLogger<TicketShield.AntiBot.Gateway.Middleware.AntiBotCheckoutGuardMiddleware>.Instance,
+            Moq.Mock.Of<Microsoft.Extensions.Hosting.IHostEnvironment>(host => host.EnvironmentName == environmentName));
 
         var ctx = new Microsoft.AspNetCore.Http.DefaultHttpContext();
         ctx.Request.Method = "POST";
         ctx.Request.Path = "/api/organizer/orders/checkout";
+        ctx.Connection.RemoteIpAddress = System.Net.IPAddress.Parse(peer);
+        ctx.Request.Headers["X-Data-Collection-Mode"] = "true";
         var payload = System.Text.Json.JsonSerializer.Serialize(new
         {
             tierId,
             quantity = 1,
+            deviceFingerprint = "fp-checkout-test",
             sessionToken = token,
             challengeToken = "valid-captcha-answer",
             challengeProvider = "recaptcha",

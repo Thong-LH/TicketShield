@@ -317,6 +317,7 @@ builder.Services.AddReverseProxy()
 var app = builder.Build();
 
 app.UseCors("AllowAll");
+app.UseMiddleware<CooldownStoreErrorMiddleware>();
 
 // Perimeter Defense (SEC-SPOOF): Xóa sạch mọi header X-AntiBot-* untrusted do client tự gửi lên
 app.Use(async (context, next) =>

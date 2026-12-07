@@ -117,6 +117,7 @@ public sealed class OrdersControllerTelemetryTests : IDisposable
 
             var req = new CheckoutRequest
             {
+                DeviceFingerprint = "fp-checkout-test",
                 TierId = first.Id,
                 Quantity = 5,
                 SessionToken = a.Token,
@@ -202,6 +203,7 @@ public sealed class OrdersControllerTelemetryTests : IDisposable
         // 2. Lần Checkout đầu tiên: Buyer chưa giữ vé nào (concurrent_hold = 0)
         var req1 = new CheckoutRequest
         {
+            DeviceFingerprint = "fp-checkout-test",
             TierId = tier.Id,
             Quantity = 2,
             BuyerEmail = buyerEmail,
@@ -221,6 +223,7 @@ public sealed class OrdersControllerTelemetryTests : IDisposable
         // 3. Lần Checkout thứ hai: Buyer tiếp tục checkout 3 vé
         var req2 = new CheckoutRequest
         {
+            DeviceFingerprint = "fp-checkout-test",
             TierId = tier.Id,
             Quantity = 3,
             BuyerEmail = buyerEmail,
@@ -262,6 +265,7 @@ public sealed class OrdersControllerTelemetryTests : IDisposable
         var token = _sessionTokenService.GenerateSessionToken(tier.Id);
         var result = await controller.Checkout(new CheckoutRequest
         {
+            DeviceFingerprint = "fp-checkout-test",
             TierId = tier.Id,
             Quantity = 1,
             BuyerEmail = "direct@test.vn",
