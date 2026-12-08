@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -15,14 +16,17 @@ namespace TicketShield.Infrastructure.Services.Copilot;
 
 public class TicketCopilotService : ITicketCopilotService
 {
+    private const int MaxTicketsPerReply = 5;
+
     private readonly ITicketShieldDbContext _dbContext;
     private readonly IPromptSanitizer _sanitizer;
     private readonly AiAssistantOptions _options;
     private readonly HttpClient _httpClient;
     private readonly ILogger<TicketCopilotService> _logger;
     private readonly IEscrowBufferSettings? _bufferSettings;
+    private readonly TimeProvider _clock;
 
-    private const string SystemInstructionText = """
+    private static readonly string SystemInstructionText = $$"""
         You are Ticky — the intelligent, concise AI concierge of the TicketShield ticket marketplace.
 
         Language policy (CRITICAL):
@@ -31,6 +35,9 @@ public class TicketCopilotService : ITicketCopilotService
         - Tool arguments or database fields may contain event/tier names in Vietnamese or English, but your conversational reply MUST match the user's language.
 
         Communication style:
+        Recommend at most {{MaxTicketsPerReply}} individual tickets per reply, counting each pair as two tickets.
+        Use the supplied Vietnam date for calendar questions. For dated ticket requests always search by the event's local start date. Never suggest a different date unless asked.
+        When search facts are provided, explain the display limit if it truncated the requested quantity. If fewer matches exist, give the matching count. An empty result means no matching tickets are on sale.
         1. Natural, concise, conversational tone (1 to 3 sentences max).
         2. STRICTLY FORBIDDEN to format responses as mechanical property checklists or forms (- Event: ..., - Tier: ..., - Zone: ..., - Price: ...). Interactive cards are rendered below your message.
         3. STRICTLY FORBIDDEN to append repetitive clichés like "Click the ticket card below..." or "Nhấn vào thẻ vé bên dưới...".
@@ -67,9 +74,11 @@ public class TicketCopilotService : ITicketCopilotService
         IOptions<AiAssistantOptions> options,
         HttpClient httpClient,
         ILogger<TicketCopilotService> logger,
-        IEscrowBufferSettings? bufferSettings = null)
+        IEscrowBufferSettings? bufferSettings = null,
+        TimeProvider? clock = null)
     {
         _bufferSettings = bufferSettings;
+        _clock = clock ?? TimeProvider.System;
         _dbContext = dbContext;
         _sanitizer = sanitizer;
         _options = options.Value;
@@ -86,7 +95,23 @@ public class TicketCopilotService : ITicketCopilotService
         int? limit = null,
         CancellationToken ct = default)
     {
-        var now = DateTimeOffset.UtcNow;
+        var result = await SearchTicketsAsync(eventName, tierName, maxPrice, zone, sortBy, limit, null, ct);
+        return result.Tickets;
+    }
+
+    private static IQueryable<ResaleListing> FilterByEventDay(IQueryable<ResaleListing> query, DateOnly? eventDay, DateOnly? endExclusive)
+    {
+        if (eventDay is not { } day) return query;
+        var start = new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), CopilotSearchIntent.VietnamOffset).ToUniversalTime();
+        var end = start.AddDays(endExclusive.HasValue ? endExclusive.Value.DayNumber - day.DayNumber : 1);
+        return query.Where(l => l.Event.EventStartAt >= start && l.Event.EventStartAt < end);
+    }
+
+    private async Task<(List<CopilotTicketItemDto> Tickets, bool HasMore)> SearchTicketsAsync(
+        string? eventName, string? tierName, decimal? maxPrice, string? zone, string? sortBy,
+        int? limit, DateOnly? eventDay, CancellationToken ct, DateOnly? endExclusive = null)
+    {
+        var now = _clock.GetUtcNow();
         var marketClosesForEventsBefore = now + await ResaleCutoff.GetAsync(_bufferSettings, ct);
         var query = _dbContext.ResaleListings
             .AsNoTracking()
@@ -118,6 +143,7 @@ public class TicketCopilotService : ITicketCopilotService
             query = query.Where(l => l.SeatZone != null && l.SeatZone.ToLower().Contains(cleanZone));
         }
 
+        query = FilterByEventDay(query, eventDay, endExclusive);
         var sortedQuery = sortBy?.ToUpperInvariant() switch
         {
             "PRICE_DESC" => query.OrderByDescending(l => l.ResalePrice),
@@ -125,12 +151,12 @@ public class TicketCopilotService : ITicketCopilotService
             _ => query.OrderBy(l => l.ResalePrice)
         };
 
-        var effectiveLimit = limit.HasValue && limit.Value > 0 ? limit.Value : 10;
+        var effectiveLimit = limit is > 0 ? Math.Min(limit.Value, MaxTicketsPerReply) : MaxTicketsPerReply;
         var listings = await sortedQuery
-            .Take(effectiveLimit)
+            .Take(effectiveLimit + 1)
             .ToListAsync(ct);
 
-        return listings.Select(l => new CopilotTicketItemDto
+        var tickets = listings.Take(effectiveLimit).Select(l => new CopilotTicketItemDto
         {
             ListingId = l.Id,
             EventId = l.EventId,
@@ -146,17 +172,22 @@ public class TicketCopilotService : ITicketCopilotService
             IsBundleAllOrNothing = l.IsBundleAllOrNothing,
             BundleTotalTickets = l.BundleTotalTickets
         }).ToList();
+        return (tickets, listings.Count > effectiveLimit);
     }
 
-    public async Task<CopilotPairSearchResult> FindPairResaleTicketsAsync(
+    public Task<CopilotPairSearchResult> FindPairResaleTicketsAsync(
         string? eventName,
         string? tierName,
         decimal? maxTotalPrice,
         string? zone,
         bool requireAdjacentSeats = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        FindPairsAsync(eventName, tierName, maxTotalPrice, zone, requireAdjacentSeats, null, null, ct);
+
+    private async Task<CopilotPairSearchResult> FindPairsAsync(string? eventName, string? tierName,
+        decimal? maxTotalPrice, string? zone, bool requireAdjacentSeats, int? requestedTickets, DateOnly? eventDay, CancellationToken ct, DateOnly? endExclusive = null)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.GetUtcNow();
         var marketClosesForEventsBefore = now + await ResaleCutoff.GetAsync(_bufferSettings, ct);
 
         var query = _dbContext.ResaleListings
@@ -185,7 +216,7 @@ public class TicketCopilotService : ITicketCopilotService
             query = query.Where(l => l.SeatZone != null && l.SeatZone.ToLower().Contains(cleanZone));
         }
 
-        var candidates = await query.ToListAsync(ct);
+        var candidates = await FilterByEventDay(query, eventDay, endExclusive).ToListAsync(ct);
         var result = new CopilotPairSearchResult();
 
         var bundles = candidates
@@ -270,10 +301,12 @@ public class TicketCopilotService : ITicketCopilotService
             }
         }
 
+        var pairLimit = Math.Min(requestedTickets ?? MaxTicketsPerReply, MaxTicketsPerReply) / 2;
+        result.HasMorePairs = result.Pairs.Count > pairLimit;
         result.Pairs = result.Pairs
             .OrderByDescending(p => p.AreSeatsAdjacent)
             .ThenBy(p => p.TotalPrice)
-            .Take(5)
+            .Take(pairLimit)
             .ToList();
 
         return result;
@@ -442,9 +475,47 @@ public class TicketCopilotService : ITicketCopilotService
         };
     }
 
-    public async Task<CopilotChatResponse> ChatAsync(CopilotChatRequest request, CancellationToken ct = default)
+    public Task<CopilotChatResponse> ChatAsync(CopilotChatRequest request, CancellationToken ct = default)
     {
         var sanitizedInput = _sanitizer.SanitizeUserInput(request.Message);
+        var intent = new CopilotSearchIntent(sanitizedInput, _clock.GetUtcNow());
+        var quick = CopilotQuickSearch.Resolve(sanitizedInput, request, intent.Today, out var needsContext);
+        return ChatAsync(request, sanitizedInput, intent, quick, needsContext, ct);
+    }
+
+    private async Task<CopilotChatResponse> RunQuickSearchAsync(CopilotQuickSearch quick, CopilotSearchIntent intent, CancellationToken ct)
+    {
+        var limit = quick.Quantity ?? (quick.Sort == null ? MaxTicketsPerReply : 1);
+        var result = await SearchTicketsAsync(null, null, null, null, quick.Sort ?? "DATE_ASC",
+            limit, quick.Start, ct, quick.End);
+        var reply = intent.DescribeResults(result.Tickets.Count, result.HasMore, MaxTicketsPerReply,
+            eventDay: quick.Start, endExclusive: quick.End, requestedTickets: quick.Quantity);
+        if (result.Tickets.Count > 0 && quick.Sort != null)
+        {
+            var ticket = result.Tickets[0];
+            var cheapest = quick.Sort == "PRICE_ASC";
+            var detail = intent.IsVietnamese
+                ? $"Vé có mức giá {(cheapest ? "thấp nhất" : "cao nhất")} là **{ticket.TierName}** của **{ticket.EventName}**, giá **{ticket.ResalePrice:N0} đ**."
+                : $"The {(cheapest ? "cheapest" : "most expensive")} ticket is **{ticket.TierName}** for **{ticket.EventName}** at **{ticket.ResalePrice:N0} VND**.";
+            reply = quick.Start == null && limit == 1 && !intent.AsksToday ? detail : $"{reply} {detail}";
+        }
+        return new CopilotChatResponse { Reply = reply, SuggestedTickets = result.Tickets, ExecutedTools = ["SearchResaleTickets"] };
+    }
+
+    private async Task<CopilotChatResponse> ChatAsync(CopilotChatRequest request, string sanitizedInput,
+        CopilotSearchIntent intent, CopilotQuickSearch? quick, bool needsContext, CancellationToken ct)
+    {
+        if (intent.DateQuestionOnly)
+            return new CopilotChatResponse { Reply = intent.TodayReply };
+        if (intent.NeedsSearch && intent.InvalidDate)
+            return new CopilotChatResponse { Reply = intent.InvalidDateReply, SuggestedTickets = [] };
+        if (quick != null)
+            return await RunQuickSearchAsync(quick, intent, ct);
+        Task<CopilotChatResponse> WithoutModelAsync() => needsContext
+            ? Task.FromResult(new CopilotChatResponse { Reply = intent.IsVietnamese
+                ? "Bạn nhắc lại sự kiện hoặc hạng vé muốn tìm cùng với ngày diễn ra nhé."
+                : "Which event or ticket tier should I search for, and on which date?" })
+            : FallbackLocalIntentProcessingAsync(sanitizedInput, intent, ct);
         var isVietnamese = IsVietnameseInput(sanitizedInput);
         if (string.IsNullOrWhiteSpace(sanitizedInput))
         {
@@ -463,7 +534,7 @@ public class TicketCopilotService : ITicketCopilotService
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             _logger.LogWarning("Gemini API key is not configured. Falling back to local offline search response.");
-            return await FallbackLocalIntentProcessingAsync(sanitizedInput, ct);
+            return await WithoutModelAsync();
         }
 
         var candidateModels = new[] { configuredModel, "gemini-flash-lite-latest", "gemini-flash-latest" }
@@ -478,7 +549,7 @@ public class TicketCopilotService : ITicketCopilotService
                 List<CopilotTicketItemDto>? suggestedTickets = null;
                 CopilotPriceCapResultDto? priceCapInfo = null;
 
-                var requestBody = BuildGeminiRequestBody(sanitizedInput, request.GetEffectiveHistory());
+                var requestBody = BuildGeminiRequestBody(sanitizedInput, request, intent.Today);
                 var url = $"{baseUrl.TrimEnd('/')}/models/{model}:generateContent";
 
                 var reqMessage = new HttpRequestMessage(HttpMethod.Post, url);
@@ -494,7 +565,7 @@ public class TicketCopilotService : ITicketCopilotService
                     {
                         continue; // Thử model tiếp theo trong danh sách
                     }
-                    return await FallbackLocalIntentProcessingAsync(sanitizedInput, ct);
+                    return await WithoutModelAsync();
                 }
 
                 var respJson = await resp.Content.ReadAsStringAsync(ct);
@@ -521,11 +592,18 @@ public class TicketCopilotService : ITicketCopilotService
                     }
                 }
 
+                if (functionCall == null && (intent.NeedsSearch || needsContext))
+                    return await WithoutModelAsync();
+
                 // Xử lý Function Calling nếu Gemini yêu cầu
                 if (functionCall != null)
                 {
                     var fnName = functionCall["name"]?.ToString();
                     var fnArgs = functionCall["args"]?.AsObject();
+                    var eventDay = intent.EventDay;
+                    if (eventDay == null && DateOnly.TryParseExact(fnArgs?["eventDate"]?.ToString(), "yyyy-MM-dd",
+                            CultureInfo.InvariantCulture, DateTimeStyles.None, out var modelDay))
+                        eventDay = modelDay;
 
                     if (fnName == "SearchResaleTickets")
                     {
@@ -575,12 +653,17 @@ public class TicketCopilotService : ITicketCopilotService
                             sortBy ??= "PRICE_DESC";
                         }
 
-                        suggestedTickets = await SearchResaleTicketsAsync(eventName, tierName, maxPrice, zone, sortBy, limit, ct);
+                        var search = await SearchTicketsAsync(eventName, tierName, maxPrice, zone, sortBy,
+                            intent.RequestedTickets ?? limit, eventDay, ct, intent.EndExclusive);
+                        suggestedTickets = search.Tickets;
 
                         // Gửi dữ liệu cấu trúc về cho Gemini tự quyết định ngôn ngữ phản hồi
                         replyText.Clear();
-                        var toolFollowUpReply = await CallGeminiWithFunctionResultAsync(
-                            url, apiKey, requestBody, candidateContent, fnName, suggestedTickets, isEnglish: !isVietnamese, ct);
+                        var toolFollowUpReply = intent.UseLocalWording && intent.NeedsResultSummary(suggestedTickets.Count, MaxTicketsPerReply)
+                            ? intent.DescribeResults(suggestedTickets.Count, search.HasMore, MaxTicketsPerReply, eventDay: eventDay)
+                            : await CallGeminiWithFunctionResultAsync(
+                                url, apiKey, requestBody, candidateContent, fnName, suggestedTickets, isEnglish: !isVietnamese, ct,
+                                new { eventDay, requestedTickets = limit, shownTickets = suggestedTickets.Count, search.HasMore, displayLimit = MaxTicketsPerReply });
                         replyText.Append(toolFollowUpReply);
                     }
                     else if (fnName == "FindPairResaleTickets")
@@ -592,12 +675,16 @@ public class TicketCopilotService : ITicketCopilotService
                         var zone = fnArgs?["zone"]?.ToString();
                         var requireAdjacent = fnArgs?["requireAdjacentSeats"] != null && bool.TryParse(fnArgs["requireAdjacentSeats"]?.ToString(), out var adj) && adj;
 
-                        var pairResult = await FindPairResaleTicketsAsync(eventName, tierName, maxTotalPrice, zone, requireAdjacent, ct);
+                        var pairResult = await FindPairsAsync(eventName, tierName, maxTotalPrice, zone, requireAdjacent,
+                            intent.RequestedTickets, eventDay, ct, intent.EndExclusive);
                         suggestedTickets = pairResult.Pairs.SelectMany(p => p.Tickets).ToList();
 
                         replyText.Clear();
-                        var toolFollowUpReply = await CallGeminiWithFunctionResultAsync(
-                            url, apiKey, requestBody, candidateContent, fnName, pairResult, isEnglish: !isVietnamese, ct);
+                        var toolFollowUpReply = intent.UseLocalWording && intent.NeedsResultSummary(suggestedTickets.Count, MaxTicketsPerReply)
+                            ? DescribePairs(pairResult, intent)
+                            : await CallGeminiWithFunctionResultAsync(
+                                url, apiKey, requestBody, candidateContent, fnName, pairResult, isEnglish: !isVietnamese, ct,
+                                new { eventDay, shownTickets = suggestedTickets.Count, pairResult.HasMorePairs, displayLimit = MaxTicketsPerReply });
                         replyText.Append(toolFollowUpReply);
                     }
                     else if (fnName == "CheckPriceCap")
@@ -636,12 +723,19 @@ public class TicketCopilotService : ITicketCopilotService
             }
         }
 
-        return await FallbackLocalIntentProcessingAsync(sanitizedInput, ct);
+        return await WithoutModelAsync();
     }
 
     public async IAsyncEnumerable<string> StreamChatAsync(CopilotChatRequest request, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
         var sanitizedInput = _sanitizer.SanitizeUserInput(request.Message);
+        var intent = new CopilotSearchIntent(sanitizedInput, _clock.GetUtcNow());
+        var quick = CopilotQuickSearch.Resolve(sanitizedInput, request, intent.Today, out var needsContext);
+        if (intent.DateQuestionOnly || intent.NeedsSearch || quick != null || needsContext)
+        {
+            yield return (await ChatAsync(request, sanitizedInput, intent, quick, needsContext, ct)).Reply;
+            yield break;
+        }
         var isVietnamese = IsVietnameseInput(sanitizedInput);
         if (string.IsNullOrWhiteSpace(sanitizedInput))
         {
@@ -657,13 +751,13 @@ public class TicketCopilotService : ITicketCopilotService
 
         if (string.IsNullOrWhiteSpace(apiKey))
         {
-            var fallback = await FallbackLocalIntentProcessingAsync(sanitizedInput, ct);
+            var fallback = await FallbackLocalIntentProcessingAsync(sanitizedInput, intent, ct);
             yield return fallback.Reply;
             yield break;
         }
 
         var url = $"{baseUrl.TrimEnd('/')}/models/{model}:streamGenerateContent?alt=sse";
-        var requestBody = BuildGeminiRequestBody(sanitizedInput, request.GetEffectiveHistory());
+        var requestBody = BuildGeminiRequestBody(sanitizedInput, request, intent.Today);
 
         var reqMessage = new HttpRequestMessage(HttpMethod.Post, url);
         reqMessage.Headers.Add("X-goog-api-key", apiKey);
@@ -681,7 +775,7 @@ public class TicketCopilotService : ITicketCopilotService
 
         if (resp == null || !resp.IsSuccessStatusCode)
         {
-            var fallback = await ChatAsync(request, ct);
+            var fallback = await ChatAsync(request, sanitizedInput, intent, quick, needsContext, ct);
             yield return fallback.Reply;
             yield break;
         }
@@ -722,7 +816,7 @@ public class TicketCopilotService : ITicketCopilotService
         // tự động chuyển tiếp qua ChatAsync để thực thi tool và trả về lời thoại tự nhiên
         if (tokensYielded == 0)
         {
-            var syncResult = await ChatAsync(request, ct);
+            var syncResult = await ChatAsync(request, sanitizedInput, intent, quick, needsContext, ct);
             if (!string.IsNullOrWhiteSpace(syncResult.Reply))
             {
                 yield return syncResult.Reply;
@@ -730,11 +824,12 @@ public class TicketCopilotService : ITicketCopilotService
         }
     }
 
-    private JsonObject BuildGeminiRequestBody(string prompt, List<CopilotChatMessage>? history)
+    private JsonObject BuildGeminiRequestBody(string prompt, CopilotChatRequest request, DateOnly today)
     {
         var contents = new JsonArray();
 
-        if (history != null && history.Count > 0)
+        var history = request.GetEffectiveHistory();
+        if (history.Count > 0)
         {
             foreach (var msg in history.TakeLast(6))
             {
@@ -746,6 +841,9 @@ public class TicketCopilotService : ITicketCopilotService
                 });
             }
         }
+
+        if (!string.IsNullOrWhiteSpace(request.CurrentEventContext))
+            prompt = $"Current event: {_sanitizer.SanitizeUserInput(request.CurrentEventContext)}\n{prompt}";
 
         contents.Add(new JsonObject
         {
@@ -769,11 +867,12 @@ public class TicketCopilotService : ITicketCopilotService
                             ["properties"] = new JsonObject
                             {
                                 ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Event or artist name" },
+                                ["eventDate"] = new JsonObject { ["type"] = "STRING", ["description"] = "Event start date in Vietnam (YYYY-MM-DD). Omit unless the user asks for a specific day." },
                                 ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Ticket tier name (e.g., VIP, GA, Standard)" },
                                 ["maxPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Maximum price in VND" },
                                 ["zone"] = new JsonObject { ["type"] = "STRING", ["description"] = "Seat zone or section (e.g., Zone A, Zone B)" },
                                 ["sortBy"] = new JsonObject { ["type"] = "STRING", ["description"] = "Sort order: 'PRICE_DESC' (most expensive), 'PRICE_ASC' (cheapest), 'DATE_ASC' (soonest)" },
-                                ["limit"] = new JsonObject { ["type"] = "INTEGER", ["description"] = "Number of tickets to return: 1 when asking for a single cheapest/highest ticket; up to 5 otherwise" }
+                                ["limit"] = new JsonObject { ["type"] = "INTEGER", ["description"] = "Number of individual tickets the user requested, before display limits. Use 1 for a single cheapest or most expensive ticket." }
                             }
                         }
                     },
@@ -787,6 +886,7 @@ public class TicketCopilotService : ITicketCopilotService
                             ["properties"] = new JsonObject
                             {
                                 ["eventName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Event or artist name" },
+                                ["eventDate"] = new JsonObject { ["type"] = "STRING", ["description"] = "Event start date in Vietnam (YYYY-MM-DD). Omit unless the user asks for a specific day." },
                                 ["tierName"] = new JsonObject { ["type"] = "STRING", ["description"] = "Ticket tier name" },
                                 ["maxTotalPrice"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Maximum combined budget for both tickets in VND" },
                                 ["zone"] = new JsonObject { ["type"] = "STRING", ["description"] = "Preferred seat zone" },
@@ -818,7 +918,7 @@ public class TicketCopilotService : ITicketCopilotService
         {
             ["system_instruction"] = new JsonObject
             {
-                ["parts"] = new JsonArray { new JsonObject { ["text"] = SystemInstructionText } }
+                ["parts"] = new JsonArray { new JsonObject { ["text"] = $"{SystemInstructionText}\nToday's date in Vietnam (UTC+7) is {today:yyyy-MM-dd}." } }
             },
             ["contents"] = contents,
             ["tools"] = toolsArray
@@ -833,7 +933,8 @@ public class TicketCopilotService : ITicketCopilotService
         string functionName,
         object? resultData,
         bool isEnglish,
-        CancellationToken ct)
+        CancellationToken ct,
+        object? searchFacts = null)
     {
         try
         {
@@ -848,16 +949,14 @@ public class TicketCopilotService : ITicketCopilotService
 
             // 2. Ghi nhận lượt phản hồi kết quả hàm (Gemini v1beta yêu cầu role: "user")
             var contentNode = JsonNode.Parse(JsonSerializer.Serialize(resultData)) ?? new JsonObject();
+            var functionResult = new JsonObject { ["name"] = functionName, ["content"] = contentNode };
+            if (searchFacts != null) functionResult["searchFacts"] = JsonSerializer.SerializeToNode(searchFacts);
             var functionResponsePart = new JsonObject
             {
                 ["functionResponse"] = new JsonObject
                 {
                     ["name"] = functionName,
-                    ["response"] = new JsonObject
-                    {
-                        ["name"] = functionName,
-                        ["content"] = contentNode
-                    }
+                    ["response"] = functionResult
                 }
             };
 
@@ -974,12 +1073,50 @@ public class TicketCopilotService : ITicketCopilotService
         };
     }
 
-    private async Task<CopilotChatResponse> FallbackLocalIntentProcessingAsync(string query, CancellationToken ct)
+    private static string DescribePairs(CopilotPairSearchResult pairRes, CopilotSearchIntent intent)
+    {
+        var isVietnamese = intent.IsVietnamese;
+        string reply;
+        if (pairRes.Pairs.Count > 0)
+        {
+            var topPair = pairRes.Pairs[0];
+            var seatsDesc = string.Join(" & ", topPair.Tickets.Select(t => t.SeatZone ?? t.TierName));
+            var skipNote = pairRes.SkippedLargeAllOrNothingBundles.Count > 0
+                ? (isVietnamese
+                    ? $" Lưu ý có gói {pairRes.SkippedLargeAllOrNothingBundles[0].BundleTicketCount} vé bắt buộc mua trọn nên mình đã chọn cặp khác hợp lệ."
+                    : $" Note: a {pairRes.SkippedLargeAllOrNothingBundles[0].BundleTicketCount}-ticket all-or-nothing bundle was skipped.")
+                : string.Empty;
+            var adjNote = topPair.AreSeatsAdjacent
+                ? (isVietnamese ? " (đã xác minh liền ghế)." : " (verified adjacent seats).")
+                : ".";
+            reply = isVietnamese
+                ? $"Đã tìm thấy cặp 2 vé cùng gói cho **{topPair.EventName}** ({seatsDesc}) với tổng giá **{topPair.TotalPrice:N0} đ**{adjNote}{skipNote}"
+                : $"Found an eligible 2-ticket bundle pair for **{topPair.EventName}** ({seatsDesc}) totaling **{topPair.TotalPrice:N0} VND**{adjNote}{skipNote}";
+        }
+        else if (pairRes.SkippedLargeAllOrNothingBundles.Count > 0)
+        {
+            var skipped = pairRes.SkippedLargeAllOrNothingBundles[0];
+            reply = isVietnamese
+                ? $"Vé tìm thấy thuộc gói {skipped.BundleTicketCount} vé bắt buộc mua trọn nên không thể tách lẻ 2 vé, và hiện chưa có cặp vé khác phù hợp."
+                : $"Matching tickets belong to a {skipped.BundleTicketCount}-ticket all-or-nothing bundle that cannot be split into 2 tickets, and no other eligible pair is available.";
+        }
+        else
+        {
+            reply = isVietnamese
+                ? "Hiện chưa có cặp 2 vé cùng bundle đáp ứng đầy đủ điều kiện bạn yêu cầu."
+                : "No eligible 2-ticket bundle pair matching your criteria is currently available.";
+        }
+        if (!intent.NeedsResultSummary(pairRes.Pairs.Count * 2, MaxTicketsPerReply)) return reply;
+        var summary = intent.DescribeResults(pairRes.Pairs.Count * 2, pairRes.HasMorePairs, MaxTicketsPerReply, pairs: true);
+        return pairRes.Pairs.Count == 0 && pairRes.SkippedLargeAllOrNothingBundles.Count == 0 ? summary : $"{summary} {reply}";
+    }
+
+    private async Task<CopilotChatResponse> FallbackLocalIntentProcessingAsync(string query, CopilotSearchIntent intent, CancellationToken ct)
     {
         var isVietnamese = IsVietnameseInput(query);
         var lower = query.ToLowerInvariant();
-        var isPairIntent = lower.Contains("cặp") || lower.Contains("cap ve") || lower.Contains("2 vé")
-            || lower.Contains("2 ve") || lower.Contains("hai vé") || lower.Contains("hai ve")
+        var isPairIntent = lower.Contains("cặp") || lower.Contains("cap ve") || System.Text.RegularExpressions.Regex.IsMatch(lower, @"\b2\s+v[eé]\b")
+            || lower.Contains("hai vé") || lower.Contains("hai ve")
             || lower.Contains("pair") || lower.Contains("two tickets")
             || lower.Contains("ngồi cạnh") || lower.Contains("liền ghế") || lower.Contains("adjacent");
 
@@ -990,43 +1127,12 @@ public class TicketCopilotService : ITicketCopilotService
                 eventFilter = "Anh Trai Say Hi";
 
             var requireAdjacent = lower.Contains("cạnh") || lower.Contains("liền") || lower.Contains("adjacent") || lower.Contains("next to each other");
-            var pairRes = await FindPairResaleTicketsAsync(eventFilter, null, null, null, requireAdjacent, ct);
+            var pairRes = await FindPairsAsync(eventFilter, null, null, null, requireAdjacent, intent.RequestedTickets, intent.EventDay, ct, intent.EndExclusive);
             var flattened = pairRes.Pairs.SelectMany(p => p.Tickets).ToList();
-
-            string reply;
-            if (pairRes.Pairs.Count > 0)
-            {
-                var topPair = pairRes.Pairs[0];
-                var seatsDesc = string.Join(" & ", topPair.Tickets.Select(t => t.SeatZone ?? t.TierName));
-                var skipNote = pairRes.SkippedLargeAllOrNothingBundles.Count > 0
-                    ? (isVietnamese
-                        ? $" Lưu ý có gói {pairRes.SkippedLargeAllOrNothingBundles[0].BundleTicketCount} vé bắt buộc mua trọn nên mình đã chọn cặp khác hợp lệ."
-                        : $" Note: a {pairRes.SkippedLargeAllOrNothingBundles[0].BundleTicketCount}-ticket all-or-nothing bundle was skipped.")
-                    : string.Empty;
-                var adjNote = topPair.AreSeatsAdjacent
-                    ? (isVietnamese ? " (đã xác minh liền ghế)." : " (verified adjacent seats).")
-                    : ".";
-                reply = isVietnamese
-                    ? $"Đã tìm thấy cặp 2 vé cùng gói cho **{topPair.EventName}** ({seatsDesc}) với tổng giá **{topPair.TotalPrice:N0} đ**{adjNote}{skipNote}"
-                    : $"Found an eligible 2-ticket bundle pair for **{topPair.EventName}** ({seatsDesc}) totaling **{topPair.TotalPrice:N0} VND**{adjNote}{skipNote}";
-            }
-            else if (pairRes.SkippedLargeAllOrNothingBundles.Count > 0)
-            {
-                var skipped = pairRes.SkippedLargeAllOrNothingBundles[0];
-                reply = isVietnamese
-                    ? $"Vé tìm thấy thuộc gói {skipped.BundleTicketCount} vé bắt buộc mua trọn nên không thể tách lẻ 2 vé, và hiện chưa có cặp vé khác phù hợp."
-                    : $"Matching tickets belong to a {skipped.BundleTicketCount}-ticket all-or-nothing bundle that cannot be split into 2 tickets, and no other eligible pair is available.";
-            }
-            else
-            {
-                reply = isVietnamese
-                    ? "Hiện chưa có cặp 2 vé cùng bundle đáp ứng đầy đủ điều kiện bạn yêu cầu."
-                    : "No eligible 2-ticket bundle pair matching your criteria is currently available.";
-            }
 
             return new CopilotChatResponse
             {
-                Reply = reply,
+                Reply = DescribePairs(pairRes, intent),
                 SuggestedTickets = flattened,
                 ExecutedTools = ["FindPairResaleTickets"]
             };
@@ -1040,7 +1146,7 @@ public class TicketCopilotService : ITicketCopilotService
             || lower.Contains("cheap") || lower.Contains("expensive") || lower.Contains("highest")
             || lower.Contains("lowest") || lower.Contains("price");
 
-        if (isSearchIntent)
+        if (isSearchIntent || intent.NeedsSearch)
         {
             string? eventFilter = null;
             if (lower.Contains("anh trai") || lower.Contains("say hi"))
@@ -1067,7 +1173,18 @@ public class TicketCopilotService : ITicketCopilotService
                 if (!hasExplicitQuantity) limit = 1;
             }
 
-            var tickets = await SearchResaleTicketsAsync(eventFilter, null, null, null, sortBy, limit, ct);
+            var search = await SearchTicketsAsync(eventFilter, null, null, null, sortBy,
+                intent.RequestedTickets ?? limit, intent.EventDay, ct, intent.EndExclusive);
+            var tickets = search.Tickets;
+            if (intent.NeedsResultSummary(tickets.Count, MaxTicketsPerReply))
+            {
+                return new CopilotChatResponse
+                {
+                    Reply = intent.DescribeResults(tickets.Count, search.HasMore, MaxTicketsPerReply),
+                    SuggestedTickets = tickets,
+                    ExecutedTools = ["SearchResaleTickets"]
+                };
+            }
             if (tickets.Count > 0)
             {
                 string replyMsg;

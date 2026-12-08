@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using TicketShield.Application.Common.Models.Copilot;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Infrastructure.Persistence;
@@ -161,6 +162,298 @@ public class TicketCopilotToolCallingTests : IDisposable
         Assert.Equal("VIP A", t.TierName);
         Assert.Equal(2200000m, t.ResalePrice);
         Assert.Equal("Khán đài A", t.SeatZone);
+    }
+
+    [Theory]
+    [InlineData(null, 5)]
+    [InlineData(0, 5)]
+    [InlineData(20, 5)]
+    [InlineData(1, 1)]
+    public async Task SearchResaleTicketsAsync_ReplyLimit_RespectsRequestedCountUpToFive(int? limit, int expectedCount)
+    {
+        var bundleId = Guid.NewGuid();
+        for (var seat = 1; seat <= 7; seat++)
+        {
+            _dbContext.ResaleListings.Add(CreatePairListing(Guid.NewGuid(), bundleId, false, $"ZoneLimit - Seat {seat}"));
+        }
+        await _dbContext.SaveChangesAsync();
+
+        var tickets = await _service.SearchResaleTicketsAsync(null, null, null, "ZoneLimit", limit: limit);
+
+        Assert.Equal(expectedCount, tickets.Count);
+    }
+
+    [Fact]
+    public async Task ChatAsync_ReplyLimit_ReturnsTwoCompletePairsWhenThreeAreAvailable()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            var bundleId = Guid.NewGuid();
+            _dbContext.ResaleListings.AddRange(
+                CreatePairListing(Guid.NewGuid(), bundleId, true, "ZonePair - Row A - Seat 1"),
+                CreatePairListing(Guid.NewGuid(), bundleId, true, "ZonePair - Row A - Seat 2"));
+        }
+        await _dbContext.SaveChangesAsync();
+
+        var response = await _service.ChatAsync(new CopilotChatRequest { Message = "Tìm cặp vé" });
+
+        Assert.NotNull(response.SuggestedTickets);
+        Assert.Equal(4, response.SuggestedTickets.Count);
+        var pairs = response.SuggestedTickets.GroupBy(ticket => ticket.PairGroupId).ToList();
+        Assert.Equal(2, pairs.Count);
+        Assert.All(pairs, pair =>
+        {
+            Assert.NotNull(pair.Key);
+            Assert.Equal(2, pair.Count());
+        });
+    }
+
+    // 00:05 on 1 January in Vietnam, while the UTC calendar is still in December.
+    private static readonly DateTimeOffset CalendarNow = new(2030, 12, 31, 17, 5, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset TomorrowStart = new(2031, 1, 1, 17, 0, 0, TimeSpan.Zero);
+
+    private TicketCopilotService CreateCalendarService(HttpClient client, string apiKey = "") =>
+        new(_dbContext, new PromptSanitizer(),
+            Options.Create(new AiAssistantOptions { Gemini = new GeminiOptions { ApiKey = apiKey } }),
+            client, NullLogger<TicketCopilotService>.Instance, clock: new MutableTimeProvider(CalendarNow));
+
+    private void AddEventTickets(DateTimeOffset startUtc, int count, decimal price, bool paired = false)
+    {
+        var ev = new Event { Id = Guid.NewGuid(), Name = "Calendar Concert", Venue = "Hà Nội",
+            EventStartAt = startUtc, EventEndAt = startUtc.AddHours(2) };
+        var tier = new TicketTier { Id = Guid.NewGuid(), EventId = ev.Id, TierName = "GA", OriginalPrice = price };
+        _dbContext.Events.Add(ev);
+        _dbContext.TicketTiers.Add(tier);
+        var bundle = Guid.NewGuid();
+        for (var seat = 1; seat <= count; seat++)
+        {
+            var listing = CreatePairListing(Guid.NewGuid(), bundle, paired, $"Zone A - Row B - Seat {seat}", price);
+            listing.EventId = ev.Id;
+            listing.TierId = tier.Id;
+            if (!paired) listing.BundleId = null;
+            _dbContext.ResaleListings.Add(listing);
+        }
+    }
+
+    [Theory]
+    [InlineData("cheapest ticket", 100)]
+    [InlineData("vé mắc nhất", 900)]
+    public async Task QuickSearch_PriceExtremesReadListingsWithoutCallingGemini(string message, int expectedPrice)
+    {
+        AddEventTickets(CalendarNow.AddHours(6), 1, 100);
+        AddEventTickets(CalendarNow.AddHours(7), 1, 900);
+        await _dbContext.SaveChangesAsync();
+        var calls = 0;
+        using var client = new HttpClient(new StubGeminiHttpHandler((_, _) => { calls++; throw new InvalidOperationException(); }));
+        var result = await CreateCalendarService(client, "unit-test-key").ChatAsync(new() { Message = message });
+        Assert.Equal(expectedPrice, Assert.Single(result.SuggestedTickets!).ResalePrice);
+        Assert.Contains("Calendar Concert", result.Reply);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task QuickSearch_WeekUsesVietnamMondayBoundaryBeforeLimiting()
+    {
+        var nextMonday = TomorrowStart.AddDays(4);
+        AddEventTickets(CalendarNow.AddHours(5), 1, 100);
+        AddEventTickets(nextMonday.AddMinutes(-1), 1, 200);
+        AddEventTickets(nextMonday, 6, 10);
+        await _dbContext.SaveChangesAsync();
+        var calls = 0;
+        using var client = new HttpClient(new StubGeminiHttpHandler((_, _) => { calls++; throw new InvalidOperationException(); }));
+        var service = CreateCalendarService(client, "unit-test-key");
+        var result = await service.ChatAsync(new() { Message = "Vé diễn ra trong tuần này" });
+        Assert.Equal(2, result.SuggestedTickets!.Count);
+        Assert.All(result.SuggestedTickets, t => Assert.True(t.EventStartAt < nextMonday));
+        Assert.Contains("05/01/2031", result.Reply);
+        var next = await service.ChatAsync(new() { Message = "tickets next week" });
+        Assert.Equal(5, next.SuggestedTickets!.Count);
+        Assert.All(next.SuggestedTickets, t => Assert.Equal(nextMonday, t.EventStartAt));
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task QuickSearch_TomorrowFollowUpKeepsPriceOrderAndStreamsSameAnswer()
+    {
+        AddEventTickets(TomorrowStart, 1, 300);
+        AddEventTickets(TomorrowStart, 1, 600);
+        await _dbContext.SaveChangesAsync();
+        var calls = 0;
+        using var client = new HttpClient(new StubGeminiHttpHandler((_, _) => { calls++; throw new InvalidOperationException(); }));
+        var service = CreateCalendarService(client, "unit-test-key");
+        var request = new CopilotChatRequest { Message = "Mai thì sao?", History = [new() { Role = "user", Content = "vé mắc nhất hôm nay" }] };
+        var result = await service.ChatAsync(request);
+        Assert.Equal(600m, Assert.Single(result.SuggestedTickets!).ResalePrice);
+        Assert.Contains("02/01/2031", result.Reply);
+        var streamed = new System.Text.StringBuilder();
+        await foreach (var chunk in service.StreamChatAsync(request)) streamed.Append(chunk);
+        Assert.Equal(result.Reply, streamed.ToString());
+        Assert.Equal("Hôm nay là ngày 01/01/2031.", (await service.ChatAsync(new() { Message = "Hôm nay ngày nào?" })).Reply);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task QuickSearch_ScopedFollowUpKeepsHistoryForGemini()
+    {
+        string? payload = null;
+        using var client = new HttpClient(new StubGeminiHttpHandler(async (req, ct) =>
+        {
+            payload = await req.Content!.ReadAsStringAsync(ct);
+            const string json = """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"SearchResaleTickets","args":{"tierName":"VIP"}}}]}}]}""";
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(json) };
+        }));
+        AddEventTickets(TomorrowStart, 1, 100); // GA, outside the previous VIP scope.
+        await _dbContext.SaveChangesAsync();
+        var result = await CreateCalendarService(client, "unit-test-key").ChatAsync(new() {
+            Message = "Mai ra sao?", History = [new() { Role = "user", Content = "VIP tickets today" }]
+        });
+        Assert.Contains("VIP tickets today", payload);
+        Assert.Empty(result.SuggestedTickets!);
+    }
+
+    [Fact]
+    public async Task QuickContext_OfflineFollowUpAsksForScopeWhenHistoryHasAnUnsupportedConstraint()
+    {
+        AddEventTickets(TomorrowStart, 1, 100);
+        await _dbContext.SaveChangesAsync();
+        using var client = new HttpClient();
+        var result = await CreateCalendarService(client).ChatAsync(new() {
+            Message = "Mai ra sao?", History = [new() { Role = "user", Content = "Vé VIP dưới 1 triệu hôm nay" }]
+        });
+        Assert.Null(result.SuggestedTickets);
+        Assert.Contains("hạng vé", result.Reply);
+    }
+
+    [Fact]
+    public async Task QuickContext_CombinedDateAndQuantityUsesLocalResultsAndKeepsTheFiveTicketExplanation()
+    {
+        AddEventTickets(TomorrowStart, 6, 100);
+        await _dbContext.SaveChangesAsync();
+        var calls = 0;
+        using var client = new HttpClient(new StubGeminiHttpHandler((_, _) => { calls++; throw new InvalidOperationException(); }));
+        var result = await CreateCalendarService(client, "unit-test-key").ChatAsync(new() {
+            Message = "Hôm nay là ngày mấy, cho tôi 20 vé diễn ra vào ngày mai"
+        });
+        Assert.Equal(5, result.SuggestedTickets!.Count);
+        Assert.Contains("01/01/2031", result.Reply);
+        Assert.Contains("02/01/2031", result.Reply);
+        Assert.Contains("tối đa 5 vé", result.Reply);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task ChatAsync_Calendar_UsesVietnamDayBeforeLimitAndExplainsCapEvenIfGeminiAsksForOne()
+    {
+        AddEventTickets(TomorrowStart.AddTicks(-1), 6, 100);
+        AddEventTickets(TomorrowStart, 1, 200);
+        AddEventTickets(TomorrowStart.AddDays(1).AddTicks(-1), 5, 300);
+        AddEventTickets(TomorrowStart.AddDays(1), 6, 100);
+        await _dbContext.SaveChangesAsync();
+
+        string? modelRequest = null;
+        using var client = new HttpClient(new StubGeminiHttpHandler(async (request, ct) =>
+        {
+            modelRequest = await request.Content!.ReadAsStringAsync(ct);
+            const string response = """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"SearchResaleTickets","args":{"eventDate":"2025-02-24","limit":1}}}]}}]}""";
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(response) };
+        }));
+        var service = CreateCalendarService(client, "unit-test-key");
+        var result = await service.ChatAsync(new CopilotChatRequest { Message = "Hôm nay là ngày mấy, cho tôi 20 vé hạng GA diễn ra vào ngày mai" });
+
+        Assert.Contains("2031-01-01", modelRequest);
+        Assert.Contains("01/01/2031", result.Reply);
+        Assert.Contains("02/01/2031", result.Reply);
+        Assert.Contains("tối đa 5 vé", result.Reply);
+        Assert.Equal(5, result.SuggestedTickets!.Count);
+        Assert.Contains(result.SuggestedTickets, t => t.EventStartAt == TomorrowStart);
+        Assert.All(result.SuggestedTickets, t => Assert.InRange(t.EventStartAt, TomorrowStart, TomorrowStart.AddDays(1).AddTicks(-1)));
+    }
+
+    [Fact]
+    public async Task ChatAsync_Calendar_OfflineReturnsNoCardsForTomorrowWhenOnlyLaterTicketsExist()
+    {
+        AddEventTickets(TomorrowStart.AddDays(7), 2, 100);
+        await _dbContext.SaveChangesAsync();
+        using var client = new HttpClient();
+        var result = await CreateCalendarService(client).ChatAsync(new CopilotChatRequest
+            { Message = "Hôm nay là ngày mấy, cho tôi vé diễn ra vào ngày mai" });
+
+        Assert.Empty(result.SuggestedTickets!);
+        Assert.Contains("01/01/2031", result.Reply);
+        Assert.Contains("chưa có vé", result.Reply);
+        Assert.Contains("02/01/2031", result.Reply);
+    }
+
+    [Fact]
+    public async Task ChatAsync_Calendar_ExplicitDateExplainsWhenOnlyThreeOfTwentyTicketsMatch()
+    {
+        AddEventTickets(TomorrowStart, 3, 100);
+        await _dbContext.SaveChangesAsync();
+        using var client = new HttpClient();
+        var result = await CreateCalendarService(client).ChatAsync(new CopilotChatRequest
+            { Message = "Cho tôi 20 vé ngày 02/01/2031" });
+
+        Assert.Equal(3, result.SuggestedTickets!.Count);
+        Assert.Contains("chỉ có 3 vé", result.Reply);
+        Assert.Contains("02/01/2031", result.Reply);
+        Assert.DoesNotContain("tối đa", result.Reply);
+    }
+
+    [Fact]
+    public async Task ChatAsync_Calendar_PairsRespectTodayAndMarketCutoff()
+    {
+        AddEventTickets(CalendarNow.AddHours(2), 2, 100, paired: true);
+        AddEventTickets(CalendarNow.AddHours(5), 2, 200, paired: true);
+        AddEventTickets(TomorrowStart, 2, 100, paired: true);
+        await _dbContext.SaveChangesAsync();
+        using var client = new HttpClient();
+        var result = await CreateCalendarService(client).ChatAsync(new CopilotChatRequest { Message = "Tìm cặp vé hôm nay" });
+
+        Assert.Equal(2, result.SuggestedTickets!.Count);
+        Assert.All(result.SuggestedTickets, t => Assert.Equal(CalendarNow.AddHours(5), t.EventStartAt));
+        Assert.Single(result.SuggestedTickets.GroupBy(t => t.PairGroupId));
+        Assert.Contains("01/01/2031", result.Reply);
+    }
+
+    [Fact]
+    public async Task ChatAsync_Calendar_DateOnlyUsesLocalClockForStreamingAndNormalChat()
+    {
+        using var client = new HttpClient(new StubGeminiHttpHandler((_, _) => throw new InvalidOperationException()));
+        var service = CreateCalendarService(client, "unit-test-key");
+        var request = new CopilotChatRequest { Message = "What is today's date?" };
+        var reply = await service.ChatAsync(request);
+        var streamed = new System.Text.StringBuilder();
+        await foreach (var text in service.StreamChatAsync(request)) streamed.Append(text);
+        Assert.Equal("Today is 2031-01-01.", reply.Reply);
+        Assert.Equal(reply.Reply, streamed.ToString());
+    }
+
+    [Theory]
+    [InlineData(5, "Hiện chỉ có 5 vé phù hợp")]
+    [InlineData(6, "Đây là 5 vé phù hợp")]
+    public async Task StreamChatAsync_QuantityExplanation_DistinguishesExactStockFromTruncation(int inventory, string expected)
+    {
+        AddEventTickets(TomorrowStart, inventory, 200);
+        await _dbContext.SaveChangesAsync();
+        using var client = new HttpClient();
+        var service = CreateCalendarService(client);
+        var request = new CopilotChatRequest { Message = "Cho tôi 20 chiếc vé ngày 2031-01-02" };
+        var reply = new System.Text.StringBuilder();
+        await foreach (var text in service.StreamChatAsync(request)) reply.Append(text);
+        Assert.Contains(expected, reply.ToString());
+        Assert.Contains("tối đa 5 vé", reply.ToString());
+        Assert.Contains("02/01/2031", reply.ToString());
+    }
+
+    [Fact]
+    public async Task ChatAsync_InvalidEventDate_AsksForCorrectionWithoutSuggestingOtherDates()
+    {
+        AddEventTickets(TomorrowStart, 1, 100);
+        await _dbContext.SaveChangesAsync();
+        using var client = new HttpClient();
+        var result = await CreateCalendarService(client).ChatAsync(new CopilotChatRequest { Message = "Tìm vé ngày 31/02/2031" });
+        Assert.Empty(result.SuggestedTickets!);
+        Assert.Contains("Ngày này không hợp lệ", result.Reply);
     }
 
     [Theory]
