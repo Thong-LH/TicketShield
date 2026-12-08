@@ -483,23 +483,36 @@ public class TicketCopilotService : ITicketCopilotService
         return ChatAsync(request, sanitizedInput, intent, quick, needsContext, ct);
     }
 
+    private static List<CopilotTicketItemDto> KeepTopPriceTier(List<CopilotTicketItemDto> tickets)
+    {
+        if (tickets.Count <= 1) return tickets;
+        var topPrice = tickets[0].ResalePrice;
+        return tickets.Where(t => t.ResalePrice == topPrice).ToList();
+    }
+
     private async Task<CopilotChatResponse> RunQuickSearchAsync(CopilotQuickSearch quick, CopilotSearchIntent intent, CancellationToken ct)
     {
-        var limit = quick.Quantity ?? (quick.Sort == null ? MaxTicketsPerReply : 1);
+        var singlePriceOnly = quick.Sort != null && quick.Quantity == null;
+        var limit = quick.Quantity ?? MaxTicketsPerReply;
         var result = await SearchTicketsAsync(null, null, null, null, quick.Sort ?? "DATE_ASC",
             limit, quick.Start, ct, quick.End);
-        var reply = intent.DescribeResults(result.Tickets.Count, result.HasMore, MaxTicketsPerReply,
+        var tickets = singlePriceOnly ? KeepTopPriceTier(result.Tickets) : result.Tickets;
+        var reply = intent.DescribeResults(tickets.Count, singlePriceOnly ? false : result.HasMore, MaxTicketsPerReply,
             eventDay: quick.Start, endExclusive: quick.End, requestedTickets: quick.Quantity);
-        if (result.Tickets.Count > 0 && quick.Sort != null)
+        if (tickets.Count > 0 && quick.Sort != null)
         {
-            var ticket = result.Tickets[0];
+            var ticket = tickets[0];
             var cheapest = quick.Sort == "PRICE_ASC";
-            var detail = intent.IsVietnamese
-                ? $"Vé có mức giá {(cheapest ? "thấp nhất" : "cao nhất")} là **{ticket.TierName}** của **{ticket.EventName}**, giá **{ticket.ResalePrice:N0} đ**."
-                : $"The {(cheapest ? "cheapest" : "most expensive")} ticket is **{ticket.TierName}** for **{ticket.EventName}** at **{ticket.ResalePrice:N0} VND**.";
-            reply = quick.Start == null && limit == 1 && !intent.AsksToday ? detail : $"{reply} {detail}";
+            var detail = tickets.Count == 1
+                ? (intent.IsVietnamese
+                    ? $"Vé có mức giá {(cheapest ? "thấp nhất" : "cao nhất")} là **{ticket.TierName}** của **{ticket.EventName}**, giá **{ticket.ResalePrice:N0} đ**."
+                    : $"The {(cheapest ? "cheapest" : "most expensive")} ticket is **{ticket.TierName}** for **{ticket.EventName}** at **{ticket.ResalePrice:N0} VND**.")
+                : (intent.IsVietnamese
+                    ? $"Hiện có **{tickets.Count} vé** cùng mức giá {(cheapest ? "thấp nhất" : "cao nhất")} là **{ticket.ResalePrice:N0} đ**."
+                    : $"There are **{tickets.Count} tickets** tied for the {(cheapest ? "cheapest" : "most expensive")} price at **{ticket.ResalePrice:N0} VND**.");
+            reply = quick.Start == null && singlePriceOnly && !intent.AsksToday ? detail : $"{reply} {detail}";
         }
-        return new CopilotChatResponse { Reply = reply, SuggestedTickets = result.Tickets, ExecutedTools = ["SearchResaleTickets"] };
+        return new CopilotChatResponse { Reply = reply, SuggestedTickets = tickets, ExecutedTools = ["SearchResaleTickets"] };
     }
 
     private async Task<CopilotChatResponse> ChatAsync(CopilotChatRequest request, string sanitizedInput,
@@ -628,9 +641,11 @@ public class TicketCopilotService : ITicketCopilotService
                             || queryLower.Contains("cheapest") || queryLower.Contains("lowest priced"))
                             && !hasExplicitQuantity;
 
+                        var singlePriceOnly = false;
                         if (isSingularSuperlative)
                         {
-                            limit ??= 1;
+                            singlePriceOnly = true;
+                            limit = MaxTicketsPerReply;
                             if (queryLower.Contains("cao") || queryLower.Contains("đắt") || queryLower.Contains("highest") || queryLower.Contains("expensive"))
                             {
                                 sortBy ??= "PRICE_DESC";
@@ -642,7 +657,8 @@ public class TicketCopilotService : ITicketCopilotService
                         }
                         else if ((sortBy == "PRICE_DESC" || sortBy == "PRICE_ASC") && !limit.HasValue && !hasExplicitQuantity)
                         {
-                            limit = 1;
+                            singlePriceOnly = true;
+                            limit = MaxTicketsPerReply;
                         }
                         else if (queryLower.Contains("rẻ") || queryLower.Contains("thấp") || queryLower.Contains("cheap") || queryLower.Contains("lowest"))
                         {
@@ -655,7 +671,7 @@ public class TicketCopilotService : ITicketCopilotService
 
                         var search = await SearchTicketsAsync(eventName, tierName, maxPrice, zone, sortBy,
                             intent.RequestedTickets ?? limit, eventDay, ct, intent.EndExclusive);
-                        suggestedTickets = search.Tickets;
+                        suggestedTickets = singlePriceOnly ? KeepTopPriceTier(search.Tickets) : search.Tickets;
 
                         // Gửi dữ liệu cấu trúc về cho Gemini tự quyết định ngôn ngữ phản hồi
                         replyText.Clear();
@@ -1160,22 +1176,31 @@ public class TicketCopilotService : ITicketCopilotService
 
             string? sortBy = null;
             int? limit = null;
+            var singlePriceOnly = false;
             if (lower.Contains("cao nhất") || lower.Contains("đắt nhất") || lower.Contains("cao tiền") || lower.Contains("giá cao")
                 || lower.Contains("highest") || lower.Contains("most expensive") || lower.Contains("priciest"))
             {
                 sortBy = "PRICE_DESC";
-                if (!hasExplicitQuantity) limit = 1;
+                if (!hasExplicitQuantity)
+                {
+                    singlePriceOnly = true;
+                    limit = MaxTicketsPerReply;
+                }
             }
             else if (lower.Contains("rẻ nhất") || lower.Contains("thấp nhất") || lower.Contains("giá rẻ")
                 || lower.Contains("cheapest") || lower.Contains("lowest") || lower.Contains("best price"))
             {
                 sortBy = "PRICE_ASC";
-                if (!hasExplicitQuantity) limit = 1;
+                if (!hasExplicitQuantity)
+                {
+                    singlePriceOnly = true;
+                    limit = MaxTicketsPerReply;
+                }
             }
 
             var search = await SearchTicketsAsync(eventFilter, null, null, null, sortBy,
                 intent.RequestedTickets ?? limit, intent.EventDay, ct, intent.EndExclusive);
-            var tickets = search.Tickets;
+            var tickets = singlePriceOnly ? KeepTopPriceTier(search.Tickets) : search.Tickets;
             if (intent.NeedsResultSummary(tickets.Count, MaxTicketsPerReply))
             {
                 return new CopilotChatResponse

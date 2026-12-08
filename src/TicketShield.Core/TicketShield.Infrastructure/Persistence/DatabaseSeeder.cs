@@ -139,12 +139,13 @@ public static class DatabaseSeeder
         organizer2.ConnectionStatus = "PENDING";
         organizer2.Status = "ACTIVE";
 
-        // Event 1 (Tomorrow / Resale Marketplace): Anh Trai Say Hi Concert 2026 - Ngày mai 22:00
-        // A deterministic future demo slot keeps marketplace inventory outside the two-hour resale cutoff.
+        // Event 1 (Resale Marketplace): Anh Trai Say Hi Concert 2026 - Hôm nay 22:00 (tự lùi sang ngày mai 22:00 nếu đã qua 20:00 để giữ ngoài ngưỡng đóng sàn 2h)
         var now = DateTimeOffset.UtcNow;
         var vietnamNow = now.ToOffset(TimeSpan.FromHours(7));
         var gateDemoEventStart = new DateTimeOffset(vietnamNow.Date.AddHours(22), vietnamNow.Offset).ToUniversalTime();
-        var demoEventStart = new DateTimeOffset(vietnamNow.Date.AddDays(1).AddHours(22), vietnamNow.Offset).ToUniversalTime();
+        var demoEventStart = vietnamNow.TimeOfDay < TimeSpan.FromHours(20)
+            ? new DateTimeOffset(vietnamNow.Date.AddHours(22), vietnamNow.Offset).ToUniversalTime()
+            : new DateTimeOffset(vietnamNow.Date.AddDays(1).AddHours(22), vietnamNow.Offset).ToUniversalTime();
 
         // Event Today (Gate Check-in Demo & Wallet Tickets): Anh Trai Say Hi Concert 2026 - Hôm nay 22:00
         var evToday = await context.Events.FirstOrDefaultAsync(e => e.Id == eventTodayId);

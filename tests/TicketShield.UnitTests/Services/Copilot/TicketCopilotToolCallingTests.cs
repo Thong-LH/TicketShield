@@ -252,6 +252,50 @@ public class TicketCopilotToolCallingTests : IDisposable
     }
 
     [Fact]
+    public async Task QuickSearch_CheapestWithTiedPrices_ReturnsOnlySingleBestPriceTier()
+    {
+        AddEventTickets(CalendarNow.AddHours(6), 2, 100);
+        AddEventTickets(CalendarNow.AddHours(6), 1, 120);
+        AddEventTickets(CalendarNow.AddHours(6), 2, 150);
+        await _dbContext.SaveChangesAsync();
+        var calls = 0;
+        using var client = new HttpClient(new StubGeminiHttpHandler((_, _) => { calls++; throw new InvalidOperationException(); }));
+        var result = await CreateCalendarService(client, "unit-test-key").ChatAsync(new() { Message = "vé rẻ nhất" });
+
+        Assert.Equal(2, result.SuggestedTickets!.Count);
+        Assert.All(result.SuggestedTickets, t => Assert.Equal(100m, t.ResalePrice));
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task ChatAsync_GeminiSuperlativeWithLimitFive_FiltersToSingleBestPriceTier()
+    {
+        AddEventTickets(CalendarNow.AddHours(6), 2, 100);
+        AddEventTickets(CalendarNow.AddHours(6), 1, 120);
+        AddEventTickets(CalendarNow.AddHours(6), 2, 150);
+        await _dbContext.SaveChangesAsync();
+
+        var callIndex = 0;
+        using var client = new HttpClient(new StubGeminiHttpHandler((_, _) =>
+        {
+            callIndex++;
+            var json = callIndex == 1
+                ? """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"SearchResaleTickets","args":{"sortBy":"PRICE_ASC","limit":5}}}]}}]}"""
+                : """{"candidates":[{"content":{"role":"model","parts":[{"text":"Hiện có 2 vé rẻ nhất cùng giá 100 đ."}]}}]}""";
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            });
+        }));
+
+        var result = await CreateCalendarService(client, "unit-test-key").ChatAsync(new() { Message = "vé rẻ nhất của bạn" });
+
+        Assert.Equal(2, callIndex);
+        Assert.Equal(2, result.SuggestedTickets!.Count);
+        Assert.All(result.SuggestedTickets, t => Assert.Equal(100m, t.ResalePrice));
+    }
+
+    [Fact]
     public async Task QuickSearch_WeekUsesVietnamMondayBoundaryBeforeLimiting()
     {
         var nextMonday = TomorrowStart.AddDays(4);
