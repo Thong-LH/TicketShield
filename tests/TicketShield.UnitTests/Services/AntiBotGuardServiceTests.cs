@@ -293,4 +293,94 @@ public sealed class AntiBotGuardServiceTests
         Assert.Equal(1.0f, array[9]);   // concurrent_hold
         Assert.Equal(1.0f, array[10]);  // device_account_overlap
     }
+
+    [Fact]
+    public async Task EvaluateCheckoutGuard_WhenSlowStealthBotTampering_ForcesBlockEvenIfModelUnderScores()
+    {
+        // Giả lập model cũ chấm nhầm 0.1587 (Allow) cho kịch bản Slow Stealth Bot
+        _redisMock
+            .Setup(r => r.MeasureTelemetryAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RedisTelemetryResult(2.0f, 1.0f, 18.0f, 0.2, true));
+
+        _scoringMock
+            .Setup(s => s.EvaluateV2(It.IsAny<BotRiskVectorV2>()))
+            .Returns(new AntiBotScoreResponse { Decision = AntiBotDecision.Allow.ToString(), RiskScore = 0.1587f });
+
+        var result = await _guardService.EvaluateCheckoutGuardAsync(new CheckoutTelemetryContext
+        {
+            SessionToken = "valid_or_slow",
+            BuyerEmail = "slow_bot@bot.vn",
+            ClientIp = "10.0.0.2",
+            DeviceFingerprint = "fp_stealth",
+            IsWebDriver = 1.0f,
+            PrototypeTampered = 1.0f,
+            ActionIntervalStdDev = -1.0f,
+            TimeToCheckout = 7.56f,
+            BurstRate10s = 2.0f,
+            ConcurrentHold = 1.0f,
+            DeviceAccountOverlap = 18.0f
+        });
+
+        Assert.Equal(AntiBotDecision.Block, result.Decision);
+        Assert.True(result.RiskScore >= 0.75f);
+    }
+
+    [Fact]
+    public async Task EvaluateCheckoutGuard_WhenRawApiSpoofWithNetworkAnomaly_NeverAllows()
+    {
+        _redisMock
+            .Setup(r => r.MeasureTelemetryAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RedisTelemetryResult(1.0f, 0.0f, 0.0f, 0.2, true));
+
+        _scoringMock
+            .Setup(s => s.EvaluateV2(It.IsAny<BotRiskVectorV2>()))
+            .Returns(new AntiBotScoreResponse { Decision = AntiBotDecision.Allow.ToString(), RiskScore = 0.20f });
+
+        var result = await _guardService.EvaluateCheckoutGuardAsync(new CheckoutTelemetryContext
+        {
+            BuyerEmail = "raw_api@bot.vn",
+            ClientIp = "10.0.0.3",
+            DeviceFingerprint = "fp_raw_api",
+            IsWebDriver = -1.0f,
+            VirtualGpuDetected = -1.0f,
+            PrototypeTampered = -1.0f,
+            CanvasTampered = -1.0f,
+            ActionIntervalStdDev = -1.0f,
+            NetworkInconsistencyScore = 1.0f,
+            TimeToCheckout = 5.0f
+        });
+
+        Assert.NotEqual(AntiBotDecision.Allow, result.Decision);
+        Assert.Equal(AntiBotDecision.Block, result.Decision);
+        Assert.True(result.RiskScore >= 0.75f);
+    }
+
+    [Fact]
+    public async Task EvaluateCheckoutGuard_WhenBraveFarblingHuman_PreservesAllow()
+    {
+        _redisMock
+            .Setup(r => r.MeasureTelemetryAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RedisTelemetryResult(1.0f, 0.0f, 0.0f, 0.2, true));
+
+        _scoringMock
+            .Setup(s => s.EvaluateV2(It.IsAny<BotRiskVectorV2>()))
+            .Returns(new AntiBotScoreResponse { Decision = AntiBotDecision.Allow.ToString(), RiskScore = 0.04f });
+
+        var result = await _guardService.EvaluateCheckoutGuardAsync(new CheckoutTelemetryContext
+        {
+            BuyerEmail = "brave_human@ticketshield.vn",
+            ClientIp = "127.0.0.1",
+            DeviceFingerprint = "fp_brave",
+            IsWebDriver = 0.0f,
+            VirtualGpuDetected = 0.0f,
+            PrototypeTampered = 0.0f,
+            CanvasTampered = 1.0f,
+            ActionIntervalStdDev = 165.0f,
+            NetworkInconsistencyScore = 0.0f,
+            TimeToCheckout = 14.5f
+        });
+
+        Assert.Equal(AntiBotDecision.Allow, result.Decision);
+        Assert.True(result.RiskScore < 0.35f);
+    }
 }

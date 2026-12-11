@@ -21,8 +21,9 @@ public class NetworkConsistencyService(
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        // 1. Trích xuất hồ sơ TLS Profile (NET-13.1.1)
+        // 1. Trích xuất hồ sơ TLS Profile (NET-13.1.1) và gắn vào HttpContext trước khiInspect HTTP/2
         var tlsProfile = tlsExtractor.Extract(context);
+        context.Items["TlsProfile"] = tlsProfile;
 
         // 2. Kiểm tra tính nhất quán HTTP/2 Settings & Pseudo-Headers (NET-13.1.2)
         var userAgent = context.Request.Headers.UserAgent.FirstOrDefault();

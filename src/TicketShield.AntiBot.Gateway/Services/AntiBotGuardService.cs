@@ -164,7 +164,9 @@ public class AntiBotGuardService(
         // =========================================================================
         if (mode == AntiBotExecutionMode.Enforce)
         {
-            var v2Score = ApplyDynamicPolicy(scoringService.EvaluateV2(vectorV2), dynamicPolicy);
+            var rawV2Score = scoringService.EvaluateV2(vectorV2);
+            var guardedV2Score = ApplyDeterministicIntegrityGuard(rawV2Score, vectorV2, _options);
+            var v2Score = ApplyDynamicPolicy(guardedV2Score, dynamicPolicy);
             const string cohort = "enforce_v2_only";
 
             metricsAggregator?.RecordEvaluation(cohort, decisionMatches: true, riskScoreDelta: 0.0, isError: false);
@@ -266,6 +268,99 @@ public class AntiBotGuardService(
             ShadowRiskScore = shadowV2Score?.RiskScore,
             ShadowDecision = shadowV2Score?.Decision,
             TelemetryContext = enrichedContext
+        };
+    }
+
+    internal static AntiBotScoreResponse ApplyDeterministicIntegrityGuard(
+        AntiBotScoreResponse score,
+        BotRiskVectorV2 vector,
+        AntiBotScoringOptions options)
+    {
+        float floor = 0.0f;
+        var triggers = new List<string>();
+
+        if (vector.PrototypeTampered >= 1.0f)
+        {
+            bool severeTamper = vector.IsWebDriver >= 1.0f
+                || vector.VirtualGpuDetected >= 1.0f
+                || vector.DeviceAccountOverlap >= 3.0f
+                || vector.ConcurrentHold >= 3.0f
+                || vector.ActionIntervalStdDev < 15.0f;
+            floor = Math.Max(floor, severeTamper ? 0.88f : 0.65f);
+            triggers.Add("prototype_tampered");
+        }
+
+        if (vector.IsWebDriver >= 1.0f)
+        {
+            bool escalatedWebdriver = vector.DeviceAccountOverlap >= 3.0f
+                || vector.ConcurrentHold >= 2.0f
+                || vector.ActionIntervalStdDev < 15.0f
+                || vector.NetworkInconsistencyScore >= 0.5f
+                || (vector.TimeToCheckout >= 0.0f && vector.TimeToCheckout < 3.0f);
+            floor = Math.Max(floor, escalatedWebdriver ? 0.84f : 0.58f);
+            triggers.Add("webdriver_detected");
+        }
+
+        if (vector.VirtualGpuDetected >= 1.0f)
+        {
+            bool escalatedVgpu = vector.DeviceAccountOverlap >= 3.0f
+                || vector.ConcurrentHold >= 2.0f
+                || vector.ActionIntervalStdDev < 15.0f
+                || vector.NetworkInconsistencyScore >= 0.5f;
+            floor = Math.Max(floor, escalatedVgpu ? 0.80f : 0.55f);
+            triggers.Add("virtual_gpu");
+        }
+
+        if (vector.NetworkInconsistencyScore >= 0.9f)
+        {
+            bool headlessOrMissingSdk = vector.ActionIntervalStdDev < 0.0f
+                || vector.IsWebDriver < 0.0f
+                || vector.TimeToCheckout < 0.0f
+                || vector.ConcurrentHold >= 2.0f
+                || vector.DeviceAccountOverlap >= 3.0f
+                || vector.BurstRate10s >= 4.0f;
+            floor = Math.Max(floor, headlessOrMissingSdk ? 0.86f : 0.62f);
+            triggers.Add("network_inconsistency");
+        }
+
+        if (vector.ConcurrentHold >= 4.0f || vector.DeviceAccountOverlap >= 6.0f)
+        {
+            bool heavyCluster = vector.ConcurrentHold >= 6.0f
+                || vector.DeviceAccountOverlap >= 10.0f
+                || (vector.ConcurrentHold >= 3.0f && vector.DeviceAccountOverlap >= 4.0f);
+            floor = Math.Max(floor, heavyCluster ? 0.82f : 0.55f);
+            triggers.Add("cluster_velocity");
+        }
+
+        if (vector.TimeToCheckout < 0.0f && vector.ActionIntervalStdDev < 0.0f)
+        {
+            floor = Math.Max(floor, 0.60f);
+            triggers.Add("missing_session_and_jitter");
+        }
+
+        if (floor <= score.RiskScore)
+        {
+            return score;
+        }
+
+        var guardedScore = Math.Min(1.0f, floor);
+        var guardedDecision = guardedScore switch
+        {
+            _ when guardedScore < options.AllowThreshold => AntiBotDecision.Allow,
+            _ when guardedScore >= options.BlockThreshold => AntiBotDecision.Block,
+            _ => AntiBotDecision.Challenge
+        };
+
+        var guardDetails = $"IntegrityGuard[{string.Join(",", triggers)}]";
+        var mergedDetails = string.IsNullOrWhiteSpace(score.Details)
+            ? guardDetails
+            : $"{score.Details} + {guardDetails}";
+
+        return score with
+        {
+            RiskScore = guardedScore,
+            Decision = guardedDecision.ToString(),
+            Details = mergedDetails
         };
     }
 

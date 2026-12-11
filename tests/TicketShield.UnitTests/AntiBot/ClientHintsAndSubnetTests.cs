@@ -268,4 +268,59 @@ public class ClientHintsAndSubnetTests
         Assert.True(summary.Subnet.IsExempt);
         Assert.Equal(ClientHintsStatus.Consistent, summary.ClientHints.Status);
     }
+
+    [Theory]
+    [InlineData("python-requests/2.31.0")]
+    [InlineData("curl/8.5.0")]
+    [InlineData("Go-http-client/1.1")]
+    [InlineData("node-fetch/3.3.2")]
+    public void Validate_AutomatedHttpLibraryUserAgent_ReturnsScoreOne(string botUserAgent)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Headers.UserAgent = botUserAgent;
+
+        var profile = _validator.Validate(context);
+
+        Assert.Equal(1.0f, profile.InconsistencyScore);
+        Assert.NotEqual(ClientHintsStatus.NotApplicable, profile.Status);
+    }
+
+    [Fact]
+    public async Task NetworkConsistencyService_ProtocolDowngradeOverTls_SetsTlsProfileBeforeHttp2Inspect()
+    {
+        // Arrange: Client đàm phán TLS ALPN = h2 (X-JA4) nhưng gửi HTTP/1.1 với header giả Chrome hoàn hảo
+        var parser = new Ja4Parser();
+        var tlsExtractor = new TlsProfileExtractor(parser, NullLogger<TlsProfileExtractor>.Instance);
+        var pseudoInspector = new PseudoHeaderInspector(NullLogger<PseudoHeaderInspector>.Instance);
+        var settingsInspector = new Http2SettingsInspector(NullLogger<Http2SettingsInspector>.Instance);
+        var http2Service = new Http2ConsistencyService(pseudoInspector, settingsInspector, NullLogger<Http2ConsistencyService>.Instance);
+
+        var facade = new NetworkConsistencyService(
+            tlsExtractor,
+            http2Service,
+            _validator,
+            _subnetTracker,
+            NullLogger<NetworkConsistencyService>.Instance);
+
+        var context = new DefaultHttpContext();
+        context.Request.Protocol = "HTTP/1.1";
+        context.Request.Headers["X-JA4"] = "t13d1516h2_8daaf6152771_02711d0e519e";
+        context.Request.Headers.UserAgent = ChromeDesktopUa;
+        context.Request.Headers["Sec-Ch-Ua"] = "\"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\"";
+        context.Request.Headers["Sec-Ch-Ua-Mobile"] = "?0";
+        context.Request.Headers["Sec-Ch-Ua-Platform"] = "\"Windows\"";
+        context.Request.Headers["Sec-Fetch-Site"] = "same-origin";
+        context.Request.Headers["Sec-Fetch-Mode"] = "cors";
+        context.Request.Headers["Sec-Fetch-Dest"] = "empty";
+        context.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("127.0.0.1");
+
+        // Act
+        var summary = await facade.EvaluateAsync(context);
+
+        // Assert: Http2ConsistencyService phải nhận được TlsProfile và bắt được Protocol Downgrade h2 -> HTTP/1.1
+        Assert.True(context.Items.ContainsKey("TlsProfile"));
+        Assert.Equal(Http2InspectionStatus.Inconsistent, summary.Http2.Status);
+        Assert.True(summary.HasInconsistency);
+        Assert.Equal(1.0f, summary.OverallInconsistencyScore);
+    }
 }

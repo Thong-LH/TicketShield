@@ -23,7 +23,7 @@ public class AntiBotScoringOptions
     public string ModelV2MetadataPath { get; set; } = "models/model_v2_metadata.json";
     public string ModelV2InputNodeName { get; set; } = "float_input";
     public string ModelV2OutputNodeName { get; set; } = "probabilities";
-    public string ExpectedV2Sha256 { get; set; } = "a13e1f949d3cdfe1d5b58e23a02d08cd7f218ab651a1e7265e11a28d4be1767d";
+    public string ExpectedV2Sha256 { get; set; } = "39c0d56b08ab890a4832676250c892880a52967cb129bf63cc7f2dc7040a21f5";
 
     // Shadow Mode Evaluation (Hỗ trợ ML-13.3.4)
     public bool EnableShadowMode { get; set; } = false;

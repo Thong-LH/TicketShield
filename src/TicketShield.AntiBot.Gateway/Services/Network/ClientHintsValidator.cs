@@ -80,7 +80,26 @@ public class ClientHintsValidator : IClientHintsValidator
             };
         }
 
-        // 3. Nếu không phải Chromium và cũng không phải Safari/Firefox (ví dụ: cURL thuần, Postman, custom script)
+        // 3. Phát hiện thư viện HTTP tự động (python-requests, curl, httpx, Go-http-client, node-fetch...)
+        // Fast-path: Mozilla/5.0 browsers bỏ qua vòng lặp 10 string checks để giữ độ trễ < 10us
+        if (!userAgent.StartsWith("Mozilla/", StringComparison.OrdinalIgnoreCase) &&
+            IsAutomatedHttpLibraryUserAgent(userAgent))
+        {
+            return new ClientHintsProfile
+            {
+                Status = ClientHintsStatus.BrandMismatch,
+                RawSecChUa = string.IsNullOrEmpty(rawSecChUa) ? null : rawSecChUa,
+                SecChUaMobile = string.IsNullOrEmpty(secChUaMobile) ? null : secChUaMobile,
+                SecChUaPlatform = string.IsNullOrEmpty(secChUaPlatform) ? null : secChUaPlatform,
+                SecFetchSite = string.IsNullOrEmpty(secFetchSite) ? null : secFetchSite,
+                SecFetchMode = string.IsNullOrEmpty(secFetchMode) ? null : secFetchMode,
+                SecFetchDest = string.IsNullOrEmpty(secFetchDest) ? null : secFetchDest,
+                InconsistencyScore = 1.0f,
+                AnomalyReason = $"Automated HTTP client library User-Agent detected: {userAgent}"
+            };
+        }
+
+        // 4. Nếu không phải Chromium và cũng không phải Safari/Firefox (ví dụ: Postman, custom dev client)
         if (!isChromium)
         {
             // Nếu không có Sec-Ch-Ua thì giữ NotApplicable cho phép các tool API hợp lệ
@@ -276,6 +295,18 @@ public class ClientHintsValidator : IClientHintsValidator
         ua.Contains("okhttp", StringComparison.OrdinalIgnoreCase) ||
         ua.Contains("Dart", StringComparison.OrdinalIgnoreCase) ||
         ua.Contains("CFNetwork", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAutomatedHttpLibraryUserAgent(string ua) =>
+        ua.Contains("python-requests", StringComparison.OrdinalIgnoreCase) ||
+        ua.Contains("python-urllib", StringComparison.OrdinalIgnoreCase) ||
+        ua.Contains("aiohttp", StringComparison.OrdinalIgnoreCase) ||
+        ua.Contains("httpx", StringComparison.OrdinalIgnoreCase) ||
+        ua.Contains("curl/", StringComparison.OrdinalIgnoreCase) ||
+        ua.Contains("wget/", StringComparison.OrdinalIgnoreCase) ||
+        ua.Contains("go-http-client", StringComparison.OrdinalIgnoreCase) ||
+        ua.Contains("node-fetch", StringComparison.OrdinalIgnoreCase) ||
+        ua.Contains("undici", StringComparison.OrdinalIgnoreCase) ||
+        ua.Contains("scrapy", StringComparison.OrdinalIgnoreCase);
 
     private static string ExtractBrandSummary(string ua)
     {
