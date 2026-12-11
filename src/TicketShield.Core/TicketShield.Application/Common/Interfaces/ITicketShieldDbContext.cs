@@ -24,6 +24,8 @@ public interface ITicketShieldDbContext
     DbSet<ShadowUser> ShadowUsers { get; }
     DbSet<IncomingTransfer> IncomingTransfers { get; }
     DbSet<EmailDeliveryRecord> EmailDeliveryRecords { get; }
+    DbSet<SupportRequest> SupportRequests { get; }
+    DbSet<SupportRequestMessage> SupportRequestMessages { get; }
 
     DatabaseFacade Database { get; }
 

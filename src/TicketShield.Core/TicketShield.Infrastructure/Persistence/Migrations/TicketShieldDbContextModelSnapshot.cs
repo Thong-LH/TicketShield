@@ -157,6 +157,14 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("harvested_at");
 
+                    b.Property<Guid?>("OpenedByStaffId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("opened_by_staff_id");
+
+                    b.Property<bool>("OpenedOnBehalf")
+                        .HasColumnType("boolean")
+                        .HasColumnName("opened_on_behalf");
+
                     b.Property<string>("OrganizerForwardNote")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
@@ -1294,6 +1302,209 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                     b.ToTable("shadow_users");
                 });
 
+            modelBuilder.Entity("TicketShield.Domain.Entities.SupportRequest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("AssignedStaffId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("assigned_staff_id");
+
+                    b.Property<string>("AttachmentUrl")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("attachment_url");
+
+                    b.Property<bool>("BuyerConfirmedDisputeConvert")
+                        .HasColumnType("boolean")
+                        .HasColumnName("buyer_confirmed_dispute_convert");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("category");
+
+                    b.Property<DateTimeOffset?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("closed_at");
+
+                    b.Property<string>("ClosedReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("closed_reason");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("code");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("description");
+
+                    b.Property<int>("EmailResendCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("email_resend_count");
+
+                    b.Property<Guid?>("EscalatedByStaffId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("escalated_by_staff_id");
+
+                    b.Property<bool>("EscalatedToAdmin")
+                        .HasColumnType("boolean")
+                        .HasColumnName("escalated_to_admin");
+
+                    b.Property<string>("PaymentReference")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("payment_reference");
+
+                    b.Property<Guid?>("RelatedDisputeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("related_dispute_id");
+
+                    b.Property<Guid?>("RelatedEscrowId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("related_escrow_id");
+
+                    b.Property<Guid?>("RelatedListingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("related_listing_id");
+
+                    b.Property<string>("RelatedVerificationId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("related_verification_id");
+
+                    b.Property<int>("ReopenCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("reopen_count");
+
+                    b.Property<string>("ResolutionCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("resolution_code");
+
+                    b.Property<string>("ResolutionSummary")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("resolution_summary");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("resolved_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("status");
+
+                    b.Property<string>("Subject")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("subject");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id")
+                        .HasName("pk_support_requests");
+
+                    b.HasIndex("AssignedStaffId")
+                        .HasDatabaseName("ix_support_requests_assigned_staff_id");
+
+                    b.HasIndex("Code")
+                        .IsUnique()
+                        .HasDatabaseName("ix_support_requests_code");
+
+                    b.HasIndex("Status", "CreatedAt")
+                        .HasDatabaseName("ix_support_requests_status_created_at");
+
+                    b.HasIndex("UserId", "CreatedAt")
+                        .HasDatabaseName("ix_support_requests_user_id_created_at");
+
+                    b.ToTable("support_requests");
+                });
+
+            modelBuilder.Entity("TicketShield.Domain.Entities.SupportRequestMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AttachmentUrl")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("attachment_url");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("content");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<bool>("IsInternal")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_internal");
+
+                    b.Property<Guid?>("SenderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("sender_id");
+
+                    b.Property<string>("SenderRole")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("sender_role");
+
+                    b.Property<Guid>("SupportRequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("support_request_id");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_support_request_messages");
+
+                    b.HasIndex("SenderId")
+                        .HasDatabaseName("ix_support_request_messages_sender_id");
+
+                    b.HasIndex("SupportRequestId", "CreatedAt")
+                        .HasDatabaseName("ix_support_request_messages_support_request_id_created_at");
+
+                    b.ToTable("support_request_messages");
+                });
+
             modelBuilder.Entity("TicketShield.Domain.Entities.SystemSetting", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1674,6 +1885,46 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                     b.Navigation("Tier");
                 });
 
+            modelBuilder.Entity("TicketShield.Domain.Entities.SupportRequest", b =>
+                {
+                    b.HasOne("TicketShield.Domain.Entities.ShadowUser", "AssignedStaff")
+                        .WithMany()
+                        .HasForeignKey("AssignedStaffId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_support_requests_shadow_users_assigned_staff_id");
+
+                    b.HasOne("TicketShield.Domain.Entities.ShadowUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_support_requests_shadow_users_user_id");
+
+                    b.Navigation("AssignedStaff");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TicketShield.Domain.Entities.SupportRequestMessage", b =>
+                {
+                    b.HasOne("TicketShield.Domain.Entities.ShadowUser", "Sender")
+                        .WithMany()
+                        .HasForeignKey("SenderId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_support_request_messages_shadow_users_sender_id");
+
+                    b.HasOne("TicketShield.Domain.Entities.SupportRequest", "SupportRequest")
+                        .WithMany("Messages")
+                        .HasForeignKey("SupportRequestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_support_request_messages_support_requests_support_request_id");
+
+                    b.Navigation("Sender");
+
+                    b.Navigation("SupportRequest");
+                });
+
             modelBuilder.Entity("TicketShield.Domain.Entities.Ticket", b =>
                 {
                     b.HasOne("TicketShield.Domain.Entities.ShadowUser", "CurrentOwner")
@@ -1764,6 +2015,11 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("TicketShield.Domain.Entities.ShadowUser", b =>
                 {
                     b.Navigation("ResaleListings");
+                });
+
+            modelBuilder.Entity("TicketShield.Domain.Entities.SupportRequest", b =>
+                {
+                    b.Navigation("Messages");
                 });
 
             modelBuilder.Entity("TicketShield.Domain.Entities.Ticket", b =>

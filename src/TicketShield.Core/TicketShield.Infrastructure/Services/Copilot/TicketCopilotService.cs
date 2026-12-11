@@ -47,6 +47,7 @@ public class TicketCopilotService : ITicketCopilotService
            - Only claim seats are adjacent when `areSeatsAdjacent` is explicitly true (same zone, same row, consecutive seat numbers). Never claim adjacency from zone labels or consecutive numbers alone.
            - State both seat labels and the total price for the 2 tickets.
            - If `skippedLargeAllOrNothingBundles` is non-empty, briefly explain that those bundles require buying the whole larger bundle together and present any eligible alternative pair (or clearly say no eligible pair is available).
+        7. Support handoff safety: Never confirm order/payment status or promise refunds/unlocks yourself. For payment, locked ticket, missing email, or payout issues, give brief general guidance and direct the user to open a support request at /support.
         """;
 
     public static bool IsVietnameseInput(string? text)
@@ -520,10 +521,24 @@ public class TicketCopilotService : ITicketCopilotService
     {
         if (intent.DateQuestionOnly)
             return new CopilotChatResponse { Reply = intent.TodayReply };
+        var supportMatch = CopilotSupportIntent.TryMatch(sanitizedInput, intent.IsVietnamese);
+        if (supportMatch is { IsPureSupportIntent: true })
+        {
+            return new CopilotChatResponse
+            {
+                Reply = supportMatch.Reply,
+                SupportAction = supportMatch.Action,
+                ExecutedTools = ["SupportHandoff"]
+            };
+        }
         if (intent.NeedsSearch && intent.InvalidDate)
-            return new CopilotChatResponse { Reply = intent.InvalidDateReply, SuggestedTickets = [] };
+            return new CopilotChatResponse { Reply = intent.InvalidDateReply, SuggestedTickets = [], SupportAction = supportMatch?.Action };
         if (quick != null)
-            return await RunQuickSearchAsync(quick, intent, ct);
+        {
+            var quickRes = await RunQuickSearchAsync(quick, intent, ct);
+            if (supportMatch is not null) quickRes.SupportAction = supportMatch.Action;
+            return quickRes;
+        }
         Task<CopilotChatResponse> WithoutModelAsync() => needsContext
             ? Task.FromResult(new CopilotChatResponse { Reply = intent.IsVietnamese
                 ? "Bạn nhắc lại sự kiện hoặc hạng vé muốn tìm cùng với ngày diễn ra nhé."

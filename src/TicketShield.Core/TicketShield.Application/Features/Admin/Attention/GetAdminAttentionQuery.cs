@@ -121,6 +121,12 @@ public sealed class GetAdminAttentionQueryHandler : IRequestHandler<GetAdminAtte
             .CountAsync(r => r.Status == EmailDeliveryStatus.Failed || r.Status == EmailDeliveryStatus.Exhausted, ct);
         Add("failedEmails", failedEmailCount, 0m, null);
 
+        var openSupportCount = await _db.SupportRequests.AsNoTracking()
+            .CountAsync(r => r.Status == SupportRequestStatus.Open
+                          || r.Status == SupportRequestStatus.InProgress
+                          || r.Status == SupportRequestStatus.EscalatedToAdmin, ct);
+        Add("openSupportRequests", openSupportCount, 0m, null);
+
         return ApiResponse<AdminAttentionDto>.SuccessResponse(new AdminAttentionDto { Items = items }, "Admin attention items retrieved successfully.");
     }
 }
