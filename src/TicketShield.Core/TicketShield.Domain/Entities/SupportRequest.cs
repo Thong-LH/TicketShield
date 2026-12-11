@@ -249,7 +249,12 @@ public class SupportRequest : BaseEntity
         return CreateSystemMessage(customerId, $"Reopened by customer ({prev} -> Open, #{ReopenCount}/{MaxReopenCount}). Reason: {note}", now);
     }
 
-    public SupportRequestMessage RecordEmailResend(Guid staffId, string targetEmail, DateTimeOffset now)
+    public SupportRequestMessage RecordEmailResend(
+        Guid staffId,
+        string targetEmail,
+        DateTimeOffset now,
+        bool delivered = true,
+        string? errorMessage = null)
     {
         if (Status is SupportRequestStatus.Resolved or SupportRequestStatus.Closed)
         {
@@ -263,7 +268,10 @@ public class SupportRequest : BaseEntity
 
         EmailResendCount++;
         Touch(now);
-        return CreateSystemMessage(staffId, $"Staff resent email to {targetEmail} ({EmailResendCount}/{MaxEmailResendsPerRequest}).", now);
+        var content = delivered
+            ? $"Staff resent email to {targetEmail} ({EmailResendCount}/{MaxEmailResendsPerRequest}) — Delivered."
+            : $"Staff attempted to resend email to {targetEmail} ({EmailResendCount}/{MaxEmailResendsPerRequest}) — Failed, queued for automatic retry{(string.IsNullOrWhiteSpace(errorMessage) ? string.Empty : $": {errorMessage.Trim()}")}.";
+        return CreateSystemMessage(staffId, content, now);
     }
 
     public SupportRequestMessage LinkConvertedDispute(Guid staffId, Guid disputeId, string disputeCode, string reason, DateTimeOffset now)

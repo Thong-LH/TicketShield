@@ -62,6 +62,11 @@ public static class DependencyInjection
             client.Timeout = TimeSpan.FromSeconds(30);
         });
         services.AddScoped<IStorageService, Services.CloudinaryStorageService>();
+        services.AddHttpClient(Services.CloudinaryStorageService.SupportImageClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(10);
+            client.MaxResponseContentBufferSize = TicketShield.Application.Features.Disputes.DisputeEvidenceImages.MaxBytes;
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient<ISettlementClient, Services.HttpSettlementClient>(client =>
         {
             var baseUrl = configuration["Settlement:BaseUrl"] ?? "http://localhost:5005";

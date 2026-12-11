@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using TicketShield.Application.Common.Configurations;
 using TicketShield.Application.Common.Interfaces;
+using TicketShield.Application.Common.Models;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 
@@ -32,6 +33,16 @@ public class SmtpEmailService : IEmailService
 
     public async Task SendEmailAsync(string toEmail, string subject, string htmlBody, CancellationToken cancellationToken = default)
     {
+        await TrySendEmailAsync(toEmail, subject, htmlBody, persistFailureToOutbox: true, cancellationToken);
+    }
+
+    public async Task<EmailSendResult> TrySendEmailAsync(
+        string toEmail,
+        string subject,
+        string htmlBody,
+        bool persistFailureToOutbox = true,
+        CancellationToken cancellationToken = default)
+    {
         if (string.IsNullOrWhiteSpace(_settings.Host))
         {
             _logger.LogInformation("================== [CORE SMTP FALLBACK] ==================");
@@ -39,18 +50,25 @@ public class SmtpEmailService : IEmailService
             _logger.LogInformation("SUBJECT: {Subject}", subject);
             _logger.LogInformation("BODY:\n{HtmlBody}", htmlBody);
             _logger.LogInformation("==========================================================");
-            return;
+            return new EmailSendResult(true);
         }
 
         try
         {
             await _mailSender.SendAsync(toEmail, subject, htmlBody, cancellationToken);
             _logger.LogInformation("[SMTP] Sent email to {Email} via {Host}:{Port}", toEmail, _settings.Host, _settings.Port);
+            return new EmailSendResult(true);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[SMTP] Failed to send email to {Email}. Recording in outbox for automatic retry.", toEmail);
-            await PersistFailedDeliveryAsync(toEmail, subject, htmlBody, ex, cancellationToken);
+            _logger.LogWarning(ex, "[SMTP] Failed to send email to {Email}.", toEmail);
+            if (persistFailureToOutbox)
+            {
+                await PersistFailedDeliveryAsync(toEmail, subject, htmlBody, ex, cancellationToken);
+            }
+
+            var message = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
+            return new EmailSendResult(false, message.Length > 2000 ? message[..2000] : message);
         }
     }
 

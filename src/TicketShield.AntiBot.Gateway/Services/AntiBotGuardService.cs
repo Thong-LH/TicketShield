@@ -271,6 +271,10 @@ public class AntiBotGuardService(
         };
     }
 
+    /// <summary>
+    /// Minimal deterministic guard for hard DOM-tampering / automation invariants and same-device
+    /// multi-account Challenge. All other behavioral/network/GPU features are decided by ONNX v2.
+    /// </summary>
     public static AntiBotScoreResponse ApplyDeterministicIntegrityGuard(
         AntiBotScoreResponse score,
         BotRiskVectorV2 vector,
@@ -281,63 +285,21 @@ public class AntiBotGuardService(
 
         if (vector.PrototypeTampered >= 1.0f)
         {
-            bool severeTamper = vector.IsWebDriver >= 1.0f
-                || vector.VirtualGpuDetected >= 1.0f
-                || vector.DeviceAccountOverlap >= 3.0f
-                || vector.ConcurrentHold >= 3.0f
-                || vector.ActionIntervalStdDev < 15.0f;
-            floor = Math.Max(floor, severeTamper ? 0.88f : 0.65f);
+            floor = Math.Max(floor, vector.IsWebDriver >= 1.0f ? 0.85f : 0.65f);
             triggers.Add("prototype_tampered");
         }
 
         if (vector.IsWebDriver >= 1.0f)
         {
-            bool escalatedWebdriver = vector.DeviceAccountOverlap >= 3.0f
-                || vector.ConcurrentHold >= 2.0f
-                || vector.ActionIntervalStdDev < 15.0f
-                || vector.NetworkInconsistencyScore >= 0.5f
-                || (vector.TimeToCheckout >= 0.0f && vector.TimeToCheckout < 3.0f);
-            floor = Math.Max(floor, escalatedWebdriver ? 0.84f : 0.58f);
+            floor = Math.Max(floor, 0.58f);
             triggers.Add("webdriver_detected");
         }
 
-        if (vector.VirtualGpuDetected >= 1.0f)
+        // Same-device multi-account cluster: Challenge only (never hard-block shared PCs / families).
+        if (vector.DeviceAccountOverlap >= 3.0f && vector.ConcurrentHold >= 2.0f)
         {
-            bool escalatedVgpu = vector.DeviceAccountOverlap >= 3.0f
-                || vector.ConcurrentHold >= 2.0f
-                || vector.ActionIntervalStdDev < 15.0f
-                || vector.NetworkInconsistencyScore >= 0.5f;
-            floor = Math.Max(floor, escalatedVgpu ? 0.80f : 0.55f);
-            triggers.Add("virtual_gpu");
-        }
-
-        if (vector.NetworkInconsistencyScore >= 0.9f)
-        {
-            bool headlessOrMissingSdk = vector.ActionIntervalStdDev < 0.0f
-                || vector.IsWebDriver < 0.0f
-                || vector.TimeToCheckout < 0.0f
-                || vector.ConcurrentHold >= 2.0f
-                || vector.DeviceAccountOverlap >= 3.0f
-                || vector.BurstRate10s >= 4.0f;
-            floor = Math.Max(floor, headlessOrMissingSdk ? 0.86f : 0.62f);
-            triggers.Add("network_inconsistency");
-        }
-
-        if (vector.ConcurrentHold >= 4.0f
-            || vector.DeviceAccountOverlap >= 6.0f
-            || (vector.DeviceAccountOverlap >= 3.0f && vector.ConcurrentHold >= 2.0f))
-        {
-            bool heavyCluster = vector.ConcurrentHold >= 6.0f
-                || vector.DeviceAccountOverlap >= 10.0f
-                || (vector.ConcurrentHold >= 3.0f && vector.DeviceAccountOverlap >= 4.0f);
-            floor = Math.Max(floor, heavyCluster ? 0.82f : 0.55f);
+            floor = Math.Max(floor, 0.55f);
             triggers.Add("cluster_velocity");
-        }
-
-        if (vector.TimeToCheckout < 0.0f && vector.ActionIntervalStdDev < 0.0f)
-        {
-            floor = Math.Max(floor, 0.60f);
-            triggers.Add("missing_session_and_jitter");
         }
 
         if (floor <= score.RiskScore)

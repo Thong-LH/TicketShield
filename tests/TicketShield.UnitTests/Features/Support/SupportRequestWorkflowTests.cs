@@ -1,7 +1,13 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Moq.Protected;
+using System.Net;
+using System.Text.Json;
 using TicketShield.Application.Common.Interfaces;
+using TicketShield.Application.Common.Models;
+using TicketShield.Application.Features.Disputes.Queries.GetDisputeEvidenceFile;
 using TicketShield.Application.Features.Admin.Attention;
 using TicketShield.Application.Features.Support.Commands.CreateSupportRequest;
 using TicketShield.Application.Features.Support.Commands.CustomerSupportAction;
@@ -16,6 +22,7 @@ using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
 using TicketShield.Infrastructure.Persistence;
+using TicketShield.Infrastructure.Services;
 using TicketShield.Infrastructure.Services.Copilot;
 using Xunit;
 
@@ -246,10 +253,18 @@ public class SupportRequestWorkflowTests
 
         // Resend email max 3 times -> 4th fails
         var emailMock = new Mock<IEmailService>();
+        emailMock.Setup(e => e.TrySendEmailAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<bool>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TicketShield.Application.Common.Models.EmailSendResult(true));
         var resendHandler = new ResendSupportEmailCommandHandler(db, emailMock.Object, currentUser: new StubUser(staffId, "Moderator"));
         for (var i = 0; i < 3; i++)
         {
-            await resendHandler.Handle(new ResendSupportEmailCommand(req.Id), CancellationToken.None);
+            var resent = await resendHandler.Handle(new ResendSupportEmailCommand(req.Id), CancellationToken.None);
+            Assert.True(resent.Data!.Delivered);
         }
         await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             resendHandler.Handle(new ResendSupportEmailCommand(req.Id), CancellationToken.None));
@@ -293,29 +308,87 @@ public class SupportRequestWorkflowTests
         db.SupportRequests.Add(req);
         await db.SaveChangesAsync();
 
-        var emailMock = new Mock<IEmailService>();
-        var convertHandler = new ConvertSupportToDisputeCommandHandler(db, new StubUser(mod.Id, "Moderator", "m@test.com", "Mod"), emailMock.Object);
+        var moderator = new StubUser(mod.Id, "Moderator");
+        var folder = Directory.CreateTempSubdirectory("ticketshield-convert-");
+        try
+        {
+            var evidenceStore = new DisputeEvidenceFileStore(folder.FullName);
+            const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWioAAAAASUVORK5CYII=";
+            const string inlineImage = "data:image/png;base64," + png;
+            const string receipt = "https://res.cloudinary.com/demo/image/upload/v123/ticketshield/support-receipts/support-0123456789abcdef0123456789abcdef.png";
+            var bytes = Convert.FromBase64String(png);
+            var transport = new Mock<HttpMessageHandler>(MockBehavior.Strict);
+            transport.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
+                ItExpr.Is<HttpRequestMessage>(r => r.RequestUri!.AbsoluteUri == receipt), ItExpr.IsAny<CancellationToken>())
+                .ReturnsAsync(() => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(bytes) { Headers = { ContentType = new("image/png") } }
+                });
+            var clients = new Mock<IHttpClientFactory>();
+            clients.Setup(x => x.CreateClient(CloudinaryStorageService.SupportImageClientName))
+                .Returns(() => new HttpClient(transport.Object, disposeHandler: false));
+            var storage = new CloudinaryStorageService(new CloudinaryOptions { CloudName = "demo" },
+                clients.Object, NullLogger<CloudinaryStorageService>.Instance);
+            var convertHandler = new ConvertSupportToDisputeCommandHandler(db, storage, evidenceStore, moderator);
 
-        // Fails without buyer confirmation
-        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            convertHandler.Handle(new ConvertSupportToDisputeCommand(req.Id, "Urgent before T+24h"), CancellationToken.None));
+            req.AttachmentUrl = inlineImage;
+            var message = new SupportRequestMessage { SupportRequestId = req.Id, SenderId = buyer.Id,
+                SenderRole = "Customer", AttachmentUrl = "https://example.org/unknown.png" };
+            db.SupportRequestMessages.AddRange(message,
+                new SupportRequestMessage { SupportRequestId = req.Id, SenderId = mod.Id, SenderRole = "Moderator", AttachmentUrl = "staff-public" },
+                new SupportRequestMessage { SupportRequestId = req.Id, SenderId = mod.Id, SenderRole = "Moderator", IsInternal = true, AttachmentUrl = "staff-private" });
+            await db.SaveChangesAsync();
 
-        // Buyer confirms -> Moderator converts atomically
-        await new CustomerSupportActionCommandHandler(db, new StubUser(buyer.Id, "User"))
-            .Handle(new CustomerSupportActionCommand { RequestId = req.Id, Action = "ConfirmDisputeConvert" }, CancellationToken.None);
+            // Fails without buyer confirmation
+            await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+                convertHandler.Handle(new ConvertSupportToDisputeCommand(req.Id, "Urgent before T+24h"), CancellationToken.None));
 
-        var converted = (await convertHandler.Handle(new ConvertSupportToDisputeCommand(req.Id, "Buyer confirmed fake QR"), CancellationToken.None)).Data!;
+            // Buyer confirms -> Moderator converts atomically
+            await new CustomerSupportActionCommandHandler(db, new StubUser(buyer.Id, "User"))
+                .Handle(new CustomerSupportActionCommand { RequestId = req.Id, Action = "ConfirmDisputeConvert" }, CancellationToken.None);
 
-        var updatedEscrow = await db.EscrowTransactions.AsNoTracking().SingleAsync(e => e.Id == escrow.Id);
-        var dispute = await db.Disputes.AsNoTracking().SingleAsync(d => d.Id == converted.DisputeId);
-        var updatedReq = await db.SupportRequests.AsNoTracking().SingleAsync(r => r.Id == req.Id);
+            var command = new ConvertSupportToDisputeCommand(req.Id, "Buyer confirmed fake QR");
+            await Assert.ThrowsAsync<BusinessRuleViolationException>(() => convertHandler.Handle(command, CancellationToken.None));
+            Assert.Empty(folder.GetFiles());
+            Assert.False(await db.Disputes.AnyAsync());
+            Assert.False(await db.OutboxMessages.AnyAsync());
+            Assert.Equal(EscrowStatus.Locked, await db.EscrowTransactions.Select(e => e.Status).SingleAsync());
+            message.AttachmentUrl = JsonSerializer.Serialize(new[] { inlineImage, receipt });
+            await db.SaveChangesAsync();
 
-        Assert.Equal(EscrowStatus.Disputed, updatedEscrow.Status);
-        Assert.False(updatedEscrow.InSettlementBuffer);
-        Assert.True(dispute.OpenedOnBehalf);
-        Assert.Equal(mod.Id, dispute.OpenedByStaffId);
-        Assert.Equal(dispute.Id, updatedReq.RelatedDisputeId);
-        Assert.Equal(SupportResolutionCode.ConvertedToDispute, updatedReq.ResolutionCode);
+            var converted = (await convertHandler.Handle(command, CancellationToken.None)).Data!;
+
+            var updatedEscrow = await db.EscrowTransactions.AsNoTracking().SingleAsync(e => e.Id == escrow.Id);
+            var dispute = await db.Disputes.AsNoTracking().SingleAsync(d => d.Id == converted.DisputeId);
+            var updatedReq = await db.SupportRequests.AsNoTracking().SingleAsync(r => r.Id == req.Id);
+
+            Assert.Equal(EscrowStatus.Disputed, updatedEscrow.Status);
+            Assert.False(updatedEscrow.InSettlementBuffer);
+            Assert.True(dispute.OpenedOnBehalf);
+            Assert.Equal(mod.Id, dispute.OpenedByStaffId);
+            Assert.Equal(dispute.Id, updatedReq.RelatedDisputeId);
+            Assert.Equal(SupportResolutionCode.ConvertedToDispute, updatedReq.ResolutionCode);
+            await Assert.ThrowsAsync<BusinessRuleViolationException>(() => convertHandler.Handle(command, CancellationToken.None));
+            var harvest = await db.OutboxMessages.SingleAsync();
+            Assert.Equal(nameof(DisputeHarvestRequested), harvest.EventType);
+            Assert.Equal(dispute.Id, JsonSerializer.Deserialize<DisputeHarvestRequested>(harvest.Payload)!.DisputeId);
+            Assert.Null(harvest.ProcessedAt);
+            var evidence = await db.DisputeEvidences.AsNoTracking().Where(e => e.DisputeId == dispute.Id).ToListAsync();
+            Assert.Equal(2, evidence.Count);
+            var reader = new GetDisputeEvidenceFileQueryHandler(db, evidenceStore, moderator);
+            foreach (var image in evidence)
+            {
+                Assert.Equal(buyer.Id, image.UploaderId);
+                var file = await reader.Handle(new GetDisputeEvidenceFileQuery { DisputeId = dispute.Id, EvidenceId = image.Id }, CancellationToken.None);
+                Assert.Equal("image/png", file.ContentType);
+                Assert.Equal(bytes, file.Content);
+            }
+        }
+        finally
+        {
+            foreach (var file in folder.GetFiles()) file.Delete();
+            folder.Delete();
+        }
     }
 
     [Fact]
@@ -333,5 +406,138 @@ public class SupportRequestWorkflowTests
 
         var searchWithKeyword = CopilotSupportIntent.TryMatch("tim ve concert khong bi khoa", isVietnamese: true);
         Assert.True(searchWithKeyword is null || !searchWithKeyword.IsPureSupportIntent);
+    }
+
+    [Fact]
+    public async Task ForceUnlock_RejectsAmbiguousMultiSession_AndUnlocksExactRequestedSession()
+    {
+        await using var db = CreateMemoryDb();
+        var userId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+
+        db.ShadowUsers.AddRange(
+            new ShadowUser { Id = userId, Email = "u@test.com", FullName = "U", IsActive = true },
+            new ShadowUser { Id = staffId, Email = "mod@test.com", FullName = "Mod", Role = UserRole.Moderator, IsActive = true });
+        var req = new SupportRequest
+        {
+            Id = Guid.NewGuid(),
+            Code = "SUP-20261212-MULT",
+            UserId = userId,
+            Category = SupportRequestCategory.TicketLockedWhileListing,
+            Status = SupportRequestStatus.InProgress,
+            Subject = "Two stuck tickets",
+            Description = "Unlock TKT-B only"
+        };
+        db.SupportRequests.Add(req);
+        await db.SaveChangesAsync();
+
+        var verMock = new Mock<ITicketVerificationService>();
+        verMock.Setup(v => v.GetActiveSessions(userId.ToString("D"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new TicketShield.Application.Resale.ActiveVerificationSessionDto(
+                    "verif-a", "TKT-A", "Verified", null, null, null, null, null, null, null, null, null, null, null, DateTimeOffset.UtcNow.AddMinutes(-5)),
+                new TicketShield.Application.Resale.ActiveVerificationSessionDto(
+                    "verif-b", "TKT-B", "Verified", null, null, null, null, null, null, null, null, null, null, null, DateTimeOffset.UtcNow.AddMinutes(-2))
+            });
+
+        var handler = new ForceReleaseSupportVerificationCommandHandler(db, verMock.Object, new StubUser(staffId, "Moderator"));
+
+        // Must refuse when multiple active sessions exist and no explicit VerificationId is provided
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+            handler.Handle(new ForceReleaseSupportVerificationCommand(req.Id, null, "Unlock stuck ticket"), CancellationToken.None));
+        verMock.Verify(v => v.ForceCloseByStaffAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        // Must unlock exact requested session when specified
+        var res = await handler.Handle(new ForceReleaseSupportVerificationCommand(req.Id, "verif-b", "Unlock TKT-B"), CancellationToken.None);
+        Assert.Equal("verif-b", res.Data);
+        verMock.Verify(v => v.ForceCloseByStaffAsync("verif-b", staffId.ToString("D"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ResendSupportEmail_ReportsTrueSmtpOutcome_PreservesFailedStatusWithoutDuplicateRow()
+    {
+        await using var db = CreateMemoryDb();
+        var now = new DateTimeOffset(2026, 12, 12, 4, 0, 0, TimeSpan.Zero);
+        var clock = new MutableClock(now);
+        var userId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+
+        db.ShadowUsers.AddRange(
+            new ShadowUser { Id = userId, Email = "buyer@test.com", FullName = "Buyer", IsActive = true },
+            new ShadowUser { Id = staffId, Email = "mod@test.com", FullName = "Mod", Role = UserRole.Moderator, IsActive = true });
+
+        var record = new EmailDeliveryRecord
+        {
+            Id = Guid.NewGuid(),
+            RecipientEmail = "buyer@test.com",
+            Subject = "Ticket Confirmation",
+            HtmlBody = "<p>QR</p>",
+            Status = EmailDeliveryStatus.Exhausted,
+            AttemptCount = 5,
+            MaxAttempts = 5,
+            LastError = "Previous SMTP timeout",
+            CreatedAt = now.AddHours(-1),
+            UpdatedAt = now.AddMinutes(-10)
+        };
+        db.EmailDeliveryRecords.Add(record);
+
+        var req = new SupportRequest
+        {
+            Id = Guid.NewGuid(),
+            Code = "SUP-20261212-MAIL",
+            UserId = userId,
+            Category = SupportRequestCategory.EmailNotReceived,
+            Status = SupportRequestStatus.InProgress,
+            Subject = "No email",
+            Description = "Missing ticket email"
+        };
+        db.SupportRequests.Add(req);
+        await db.SaveChangesAsync();
+
+        var smtpSender = new Mock<ISmtpMailSender>();
+        smtpSender.Setup(s => s.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("SMTP 535 auth failed"));
+
+        var smtpOptions = Microsoft.Extensions.Options.Options.Create(new TicketShield.Application.Common.Configurations.SmtpSettings
+        {
+            Host = "smtp.test.local",
+            Port = 587
+        });
+        var smtpService = new TicketShield.Infrastructure.Services.SmtpEmailService(
+            smtpOptions,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<TicketShield.Infrastructure.Services.SmtpEmailService>.Instance,
+            scopeFactory: null,
+            clock: clock,
+            mailSender: smtpSender.Object);
+
+        var handler = new ResendSupportEmailCommandHandler(db, smtpService, currentUser: new StubUser(staffId, "Moderator"), clock: clock);
+
+        // 1. When SMTP fails: must NOT mark Sent, must NOT create duplicate record, must report QueuedForRetry
+        var failedRes = await handler.Handle(new ResendSupportEmailCommand(req.Id, record.Id), CancellationToken.None);
+        Assert.False(failedRes.Data!.Delivered);
+        Assert.True(failedRes.Data.QueuedForRetry);
+        Assert.Contains("SMTP 535", failedRes.Data.ErrorMessage);
+
+        var allRecords = await db.EmailDeliveryRecords.AsNoTracking().ToListAsync();
+        Assert.Single(allRecords);
+        Assert.Equal(EmailDeliveryStatus.Failed, allRecords[0].Status);
+        Assert.Equal(6, allRecords[0].AttemptCount);
+        Assert.NotNull(allRecords[0].NextRetryAt);
+        Assert.Contains("SMTP 535", allRecords[0].LastError);
+
+        // 2. When SMTP recovers: marks Sent and reports Delivered
+        smtpSender.Setup(s => s.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        var okRes = await handler.Handle(new ResendSupportEmailCommand(req.Id, record.Id), CancellationToken.None);
+        Assert.True(okRes.Data!.Delivered);
+        Assert.False(okRes.Data.QueuedForRetry);
+        Assert.Null(okRes.Data.ErrorMessage);
+
+        var updated = await db.EmailDeliveryRecords.AsNoTracking().SingleAsync();
+        Assert.Equal(EmailDeliveryStatus.Sent, updated.Status);
+        Assert.NotNull(updated.SentAt);
+        Assert.Null(updated.NextRetryAt);
+        Assert.Null(updated.LastError);
     }
 }

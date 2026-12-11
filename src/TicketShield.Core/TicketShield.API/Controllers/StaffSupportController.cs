@@ -78,7 +78,7 @@ public class StaffSupportController : ApiControllerBase
     public sealed record ResendEmailBody(Guid? EmailRecordId = null);
 
     [HttpPost("{id:guid}/actions/resend-email")]
-    [ProducesResponseType(typeof(ApiResponse<string>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<ResendSupportEmailResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> ResendEmail([FromRoute] Guid id, [FromBody] ResendEmailBody? body, CancellationToken ct)
     {
         var result = await Mediator.Send(new ResendSupportEmailCommand(id, body?.EmailRecordId), ct);

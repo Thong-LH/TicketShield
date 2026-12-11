@@ -2,6 +2,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
+using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
 
@@ -13,11 +14,11 @@ public sealed class ResendSupportEmailCommandHandler(
     IEmailTemplateService? emailTemplates = null,
     ICurrentUserService? currentUser = null,
     TimeProvider? clock = null)
-    : IRequestHandler<ResendSupportEmailCommand, ApiResponse<string>>
+    : IRequestHandler<ResendSupportEmailCommand, ApiResponse<ResendSupportEmailResponse>>
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
-    public async Task<ApiResponse<string>> Handle(ResendSupportEmailCommand request, CancellationToken cancellationToken)
+    public async Task<ApiResponse<ResendSupportEmailResponse>> Handle(ResendSupportEmailCommand request, CancellationToken cancellationToken)
     {
         var staffId = currentUser?.UserId ?? Guid.Empty;
         if (staffId == Guid.Empty) throw new UnauthorizedException("Staff sign-in required.");
@@ -94,21 +95,58 @@ public sealed class ResendSupportEmailCommandHandler(
             throw new BusinessRuleViolationException("No failed email record or issued ticket available to resend.");
         }
 
-        var audit = entity.RecordEmailResend(staffId, targetEmail, now);
-        db.SupportRequestMessages.Add(audit);
+        if (entity.Status is SupportRequestStatus.Resolved or SupportRequestStatus.Closed)
+        {
+            throw new BusinessRuleViolationException("Cannot resend email on a resolved or closed support request.");
+        }
 
-        await emailService.SendEmailAsync(targetEmail, subject, htmlBody, cancellationToken);
+        if (entity.EmailResendCount >= SupportRequest.MaxEmailResendsPerRequest)
+        {
+            throw new BusinessRuleViolationException($"Email resend limit ({SupportRequest.MaxEmailResendsPerRequest}) reached for this support request.");
+        }
+
+        var sendResult = await emailService.TrySendEmailAsync(
+            targetEmail,
+            subject,
+            htmlBody,
+            persistFailureToOutbox: emailRecord is null,
+            cancellationToken);
+
+        var audit = entity.RecordEmailResend(staffId, targetEmail, now, sendResult.Sent, sendResult.ErrorMessage);
+        db.SupportRequestMessages.Add(audit);
 
         if (emailRecord is not null)
         {
-            emailRecord.Status = EmailDeliveryStatus.Sent;
-            emailRecord.SentAt = now;
-            emailRecord.NextRetryAt = null;
-            emailRecord.LastError = null;
+            emailRecord.AttemptCount++;
             emailRecord.UpdatedAt = now;
+            if (sendResult.Sent)
+            {
+                emailRecord.Status = EmailDeliveryStatus.Sent;
+                emailRecord.SentAt = now;
+                emailRecord.NextRetryAt = null;
+                emailRecord.LastError = null;
+            }
+            else
+            {
+                emailRecord.Status = EmailDeliveryStatus.Failed;
+                emailRecord.MaxAttempts = Math.Max(emailRecord.MaxAttempts, emailRecord.AttemptCount + 1);
+                emailRecord.NextRetryAt = now.AddSeconds(30);
+                emailRecord.LastError = sendResult.ErrorMessage;
+            }
         }
 
         await db.SaveChangesAsync(cancellationToken);
-        return ApiResponse<string>.SuccessResponse(targetEmail, $"Email resent to {targetEmail}.");
+
+        var payload = new ResendSupportEmailResponse(
+            targetEmail,
+            Delivered: sendResult.Sent,
+            QueuedForRetry: !sendResult.Sent,
+            ErrorMessage: sendResult.ErrorMessage);
+
+        var message = sendResult.Sent
+            ? $"Email delivered to {targetEmail}."
+            : $"SMTP delivery failed for {targetEmail}; queued for automatic retry.";
+
+        return ApiResponse<ResendSupportEmailResponse>.SuccessResponse(payload, message);
     }
 }

@@ -326,33 +326,51 @@ public sealed class AntiBotGuardServiceTests
     }
 
     [Fact]
-    public async Task EvaluateCheckoutGuard_WhenRawApiSpoofWithNetworkAnomaly_NeverAllows()
+    public async Task EvaluateCheckoutGuard_WhenVirtualGpuOrMobileHuman_DefersToOnnxWithoutHardOverride()
     {
         _redisMock
             .Setup(r => r.MeasureTelemetryAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new RedisTelemetryResult(1.0f, 0.0f, 0.0f, 0.2, true));
+            .ReturnsAsync(new RedisTelemetryResult(2.0f, 2.0f, 1.0f, 0.2, true));
 
         _scoringMock
             .Setup(s => s.EvaluateV2(It.IsAny<BotRiskVectorV2>()))
-            .Returns(new AntiBotScoreResponse { Decision = AntiBotDecision.Allow.ToString(), RiskScore = 0.20f });
+            .Returns(new AntiBotScoreResponse { Decision = AntiBotDecision.Allow.ToString(), RiskScore = 0.18f });
 
-        var result = await _guardService.EvaluateCheckoutGuardAsync(new CheckoutTelemetryContext
+        // Corporate VDI / software GPU human using keyboard (low std_dev) with 2 tabs must NOT be hard-blocked by IntegrityGuard
+        var vdiResult = await _guardService.EvaluateCheckoutGuardAsync(new CheckoutTelemetryContext
         {
-            BuyerEmail = "raw_api@bot.vn",
+            BuyerEmail = "office_vdi@ticketshield.vn",
             ClientIp = "10.0.0.3",
-            DeviceFingerprint = "fp_raw_api",
-            IsWebDriver = -1.0f,
-            VirtualGpuDetected = -1.0f,
-            PrototypeTampered = -1.0f,
-            CanvasTampered = -1.0f,
-            ActionIntervalStdDev = -1.0f,
-            NetworkInconsistencyScore = 1.0f,
-            TimeToCheckout = 5.0f
+            DeviceFingerprint = "fp_vdi",
+            IsWebDriver = 0.0f,
+            VirtualGpuDetected = 1.0f,
+            PrototypeTampered = 0.0f,
+            CanvasTampered = 0.0f,
+            ActionIntervalStdDev = 10.0f,
+            NetworkInconsistencyScore = 0.0f,
+            TimeToCheckout = 9.0f
         });
 
-        Assert.NotEqual(AntiBotDecision.Allow, result.Decision);
-        Assert.Equal(AntiBotDecision.Block, result.Decision);
-        Assert.True(result.RiskScore >= 0.75f);
+        Assert.Equal(AntiBotDecision.Allow, vdiResult.Decision);
+        Assert.Equal(0.18f, vdiResult.RiskScore);
+
+        // Mobile client without JS jitter (-1) and clean network must also defer to ONNX without hard Challenge override
+        var mobileResult = await _guardService.EvaluateCheckoutGuardAsync(new CheckoutTelemetryContext
+        {
+            BuyerEmail = "mobile_user@ticketshield.vn",
+            ClientIp = "10.0.0.4",
+            DeviceFingerprint = "fp_mobile",
+            IsWebDriver = 0.0f,
+            VirtualGpuDetected = 0.0f,
+            PrototypeTampered = 0.0f,
+            CanvasTampered = 0.0f,
+            ActionIntervalStdDev = -1.0f,
+            NetworkInconsistencyScore = 0.0f,
+            TimeToCheckout = -1.0f
+        });
+
+        Assert.Equal(AntiBotDecision.Allow, mobileResult.Decision);
+        Assert.Equal(0.18f, mobileResult.RiskScore);
     }
 
     [Fact]

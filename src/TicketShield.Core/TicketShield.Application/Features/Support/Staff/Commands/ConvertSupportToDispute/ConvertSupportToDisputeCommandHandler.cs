@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
@@ -11,6 +12,8 @@ namespace TicketShield.Application.Features.Support.Staff.Commands.ConvertSuppor
 
 public sealed class ConvertSupportToDisputeCommandHandler(
     ITicketShieldDbContext db,
+    IStorageService supportStorage,
+    IDisputeEvidenceFileStore evidenceStore,
     ICurrentUserService? currentUser = null,
     IEmailService? emailService = null,
     TimeProvider? clock = null)
@@ -74,10 +77,24 @@ public sealed class ConvertSupportToDisputeCommandHandler(
         var disputeId = Guid.NewGuid();
         var disputeCode = $"DP-{disputeId.ToString("N")[..8].ToUpperInvariant()}";
 
-        // Atomic CAS (Locked -> Disputed) inside a single transaction to prevent racing with AutomaticSettlementWorker
-        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        var attachments = await db.SupportRequestMessages.AsNoTracking()
+            .Where(m => m.SupportRequestId == entity.Id && m.SenderId == entity.UserId
+                && m.SenderRole == "Customer" && !m.IsInternal && m.AttachmentUrl != null)
+            .Select(m => m.AttachmentUrl)
+            .ToListAsync(cancellationToken);
+        var images = attachments.Prepend(entity.AttachmentUrl).SelectMany(ParseAttachments).Distinct(StringComparer.Ordinal);
+        var savedKeys = new List<string>();
+        var committing = false;
         try
         {
+            // Do remote I/O before taking the escrow lock. Only private evidence keys enter the dispute.
+            foreach (var image in images)
+            {
+                var (content, extension) = await supportStorage.ReadSupportImageAsync(image, cancellationToken);
+                savedKeys.Add(await evidenceStore.SaveAsync(content, extension, cancellationToken));
+            }
+
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
             int frozen;
             if (db.Database.IsRelational())
             {
@@ -107,7 +124,6 @@ public sealed class ConvertSupportToDisputeCommandHandler(
 
             if (frozen == 0)
             {
-                await tx.RollbackAsync(cancellationToken);
                 throw new BusinessRuleViolationException("Protection window expired or settlement has already started; cannot convert to Dispute.");
             }
 
@@ -126,16 +142,38 @@ public sealed class ConvertSupportToDisputeCommandHandler(
                 UpdatedAt = now
             };
             db.Disputes.Add(dispute);
+            foreach (var key in savedKeys)
+            {
+                db.DisputeEvidences.Add(new DisputeEvidence
+                {
+                    DisputeId = disputeId,
+                    UploaderId = entity.UserId,
+                    FileUrl = key,
+                    Description = $"From support request {entity.Code}",
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+            }
+            db.OutboxMessages.Add(new OutboxMessage
+            {
+                EventType = nameof(DisputeHarvestRequested),
+                Payload = JsonSerializer.Serialize(new DisputeHarvestRequested { DisputeId = disputeId }),
+                CreatedAt = now,
+                UpdatedAt = now
+            });
 
             var audit = entity.LinkConvertedDispute(staffId, disputeId, disputeCode, request.Reason, now);
             db.SupportRequestMessages.Add(audit);
 
             await db.SaveChangesAsync(cancellationToken);
+            committing = true;
             await tx.CommitAsync(cancellationToken);
         }
-        catch
+        // If commit acknowledgement is lost the rows may already exist. Preserve their files in that case.
+        catch when (!committing)
         {
-            await tx.RollbackAsync(cancellationToken);
+            foreach (var key in savedKeys)
+                await evidenceStore.DeleteAsync(key, CancellationToken.None);
             throw;
         }
 
@@ -165,5 +203,21 @@ public sealed class ConvertSupportToDisputeCommandHandler(
         return ApiResponse<ConvertSupportToDisputeResponse>.SuccessResponse(
             new ConvertSupportToDisputeResponse(disputeId, disputeCode),
             $"Converted to Dispute {disputeCode}.");
+    }
+
+    private static IEnumerable<string> ParseAttachments(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return [];
+        var raw = value.Trim();
+        if (!raw.StartsWith('[')) return [raw];
+        try
+        {
+            var urls = JsonSerializer.Deserialize<string?[]>(raw) ?? [];
+            return urls.Where(url => !string.IsNullOrWhiteSpace(url)).Select(url => url!.Trim());
+        }
+        catch (JsonException)
+        {
+            throw new BusinessRuleViolationException("Invalid support image attachment list.");
+        }
     }
 }

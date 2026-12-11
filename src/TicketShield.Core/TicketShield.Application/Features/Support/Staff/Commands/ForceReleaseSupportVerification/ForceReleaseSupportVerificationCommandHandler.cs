@@ -66,6 +66,11 @@ public sealed class ForceReleaseSupportVerificationCommandHandler(
         if (string.IsNullOrWhiteSpace(targetVerificationId))
         {
             var sessions = await verificationService.GetActiveSessions(entity.UserId.ToString("D"), cancellationToken);
+            if (sessions.Count > 1)
+            {
+                throw new BusinessRuleViolationException(
+                    "Multiple active verification sessions found for this user. Please select the exact ticket to unlock.");
+            }
             targetVerificationId = sessions.FirstOrDefault()?.VerificationId;
         }
 
