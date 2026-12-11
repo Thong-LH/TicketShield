@@ -152,23 +152,30 @@ public sealed class OrderTransferCompleter
             escrow.Listing.ListingStatus = ListingStatus.Sold;
         }
 
-        // Release remaining listings in the bundle that were held but not purchased
+        // Release remaining listings in the bundle that were held by this escrow and not protected by another buyer
         if (escrow.BundleId.HasValue)
         {
             var transferredListingIds = listingsToTransfer.Select(l => l.Id).ToList();
             var remainingBundleListings = await _dbContext.ResaleListings
                 .Include(l => l.Event)
-                .Where(l => l.BundleId == escrow.BundleId && !transferredListingIds.Contains(l.Id))
+                .Where(l => l.BundleId == escrow.BundleId && !transferredListingIds.Contains(l.Id) && l.ListingStatus == ListingStatus.Transacting)
                 .ToListAsync(cancellationToken);
 
-            var cutoff = await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken);
-            foreach (var remaining in remainingBundleListings)
+            if (remainingBundleListings.Count > 0)
             {
-                if (remaining.ListingStatus == ListingStatus.Transacting)
+                var remainingIds = remainingBundleListings.Select(r => r.Id).ToList();
+                var protectedIds = await BundleHoldScope.GetProtectedListingIdsAsync(
+                    _dbContext, remainingIds, escrow.Id, now, cancellationToken);
+                var cutoff = await ResaleCutoff.GetAsync(_bufferSettings, cancellationToken);
+
+                foreach (var remaining in remainingBundleListings)
                 {
-                    var pastResaleCutoff = ResaleCutoff.IsPast(remaining.Event?.EventStartAt, cutoff, now);
-                    remaining.ListingStatus = pastResaleCutoff ? ListingStatus.Expired : ListingStatus.Verified;
-                    releasedSiblingListingIds.Add(remaining.Id);
+                    if (!protectedIds.Contains(remaining.Id))
+                    {
+                        var pastResaleCutoff = ResaleCutoff.IsPast(remaining.Event?.EventStartAt, cutoff, now);
+                        remaining.ListingStatus = pastResaleCutoff ? ListingStatus.Expired : ListingStatus.Verified;
+                        releasedSiblingListingIds.Add(remaining.Id);
+                    }
                 }
             }
         }

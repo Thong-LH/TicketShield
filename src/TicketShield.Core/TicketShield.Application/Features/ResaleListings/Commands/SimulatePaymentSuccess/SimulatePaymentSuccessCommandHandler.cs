@@ -25,15 +25,19 @@ public class SimulatePaymentSuccessCommandHandler : IRequestHandler<SimulatePaym
     {
         // FIX Lỗi 27: EscrowTransaction chỉ lưu ListingId của vé đại diện đầu tiên trong Combo.
         // Khi dev thử nghiệm bấm simulate cho vé con thứ 2/3/4, cần tìm theo BundleId.
+        var currentUserId = _currentUser?.UserId;
         var escrow = await _dbContext.EscrowTransactions
             .AsNoTracking()
             .Where(e => e.Status == EscrowStatus.Pending &&
                         (e.ListingId == request.ListingId
+                         || e.EscrowListings.Any(etl => etl.ListingId == request.ListingId)
                          || e.BundleId == _dbContext.ResaleListings
                              .Where(l => l.Id == request.ListingId)
                              .Select(l => (Guid?)l.BundleId)
                              .FirstOrDefault()))
-            .OrderByDescending(e => e.CreatedAt)
+            .OrderByDescending(e => currentUserId.HasValue && e.BuyerId == currentUserId.Value ? 1 : 0)
+            .ThenByDescending(e => (e.ListingId == request.ListingId || e.EscrowListings.Any(etl => etl.ListingId == request.ListingId)) ? 1 : 0)
+            .ThenByDescending(e => e.CreatedAt)
             .FirstOrDefaultAsync(cancellationToken);
 
         if (escrow == null || string.IsNullOrWhiteSpace(escrow.PaymentReference))

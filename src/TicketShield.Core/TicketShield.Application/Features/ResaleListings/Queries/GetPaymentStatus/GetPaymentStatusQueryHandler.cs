@@ -33,16 +33,18 @@ public sealed class GetPaymentStatusQueryHandler : IRequestHandler<GetPaymentSta
         var dto = await _dbContext.EscrowTransactions
             .AsNoTracking()
             .Where(e => (e.ListingId == request.ListingId
-                         || (_dbContext.ResaleListings
-                                 .Where(l => l.Id == request.ListingId && l.BundleId != null)
-                                 .Select(l => (Guid?)l.BundleId)
-                                 .FirstOrDefault()) != null
-                             && e.BundleId == _dbContext.ResaleListings
-                                 .Where(l => l.Id == request.ListingId)
-                                 .Select(l => (Guid?)l.BundleId)
-                                 .FirstOrDefault())
+                         || e.EscrowListings.Any(etl => etl.ListingId == request.ListingId)
+                         || ((_dbContext.ResaleListings
+                                  .Where(l => l.Id == request.ListingId && l.BundleId != null)
+                                  .Select(l => (Guid?)l.BundleId)
+                                  .FirstOrDefault()) != null
+                              && e.BundleId == _dbContext.ResaleListings
+                                  .Where(l => l.Id == request.ListingId)
+                                  .Select(l => (Guid?)l.BundleId)
+                                  .FirstOrDefault()))
                         && e.BuyerId == buyerId)
-            .OrderByDescending(e => e.CreatedAt)
+            .OrderByDescending(e => (e.ListingId == request.ListingId || e.EscrowListings.Any(etl => etl.ListingId == request.ListingId)) ? 1 : 0)
+            .ThenByDescending(e => e.CreatedAt)
             .Select(e => new GetPaymentStatusDto
             {
                 ListingId = e.ListingId,
@@ -69,7 +71,7 @@ public sealed class GetPaymentStatusQueryHandler : IRequestHandler<GetPaymentSta
             // Phân biệt 403 vs 404: kiểm tra listing có escrow của người khác không
             var hasOtherEscrow = await _dbContext.EscrowTransactions
                 .AsNoTracking()
-                .AnyAsync(e => e.ListingId == request.ListingId, cancellationToken);
+                .AnyAsync(e => e.ListingId == request.ListingId || e.EscrowListings.Any(etl => etl.ListingId == request.ListingId), cancellationToken);
 
             if (hasOtherEscrow)
             {

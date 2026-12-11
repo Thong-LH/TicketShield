@@ -441,12 +441,19 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
 
                 if (escrow.BundleId.HasValue)
                 {
+                    var transferredOrSelectedIds = listingsToTransfer.Select(l => l.Id).ToHashSet();
                     var otherBundleListings = await _dbContext.ResaleListings
-                        .Where(l => l.BundleId == escrow.BundleId && l.ListingStatus == ListingStatus.Transacting)
+                        .Where(l => l.BundleId == escrow.BundleId &&
+                                    !transferredOrSelectedIds.Contains(l.Id) &&
+                                    l.ListingStatus == ListingStatus.Transacting)
                         .ToListAsync(cancellationToken);
+                    var nowComp = DateTimeOffset.UtcNow;
                     foreach (var l in otherBundleListings)
                     {
-                        l.ListingStatus = ListingStatus.Verified;
+                        if (!await HeldByAnotherOrderAsync(escrow.Id, l.Id, nowComp, cancellationToken))
+                        {
+                            l.ListingStatus = ListingStatus.Verified;
+                        }
                     }
                 }
 

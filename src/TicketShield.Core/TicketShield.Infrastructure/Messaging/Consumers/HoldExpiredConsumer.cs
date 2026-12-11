@@ -44,63 +44,33 @@ public class HoldExpiredConsumer : IConsumer<IHoldExpiredEvent>
             escrow.Status = EscrowStatus.Expired;
             var now = DateTimeOffset.UtcNow;
             var cutoff = await ResaleCutoff.GetAsync(_bufferSettings, context.CancellationToken);
-            var listing = escrow.Listing;
-
-            var hasBlockingEscrow = await _dbContext.EscrowTransactions.AnyAsync(e =>
-                e.ListingId == listing.Id &&
-                e.Id != escrow.Id &&
-                (e.Status == EscrowStatus.TransferNeedsReview || e.Status == EscrowStatus.Locked),
-                context.CancellationToken);
-
-            var hasActiveHold = await _dbContext.EscrowTransactions.AnyAsync(e =>
-                e.ListingId == listing.Id &&
-                e.Id != escrow.Id &&
-                e.Status == EscrowStatus.Pending &&
-                e.UnlockAt.HasValue &&
-                e.UnlockAt.Value > now, context.CancellationToken);
-
-            if (listing.ListingStatus == ListingStatus.Transacting && !hasActiveHold && !hasBlockingEscrow)
+            var targetListingIds = await BundleHoldScope.ResolveEscrowListingIdsAsync(_dbContext, escrow, context.CancellationToken);
+            if (targetListingIds.Count > 0)
             {
-                // Enforce BR-L04 / Event deadline check
-                if (ResaleCutoff.IsPast(listing.Event?.EventStartAt, cutoff, now))
-                {
-                    listing.ListingStatus = ListingStatus.Expired;
-                    _logger.LogInformation("Listing {ListingId} marked EXPIRED due to event resale cutoff (EventStartAt - 2h).", listing.Id);
-                }
-                else
-                {
-                    listing.ListingStatus = ListingStatus.Verified;
-                    _logger.LogInformation("Listing {ListingId} reset to VERIFIED after 10-minute hold expired.", listing.Id);
-                }
-            }
-
-            // FIX Lỗi 19: Khôi phục toàn bộ vé con Combo bị bỏ quên về trạng thái đúng.
-            // Trước fix: chỉ vé đại diện (escrow.Listing) được reset, các vé con kẹt Transacting vĩnh viễn.
-            if (escrow.BundleId.HasValue)
-            {
-                var bundleChildListings = await _dbContext.ResaleListings
+                var targetListings = await _dbContext.ResaleListings
                     .Include(l => l.Event)
-                    .Where(l => l.BundleId == escrow.BundleId.Value && l.Id != escrow.ListingId)
+                    .Where(l => targetListingIds.Contains(l.Id) && l.ListingStatus == ListingStatus.Transacting)
                     .ToListAsync(context.CancellationToken);
 
-                var hasBlockingBundleEscrow = await _dbContext.EscrowTransactions.AnyAsync(e =>
-                    e.BundleId == escrow.BundleId.Value &&
-                    e.Id != escrow.Id &&
-                    (e.Status == EscrowStatus.TransferNeedsReview || e.Status == EscrowStatus.Locked),
-                    context.CancellationToken);
+                var protectedIds = await BundleHoldScope.GetProtectedListingIdsAsync(
+                    _dbContext, targetListingIds, escrow.Id, now, context.CancellationToken);
 
-                if (!hasBlockingBundleEscrow)
+                foreach (var targetListing in targetListings)
                 {
-                    foreach (var childListing in bundleChildListings)
+                    if (protectedIds.Contains(targetListing.Id))
                     {
-                        if (childListing.ListingStatus == ListingStatus.Transacting)
-                        {
-                            childListing.ListingStatus = ResaleCutoff.IsPast(childListing.Event?.EventStartAt, cutoff, now)
-                                ? ListingStatus.Expired
-                                : ListingStatus.Verified;
-                            _logger.LogInformation("Bundle child Listing {ListingId} (BundleId: {BundleId}) reset to {Status} after 10-minute hold expired.",
-                                childListing.Id, escrow.BundleId.Value, childListing.ListingStatus);
-                        }
+                        continue;
+                    }
+
+                    if (ResaleCutoff.IsPast(targetListing.Event?.EventStartAt, cutoff, now))
+                    {
+                        targetListing.ListingStatus = ListingStatus.Expired;
+                        _logger.LogInformation("Listing {ListingId} marked EXPIRED due to event resale cutoff (EventStartAt - 2h).", targetListing.Id);
+                    }
+                    else
+                    {
+                        targetListing.ListingStatus = ListingStatus.Verified;
+                        _logger.LogInformation("Listing {ListingId} reset to VERIFIED after 10-minute hold expired.", targetListing.Id);
                     }
                 }
             }

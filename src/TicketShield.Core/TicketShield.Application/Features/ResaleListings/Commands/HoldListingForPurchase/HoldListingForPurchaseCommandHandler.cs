@@ -404,6 +404,11 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
 
             var effectiveBundleTotal = bundleListings.Count;
 
+            var now = DateTimeOffset.UtcNow;
+            var allBundleIds = bundleListings.Select(l => l.Id).ToList();
+            var otherBuyerHeldIds = await BundleHoldScope.GetOtherBuyerHeldListingIdsAsync(
+                _dbContext, allBundleIds, buyerId, now, cancellationToken);
+
             // 2.1 Determine selected listings to hold
             List<ResaleListing> selectedListings;
 
@@ -437,9 +442,9 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                     if (request.BuyAsBundle == true)
                     {
                         selectedListings = bundleListings
-                            .Where(l => l.ListingStatus != ListingStatus.Sold &&
-                                        l.ListingStatus != ListingStatus.Cancelled &&
-                                        l.ListingStatus != ListingStatus.Expired)
+                            .Where(l => (l.ListingStatus == ListingStatus.Verified ||
+                                         (l.ListingStatus == ListingStatus.Transacting && !otherBuyerHeldIds.Contains(l.Id))) &&
+                                        !otherBuyerHeldIds.Contains(l.Id))
                             .ToList();
 
                         if (selectedListings.Count == 0)
@@ -478,24 +483,25 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             }
 
             // 3. Per-listing validation
-            var now = DateTimeOffset.UtcNow;
-
-            // Holding any subset of a flexible bundle temporarily locks the
-            // complete bundle. The escrow is only linked to the tickets the
-            // buyer selected, so checking a child listing alone would allow a
-            // second buyer to create a competing checkout for an unselected
-            // sibling while the first payment is still pending.
-            var otherActiveBundleHold = await _dbContext.EscrowTransactions
-                .AnyAsync(e => e.BundleId == bundleId &&
-                               e.Status == EscrowStatus.Pending &&
-                               e.UnlockAt.HasValue &&
-                               e.UnlockAt.Value > now &&
-                               e.BuyerId != buyerId,
-                    cancellationToken);
-            if (otherActiveBundleHold)
+            if (anchorListing.IsBundleAllOrNothing)
+            {
+                var otherActiveBundleHold = await _dbContext.EscrowTransactions
+                    .AnyAsync(e => e.BundleId == bundleId &&
+                                   e.Status == EscrowStatus.Pending &&
+                                   e.UnlockAt.HasValue &&
+                                   e.UnlockAt.Value > now &&
+                                   e.BuyerId != buyerId,
+                        cancellationToken);
+                if (otherActiveBundleHold)
+                {
+                    throw new BusinessRuleViolationException(
+                        "This ticket bundle is currently reserved by another buyer. Please try again later.");
+                }
+            }
+            else if (selectedListingIds.Any(id => otherBuyerHeldIds.Contains(id)))
             {
                 throw new BusinessRuleViolationException(
-                    "This ticket bundle is currently reserved by another buyer. Please try again later.");
+                    "One or more selected tickets in this bundle are currently reserved by another buyer. Please select different tickets.");
             }
 
             if (bundleListings.Any(l => l.SellerId == buyerId))
@@ -540,8 +546,8 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
 
                 if (listing.ListingStatus == ListingStatus.Transacting)
                 {
-                    var otherHold = listing.EscrowTransactions
-                        .Any(e => e.Status == EscrowStatus.Pending && e.UnlockAt.HasValue && e.UnlockAt.Value > now && e.BuyerId != buyerId);
+                    var otherHold = otherBuyerHeldIds.Contains(listing.Id) ||
+                                    listing.EscrowTransactions.Any(e => e.Status == EscrowStatus.Pending && e.UnlockAt.HasValue && e.UnlockAt.Value > now && e.BuyerId != buyerId);
                     if (otherHold)
                     {
                         throw new BusinessRuleViolationException("This ticket bundle is currently reserved by another buyer. Please try again later.");
@@ -603,12 +609,15 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 listing.ListingStatus = ListingStatus.Transacting;
             }
 
-            // Đồng thời tạm khóa các vé còn lại trong bundle đang Verified sang Transacting để tránh tranh chấp khi checkout
-            foreach (var listing in bundleListings.Where(l => !selectedListings.Any(s => s.Id == l.Id)))
+            // Gói bán buôn (AllOrNothing) khóa toàn bộ vé còn Verified; gói bán lẻ giữ chỗ song song chỉ khóa đúng vé đã chọn
+            if (anchorListing.IsBundleAllOrNothing)
             {
-                if (listing.ListingStatus == ListingStatus.Verified)
+                foreach (var listing in bundleListings.Where(l => !selectedListings.Any(s => s.Id == l.Id)))
                 {
-                    listing.ListingStatus = ListingStatus.Transacting;
+                    if (listing.ListingStatus == ListingStatus.Verified)
+                    {
+                        listing.ListingStatus = ListingStatus.Transacting;
+                    }
                 }
             }
 
@@ -652,6 +661,7 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                     }
                 }
 
+                escrow.ListingId = selectedListings[0].Id;
                 escrow.OriginalTicketPrice = totalOriginalPrice;
                 escrow.BuyerFee = totalBuyerFee;
                 escrow.SellerFee = totalSellerFee;
@@ -665,6 +675,24 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 var oldEscrowListings = await _dbContext.EscrowTransactionListings
                     .Where(etl => etl.EscrowId == escrow.Id)
                     .ToListAsync(cancellationToken);
+
+                // Với gói bán lẻ, nếu cùng buyer đổi tập vé đang giữ thì trả các vé cũ bị bỏ chọn về Verified
+                if (!anchorListing.IsBundleAllOrNothing)
+                {
+                    var selectedSet = selectedListingIds.ToHashSet();
+                    var removedPrevIds = oldEscrowListings.Select(x => x.ListingId)
+                        .Where(id => !selectedSet.Contains(id) && !otherBuyerHeldIds.Contains(id))
+                        .ToList();
+                    foreach (var removedId in removedPrevIds)
+                    {
+                        var removedListing = bundleListings.FirstOrDefault(l => l.Id == removedId);
+                        if (removedListing != null && removedListing.ListingStatus == ListingStatus.Transacting)
+                        {
+                            removedListing.ListingStatus = ListingStatus.Verified;
+                        }
+                    }
+                }
+
                 _dbContext.EscrowTransactionListings.RemoveRange(oldEscrowListings);
 
                 foreach (var selected in selectedListings)
