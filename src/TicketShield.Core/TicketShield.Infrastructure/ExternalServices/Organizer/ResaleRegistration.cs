@@ -15,6 +15,10 @@ public static class ResaleRegistration
     public static bool AddCoreResale(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
         var options = configuration.GetSection("OrganizerGrpc").Get<OrganizerConnectionOptions>() ?? new();
+        if (configuration.GetValue<int?>("Resale:AbandonedVerificationMinutes") is int abandonedMinutes && abandonedMinutes > 0)
+        {
+            options.AbandonedVerificationMinutes = abandonedMinutes;
+        }
         if (!options.Enabled)
         {
             return false;

@@ -117,6 +117,10 @@ public sealed class GetAdminAttentionQueryHandler : IRequestHandler<GetAdminAtte
             .ToListAsync(ct);
         Add("missingPayoutAccount", noAccount.Count, noAccount.Sum(), null);
 
+        var failedEmailCount = await _db.EmailDeliveryRecords.AsNoTracking()
+            .CountAsync(r => r.Status == EmailDeliveryStatus.Failed || r.Status == EmailDeliveryStatus.Exhausted, ct);
+        Add("failedEmails", failedEmailCount, 0m, null);
+
         return ApiResponse<AdminAttentionDto>.SuccessResponse(new AdminAttentionDto { Items = items }, "Admin attention items retrieved successfully.");
     }
 }

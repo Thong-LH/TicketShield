@@ -917,7 +917,7 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
         {
             var buyerName = escrow.RecipientName ?? escrow.Buyer?.FullName ?? "Buyer";
             var buyerEmail = escrow.RecipientEmail ?? escrow.Buyer?.Email ?? "buyer@ticketshield.vn";
-            var buyerPhone = escrow.Buyer?.PhoneNumber;
+            var buyerPhone = !string.IsNullOrWhiteSpace(escrow.RecipientPhone) ? escrow.RecipientPhone : escrow.Buyer?.PhoneNumber;
 
             var transferResponse = await _ticketVerificationService.TransferOwnershipByListingId(
                 listing.Id,

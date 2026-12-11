@@ -234,6 +234,7 @@ public class GetMyPurchasedTicketsQueryHandler : IRequestHandler<GetMyPurchasedT
                 EscrowUnlockAt = e.Status == EscrowStatus.Locked ? e.UnlockAt : null,
                 RecipientName = e.RecipientName ?? e.Buyer?.FullName ?? "Buyer",
                 RecipientEmail = e.RecipientEmail ?? e.Buyer?.Email ?? "",
+                RecipientPhone = !string.IsNullOrWhiteSpace(e.RecipientPhone) ? e.RecipientPhone : e.Buyer?.PhoneNumber,
                 QrCodeData = primaryQrPayload,
                 QrCodeImageUrl = BuildQrImageUrl(primaryQrPayload),
                 PurchasedAt = e.CreatedAt,

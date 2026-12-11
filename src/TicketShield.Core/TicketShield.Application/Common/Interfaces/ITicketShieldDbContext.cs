@@ -23,6 +23,7 @@ public interface ITicketShieldDbContext
     DbSet<CoreResaleRow> CoreResaleRecords { get; }
     DbSet<ShadowUser> ShadowUsers { get; }
     DbSet<IncomingTransfer> IncomingTransfers { get; }
+    DbSet<EmailDeliveryRecord> EmailDeliveryRecords { get; }
 
     DatabaseFacade Database { get; }
 

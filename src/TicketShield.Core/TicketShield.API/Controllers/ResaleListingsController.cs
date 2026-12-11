@@ -224,6 +224,7 @@ public class ResaleListingsController(
             RecipientName = request?.RecipientName,
             RecipientEmail = request?.RecipientEmail,
             RecipientIdCard = request?.RecipientIdCard,
+            RecipientPhone = request?.RecipientPhone,
             BuyAsBundle = request?.BuyAsBundle,
             SelectedListingIds = request?.SelectedListingIds
         };

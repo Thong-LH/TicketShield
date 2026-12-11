@@ -28,6 +28,7 @@ public class EscrowTransaction : BaseEntity
     public string? RecipientName { get; set; }
     public string? RecipientEmail { get; set; }
     public string? RecipientIdCard { get; set; }
+    public string? RecipientPhone { get; set; }
     public bool InSettlementBuffer { get; set; }
     public bool DisputeWaived { get; set; }
     public DateTimeOffset? DisputeWaivedAt { get; set; }

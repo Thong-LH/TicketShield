@@ -91,6 +91,12 @@ public class TicketVerificationService : ITicketVerificationService
     /// <summary>How long a new operation belongs to the request that started it: up to three organizer calls.</summary>
     private TimeSpan InFlightGrace => TimeSpan.FromSeconds(Math.Max(30, _options.DeadlineSeconds * 3));
 
+    private static string DeterministicUuid(string seed)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(seed))[..16];
+        return new Guid(bytes).ToString("D");
+    }
+
     private static string SessionKey(string id) => "session:" + id;
 
     private static string OpKey(string actor, string kind, string id) => $"op:{actor}:{kind}:{id}";
@@ -239,6 +245,14 @@ public class TicketVerificationService : ITicketVerificationService
 
     private async Task<decimal> LoadEventMarkup(Guid eventId, CancellationToken ct)
     {
+        if (!_db.Database.IsRelational())
+        {
+            return await _db.Events.AsNoTracking()
+                .Where(e => e.Id == eventId)
+                .Select(e => e.MaxResaleMarkupPercentage)
+                .FirstOrDefaultAsync(ct);
+        }
+
         return await _db.Database
             .SqlQuery<decimal>($@"
                 SELECT COALESCE(max_resale_markup_percentage, 0) AS ""Value""
@@ -1110,6 +1124,88 @@ public class TicketVerificationService : ITicketVerificationService
         return op.State == "Succeeded" ? Result(session) : await Release(session, op, ct);
     }
 
+    public async Task<IReadOnlyList<ActiveVerificationSessionDto>> GetActiveSessions(string seller, CancellationToken ct)
+    {
+        ValidateUuid(seller);
+        var rows = await _db.CoreResaleRecords.AsNoTracking()
+            .Where(x => x.Id.StartsWith("session:"))
+            .ToListAsync(ct);
+
+        var openSessions = rows
+            .Select(r => JsonSerializer.Deserialize<CoreSession>(r.Json))
+            .Where(s => s is not null
+                     && s.Seller == seller
+                     && s.State is "OtpReady" or "ConfirmPending" or "Verified" or "PublishPending")
+            .OrderByDescending(s => s!.UpdatedAt)
+            .ToList();
+
+        var results = new List<ActiveVerificationSessionDto>(openSessions.Count);
+        foreach (var session in openSessions)
+        {
+            var enriched = await ResultAsync(session!, ct);
+            results.Add(new ActiveVerificationSessionDto(
+                VerificationId: session!.Id,
+                TicketCode: session.TicketCode,
+                State: enriched.Status,
+                OrganizerId: session.OrganizerId,
+                OriginalPrice: enriched.OriginalPrice,
+                PriceCeiling: enriched.PriceCeiling,
+                MarkupPercent: enriched.MarkupPercent,
+                EventName: enriched.EventName,
+                EventVenue: enriched.EventVenue,
+                EventStartAt: enriched.EventStartAt,
+                TierName: enriched.TierName,
+                SeatZone: enriched.SeatZone,
+                OrganizerName: enriched.OrganizerName,
+                ExpiresAt: enriched.ExpiresAt,
+                UpdatedAt: session.UpdatedAt));
+        }
+
+        return results;
+    }
+
+    public async Task ForceCloseByStaffAsync(string verificationId, string staffId, CancellationToken ct)
+    {
+        ValidateUuid(verificationId);
+        var session = await Read<CoreSession>(SessionKey(verificationId), ct)
+            ?? throw Error("VERIFICATION_NOT_FOUND", 404);
+
+        if (session.State is "Closed" or "Rejected")
+        {
+            return;
+        }
+
+        if (session.State == "Published")
+        {
+            throw Error("VERIFICATION_ALREADY_PUBLISHED", 409);
+        }
+
+        if (session.State == "PublishPending" || session.PendingOperationId is not null)
+        {
+            await Transaction(async () =>
+            {
+                var fresh = await Read<CoreSession>(SessionKey(verificationId), ct)
+                    ?? throw Error("VERIFICATION_NOT_FOUND", 404);
+                if (fresh.PendingOperationId is not null && await Read<CoreOperation>(fresh.PendingOperationId, ct) is { } old)
+                {
+                    old.State = "Superseded";
+                    await Put(fresh.PendingOperationId, old, ct);
+                }
+
+                fresh.PendingOperationId = null;
+                if (fresh.State == "PublishPending")
+                {
+                    fresh.State = "Verified";
+                }
+                fresh.UpdatedAt = _clock.GetUtcNow();
+                await Put(SessionKey(fresh.Id), fresh, ct);
+                return true;
+            }, ct, verificationId);
+        }
+
+        await Close(session.Seller, verificationId, DeterministicUuid($"staff-close:{staffId}:{verificationId}"), ct);
+    }
+
     public async Task<VerificationResult> Cancel(string seller, string id, string key, CancellationToken ct)
     {
         var (s, op) = await Begin(seller, key, "Cancel", id, new { }, null, ct);
@@ -1281,6 +1377,42 @@ public class TicketVerificationService : ITicketVerificationService
             catch (Exception) when (!ct.IsCancellationRequested)
             {
                 // Reconciliation logs retained in durable state without leaking secrets
+            }
+        }
+
+        // Release organizer locks left dangling when sellers abandon verification before publishing.
+        var abandonedCutoff = now.AddMinutes(-Math.Max(1, _options.AbandonedVerificationMinutes));
+        var sessionRows = await _db.CoreResaleRecords.AsNoTracking()
+            .Where(x => x.Id.StartsWith("session:"))
+            .ToListAsync(ct);
+
+        foreach (var row in sessionRows)
+        {
+            CoreSession? s;
+            try
+            {
+                s = JsonSerializer.Deserialize<CoreSession>(row.Json);
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (s is null
+                || s.PendingOperationId is not null
+                || s.State is not ("Verified" or "OtpReady")
+                || s.UpdatedAt > abandonedCutoff)
+            {
+                continue;
+            }
+
+            try
+            {
+                await Close(s.Seller, s.Id, DeterministicUuid("auto-release:" + s.Id), ct);
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                // Next sweep retries if organizer was unreachable.
             }
         }
     }

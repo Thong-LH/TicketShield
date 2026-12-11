@@ -10,6 +10,7 @@ public class HoldListingForPurchaseCommand : IRequest<ApiResponse<HoldListingFor
     public string? RecipientName { get; set; }
     public string? RecipientEmail { get; set; }
     public string? RecipientIdCard { get; set; }
+    public string? RecipientPhone { get; set; }
     public bool? BuyAsBundle { get; set; }
     public List<Guid>? SelectedListingIds { get; set; }
 
@@ -22,13 +23,15 @@ public class HoldListingForPurchaseCommand : IRequest<ApiResponse<HoldListingFor
         string? recipientEmail = null,
         string? recipientIdCard = null,
         bool? buyAsBundle = null,
-        List<Guid>? selectedListingIds = null)
+        List<Guid>? selectedListingIds = null,
+        string? recipientPhone = null)
     {
         ListingId = listingId;
         PrivateAccessToken = privateAccessToken;
         RecipientName = recipientName;
         RecipientEmail = recipientEmail;
         RecipientIdCard = recipientIdCard;
+        RecipientPhone = recipientPhone;
         BuyAsBundle = buyAsBundle;
         SelectedListingIds = selectedListingIds;
     }

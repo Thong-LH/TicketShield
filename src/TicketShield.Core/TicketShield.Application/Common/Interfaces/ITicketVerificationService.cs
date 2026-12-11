@@ -103,4 +103,17 @@ public interface ITicketVerificationService
         string buyerName,
         string? buyerPhone,
         CancellationToken ct);
+
+    /// <summary>Lists in-progress verification sessions owned by the current seller for client recovery.</summary>
+    Task<IReadOnlyList<TicketShield.Application.Resale.ActiveVerificationSessionDto>> GetActiveSessions(
+        string seller,
+        CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<TicketShield.Application.Resale.ActiveVerificationSessionDto>>(
+            Array.Empty<TicketShield.Application.Resale.ActiveVerificationSessionDto>());
+
+    /// <summary>Force-closes a stuck verification session by support staff so organizer locks are released.</summary>
+    Task ForceCloseByStaffAsync(
+        string verificationId,
+        string staffId,
+        CancellationToken ct) => Task.CompletedTask;
 }

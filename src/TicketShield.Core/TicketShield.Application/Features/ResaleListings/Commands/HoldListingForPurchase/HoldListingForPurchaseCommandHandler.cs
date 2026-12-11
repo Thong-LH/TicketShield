@@ -210,9 +210,7 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 {
                     unlockAt = escrow.UnlockAt!.Value;
                 }
-                if (!string.IsNullOrWhiteSpace(request.RecipientName)) escrow.RecipientName = request.RecipientName;
-                if (!string.IsNullOrWhiteSpace(request.RecipientEmail)) escrow.RecipientEmail = request.RecipientEmail;
-                if (!string.IsNullOrWhiteSpace(request.RecipientIdCard)) escrow.RecipientIdCard = request.RecipientIdCard;
+                ApplyRecipientOnRenewal(escrow, request, buyer);
             }
             else
             {
@@ -232,9 +230,10 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                     PaymentReference = paymentReference,
                     Status = EscrowStatus.Pending,
                     UnlockAt = unlockAt,
-                    RecipientName = !string.IsNullOrWhiteSpace(request.RecipientName) ? request.RecipientName : buyer.FullName,
-                    RecipientEmail = !string.IsNullOrWhiteSpace(request.RecipientEmail) ? request.RecipientEmail : buyer.Email,
-                    RecipientIdCard = request.RecipientIdCard
+                    RecipientName = ResolveRecipientValue(request.RecipientName, buyer.FullName),
+                    RecipientEmail = ResolveRecipientValue(request.RecipientEmail, buyer.Email),
+                    RecipientIdCard = NullIfBlank(request.RecipientIdCard),
+                    RecipientPhone = ResolveRecipientValue(request.RecipientPhone, buyer.PhoneNumber)
                 };
                 _dbContext.EscrowTransactions.Add(escrow);
                 _dbContext.EscrowTransactionListings.Add(new EscrowTransactionListing
@@ -643,9 +642,7 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 escrow.SellerFee = totalSellerFee;
                 escrow.TotalBuyerPaid = totalBuyerPaid;
                 escrow.NetSellerPayout = totalNetSellerPayout;
-                if (!string.IsNullOrWhiteSpace(request.RecipientName)) escrow.RecipientName = request.RecipientName;
-                if (!string.IsNullOrWhiteSpace(request.RecipientEmail)) escrow.RecipientEmail = request.RecipientEmail;
-                if (!string.IsNullOrWhiteSpace(request.RecipientIdCard)) escrow.RecipientIdCard = request.RecipientIdCard;
+                ApplyRecipientOnRenewal(escrow, request, buyer);
                 paymentReference = escrow.PaymentReference!;
 
                 var oldEscrowListings = await _dbContext.EscrowTransactionListings
@@ -701,9 +698,10 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                     PaymentReference = paymentReference,
                     Status = EscrowStatus.Pending,
                     UnlockAt = unlockAt,
-                    RecipientName = !string.IsNullOrWhiteSpace(request.RecipientName) ? request.RecipientName : buyer.FullName,
-                    RecipientEmail = !string.IsNullOrWhiteSpace(request.RecipientEmail) ? request.RecipientEmail : buyer.Email,
-                    RecipientIdCard = request.RecipientIdCard
+                    RecipientName = ResolveRecipientValue(request.RecipientName, buyer.FullName),
+                    RecipientEmail = ResolveRecipientValue(request.RecipientEmail, buyer.Email),
+                    RecipientIdCard = NullIfBlank(request.RecipientIdCard),
+                    RecipientPhone = ResolveRecipientValue(request.RecipientPhone, buyer.PhoneNumber)
                 };
                 await _dbContext.EscrowTransactions.AddAsync(escrow, cancellationToken);
 
@@ -806,5 +804,26 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             await _dbContext.SaveChangesAsync(cancellationToken);
         }
     }
+
+    private static void ApplyRecipientOnRenewal(EscrowTransaction escrow, HoldListingForPurchaseCommand request, ShadowUser buyer)
+    {
+        if (!string.IsNullOrWhiteSpace(request.RecipientName)) escrow.RecipientName = request.RecipientName.Trim();
+        if (!string.IsNullOrWhiteSpace(request.RecipientEmail)) escrow.RecipientEmail = request.RecipientEmail.Trim();
+        if (!string.IsNullOrWhiteSpace(request.RecipientIdCard)) escrow.RecipientIdCard = request.RecipientIdCard.Trim();
+        if (!string.IsNullOrWhiteSpace(request.RecipientPhone))
+        {
+            escrow.RecipientPhone = request.RecipientPhone.Trim();
+        }
+        else if (string.IsNullOrWhiteSpace(escrow.RecipientPhone))
+        {
+            escrow.RecipientPhone = NullIfBlank(buyer.PhoneNumber);
+        }
+    }
+
+    private static string? ResolveRecipientValue(string? requested, string? fallback)
+        => NullIfBlank(requested) ?? NullIfBlank(fallback);
+
+    private static string? NullIfBlank(string? value)
+        => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }
 

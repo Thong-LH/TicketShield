@@ -24,6 +24,9 @@ public class AdminTransactionDto
     public string BuyerName { get; set; } = string.Empty;
     public string BuyerEmail { get; set; } = string.Empty;
     public string? BuyerPhone { get; set; }
+    public string? RecipientName { get; set; }
+    public string? RecipientEmail { get; set; }
+    public string? RecipientPhone { get; set; }
 
     public Guid SellerId { get; set; }
     public string SellerName { get; set; } = string.Empty;

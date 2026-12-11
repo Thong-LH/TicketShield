@@ -31,6 +31,7 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
     public DbSet<CoreResaleRow> CoreResaleRecords => Set<CoreResaleRow>();
     public DbSet<ShadowUser> ShadowUsers => Set<ShadowUser>();
     public DbSet<IncomingTransfer> IncomingTransfers => Set<IncomingTransfer>();
+    public DbSet<EmailDeliveryRecord> EmailDeliveryRecords => Set<EmailDeliveryRecord>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -180,6 +181,7 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
             entity.Property(e => e.NetSellerPayout).HasPrecision(15, 2);
             entity.Property(e => e.Status).HasConversion<string>();
             entity.Property(e => e.NewTicketCode).HasMaxLength(255);
+            entity.Property(e => e.RecipientPhone).HasMaxLength(50);
             entity.Property(e => e.TransferReviewNote).HasMaxLength(1000);
 
             entity.HasOne(e => e.Listing)
@@ -382,6 +384,17 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
                 .WithMany()
                 .HasForeignKey(e => e.EscrowId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<EmailDeliveryRecord>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.RecipientEmail).HasMaxLength(320).IsRequired();
+            entity.Property(e => e.Subject).HasMaxLength(500).IsRequired();
+            entity.Property(e => e.Category).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.LastError).HasMaxLength(2000);
+            entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(32);
+            entity.HasIndex(e => new { e.Status, e.NextRetryAt });
         });
 
         // Automatic snake_case naming for PostgreSQL

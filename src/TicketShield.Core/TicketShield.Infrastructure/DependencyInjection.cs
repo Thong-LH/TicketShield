@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Hosting;
@@ -25,8 +26,14 @@ public static class DependencyInjection
             provider.GetRequiredService<TicketShieldDbContext>());
 
         // Notification & Template Services (Sprint MF-03)
+        services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<IEmailTemplateService, Services.EmailTemplateService>();
+        services.AddScoped<ISmtpMailSender, Services.SmtpClientMailSender>();
         services.AddScoped<IEmailService, Services.SmtpEmailService>();
+        if (configuration.GetValue<bool?>("EmailRetry:WorkerEnabled") ?? true)
+        {
+            services.AddHostedService<Workers.EmailRetryWorker>();
+        }
         // Dynamic Resale Fee Services (BE-CORE-2.6.2)
         services.AddMemoryCache();
         services.AddScoped<ISystemSettingRepository, Persistence.Repositories.SystemSettingRepository>();

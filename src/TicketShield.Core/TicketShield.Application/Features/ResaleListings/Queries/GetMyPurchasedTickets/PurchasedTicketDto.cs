@@ -22,6 +22,7 @@ public class PurchasedTicketDto
     public DateTimeOffset? EscrowUnlockAt { get; set; }
     public string RecipientName { get; set; } = string.Empty;
     public string RecipientEmail { get; set; } = string.Empty;
+    public string? RecipientPhone { get; set; }
     public string QrCodeData { get; set; } = string.Empty;
     public string QrCodeImageUrl { get; set; } = string.Empty;
     public DateTimeOffset PurchasedAt { get; set; }
