@@ -75,6 +75,38 @@ public sealed class Round3DefectFixesP2PTests(ResaleFixture f) : IClassFixture<R
     }
 
     [Fact]
+    public async Task Suspending_again_gives_back_a_ticket_whose_late_payment_was_refunded()
+    {
+        var (listingId, ticket) = await PublishAsync();
+        // Production case ATSH-R3-05: a buyer paid after the hold ended, the money went back (TC-PAY-12), the listing
+        // stayed on sale and was then taken down by a suspension that left the organizer ticket locked.
+        var hold = await f.Post($"api/v1/resale-listings/{listingId}/hold", new { }, seller: ResaleFixture.OtherSeller);
+        Assert.Equal(System.Net.HttpStatusCode.OK, hold.Status);
+        await f.Sql(f.Database.CoreConnection, "UPDATE escrow_transactions SET status='Refunded' WHERE listing_id=@id", ("id", listingId));
+        await f.Sql(f.Database.CoreConnection, "UPDATE resale_listings SET listing_status='Cancelled' WHERE id=@id", ("id", listingId));
+        Assert.Equal("LOCKED_FOR_RESALE", await OrganizerTicketStatus(ticket));
+
+        await SetSellerActive(false);
+        try
+        {
+            using var scope = f.Core.Services.CreateScope();
+            var result = await SellerSuspension.UnlistAsync(
+                scope.ServiceProvider.GetRequiredService<ITicketShieldDbContext>(),
+                scope.ServiceProvider.GetRequiredService<ITicketVerificationService>(),
+                Guid.Parse(ResaleFixture.Seller),
+                scope.ServiceProvider.GetRequiredService<ILogger<Round3DefectFixesP2PTests>>(),
+                CancellationToken.None);
+
+            Assert.DoesNotContain(ticket, result.OrganizerFailures);
+            Assert.Equal("VALID", await OrganizerTicketStatus(ticket));
+        }
+        finally
+        {
+            await SetSellerActive(true);
+        }
+    }
+
+    [Fact]
     public async Task At_the_resale_cutoff_an_on_sale_listing_expires_and_its_ticket_is_unlocked()
     {
         var (listingId, ticket) = await PublishAsync();
