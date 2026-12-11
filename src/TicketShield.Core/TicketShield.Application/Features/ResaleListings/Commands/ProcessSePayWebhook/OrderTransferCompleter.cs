@@ -231,10 +231,10 @@ public sealed class OrderTransferCompleter
             };
             await _paymentNotifier.NotifyPaymentApprovedAsync(listing.Id, notificationPayload, cancellationToken);
             await _paymentNotifier.NotifyOrderSettledAsync(listing.Id, notificationPayload, cancellationToken);
+            await _paymentNotifier.NotifyMarketplaceListingChangedAsync(
+                new { listingId = listing.Id, bundleId = escrow.BundleId, listingStatus = ListingStatus.Sold.ToString() },
+                cancellationToken);
         }
-        await _paymentNotifier.NotifyMarketplaceListingChangedAsync(
-            new { listingId = escrow.ListingId, bundleId = escrow.BundleId, listingStatus = ListingStatus.Sold.ToString() },
-            cancellationToken);
 
         foreach (var releasedId in releasedSiblingListingIds)
         {

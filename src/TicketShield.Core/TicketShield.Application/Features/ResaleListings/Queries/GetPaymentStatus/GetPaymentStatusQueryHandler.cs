@@ -2,6 +2,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
 
@@ -28,28 +29,17 @@ public sealed class GetPaymentStatusQueryHandler : IRequestHandler<GetPaymentSta
             throw new UnauthorizedException("You must be signed in to view payment status.");
         }
 
-        // FIX Lỗi 13: EscrowTransaction chỉ lưu ListingId của vé đại diện (vé đầu tiên trong Combo).
-        // Khi Buyer check trạng thái cho vé con thứ 2/3/4, cần tìm theo BundleId.
-        var dto = await _dbContext.EscrowTransactions
-            .AsNoTracking()
-            .Where(e => (e.ListingId == request.ListingId
-                         || e.EscrowListings.Any(etl => etl.ListingId == request.ListingId)
-                         || ((_dbContext.ResaleListings
-                                  .Where(l => l.Id == request.ListingId && l.BundleId != null)
-                                  .Select(l => (Guid?)l.BundleId)
-                                  .FirstOrDefault()) != null
-                              && e.BundleId == _dbContext.ResaleListings
-                                  .Where(l => l.Id == request.ListingId)
-                                  .Select(l => (Guid?)l.BundleId)
-                                  .FirstOrDefault()))
-                        && e.BuyerId == buyerId)
-            .OrderByDescending(e => (e.ListingId == request.ListingId || e.EscrowListings.Any(etl => etl.ListingId == request.ListingId)) ? 1 : 0)
+        var orders = BundleHoldScope.OrdersForListings(_dbContext, [request.ListingId]).AsNoTracking();
+        var dto = await orders
+            .Where(e => e.BuyerId == buyerId)
+            .OrderByDescending(e => e.EscrowListings.Any(link => link.ListingId == request.ListingId) || e.ListingId == request.ListingId)
             .ThenByDescending(e => e.CreatedAt)
             .Select(e => new GetPaymentStatusDto
             {
-                ListingId = e.ListingId,
+                ListingId = request.ListingId,
                 EscrowId = e.Id,
-                ListingStatus = e.Listing.ListingStatus.ToString(),
+                ListingStatus = _dbContext.ResaleListings.Where(l => l.Id == request.ListingId)
+                    .Select(l => l.ListingStatus).First().ToString(),
                 EscrowStatus = e.Status.ToString(),
                 PaymentReference = e.PaymentReference,
                 UnlockAt = e.UnlockAt,
@@ -69,9 +59,7 @@ public sealed class GetPaymentStatusQueryHandler : IRequestHandler<GetPaymentSta
         if (dto == null)
         {
             // Phân biệt 403 vs 404: kiểm tra listing có escrow của người khác không
-            var hasOtherEscrow = await _dbContext.EscrowTransactions
-                .AsNoTracking()
-                .AnyAsync(e => e.ListingId == request.ListingId || e.EscrowListings.Any(etl => etl.ListingId == request.ListingId), cancellationToken);
+            var hasOtherEscrow = await orders.AnyAsync(cancellationToken);
 
             if (hasOtherEscrow)
             {

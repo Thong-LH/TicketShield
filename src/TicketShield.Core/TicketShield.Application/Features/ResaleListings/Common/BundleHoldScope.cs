@@ -45,89 +45,52 @@ public static class BundleHoldScope
             : new List<Guid>();
     }
 
-    public static async Task<HashSet<Guid>> GetProtectedListingIdsAsync(
-        ITicketShieldDbContext db,
-        IReadOnlyCollection<Guid> listingIds,
-        Guid? excludeEscrowId,
-        DateTimeOffset now,
-        CancellationToken ct)
+    // Link rows record the purchased tickets. Orders predating the link table
+    // stored either a whole bundle or a single listing.
+    public static IQueryable<EscrowTransaction> OrdersForListings(
+        ITicketShieldDbContext db, IReadOnlyCollection<Guid> listingIds)
     {
-        if (listingIds.Count == 0)
-        {
-            return new HashSet<Guid>();
-        }
-
-        var viaLinks = await db.EscrowTransactionListings
-            .Where(etl => listingIds.Contains(etl.ListingId) &&
-                          (!excludeEscrowId.HasValue || etl.EscrowId != excludeEscrowId.Value) &&
-                          ((etl.Escrow.Status == EscrowStatus.Pending &&
-                            etl.Escrow.UnlockAt.HasValue &&
-                            etl.Escrow.UnlockAt.Value > now) ||
-                           etl.Escrow.Status == EscrowStatus.Locked ||
-                           etl.Escrow.Status == EscrowStatus.Releasing ||
-                           etl.Escrow.Status == EscrowStatus.Disputed ||
-                           etl.Escrow.Status == EscrowStatus.TransferNeedsReview))
-            .Select(etl => etl.ListingId)
-            .ToListAsync(ct);
-
-        var viaDirect = await db.EscrowTransactions
-            .Where(e => listingIds.Contains(e.ListingId) &&
-                        (!excludeEscrowId.HasValue || e.Id != excludeEscrowId.Value) &&
-                        ((e.Status == EscrowStatus.Pending &&
-                          e.UnlockAt.HasValue &&
-                          e.UnlockAt.Value > now) ||
-                         e.Status == EscrowStatus.Locked ||
-                         e.Status == EscrowStatus.Releasing ||
-                         e.Status == EscrowStatus.Disputed ||
-                         e.Status == EscrowStatus.TransferNeedsReview))
-            .Select(e => e.ListingId)
-            .ToListAsync(ct);
-
-        var protectedSet = new HashSet<Guid>(viaLinks);
-        protectedSet.UnionWith(viaDirect);
-        return protectedSet;
+        var bundleIds = db.ResaleListings
+            .Where(l => listingIds.Contains(l.Id) && l.BundleId.HasValue)
+            .Select(l => l.BundleId);
+        return db.EscrowTransactions.Where(e =>
+            e.EscrowListings.Any(link => listingIds.Contains(link.ListingId)) ||
+            (!e.EscrowListings.Any() && (listingIds.Contains(e.ListingId) ||
+                (e.BundleId.HasValue && bundleIds.Contains(e.BundleId)))));
     }
 
-    public static async Task<HashSet<Guid>> GetOtherBuyerHeldListingIdsAsync(
-        ITicketShieldDbContext db,
-        IReadOnlyCollection<Guid> listingIds,
-        Guid buyerId,
-        DateTimeOffset now,
-        CancellationToken ct)
+    public static Task<HashSet<Guid>> GetProtectedListingIdsAsync(
+        ITicketShieldDbContext db, IReadOnlyCollection<Guid> listingIds,
+        Guid? excludeEscrowId, DateTimeOffset now, CancellationToken ct)
     {
-        if (listingIds.Count == 0)
-        {
-            return new HashSet<Guid>();
-        }
+        var orders = ActiveOrders(db, now).Where(e => e.Id != excludeEscrowId);
+        return OccupiedListingIdsAsync(db, listingIds, orders, ct);
+    }
 
-        var viaLinks = await db.EscrowTransactionListings
-            .Where(etl => listingIds.Contains(etl.ListingId) &&
-                          ((etl.Escrow.Status == EscrowStatus.Pending &&
-                            etl.Escrow.UnlockAt.HasValue &&
-                            etl.Escrow.UnlockAt.Value > now &&
-                            etl.Escrow.BuyerId != buyerId) ||
-                           etl.Escrow.Status == EscrowStatus.Locked ||
-                           etl.Escrow.Status == EscrowStatus.Releasing ||
-                           etl.Escrow.Status == EscrowStatus.Disputed ||
-                           etl.Escrow.Status == EscrowStatus.TransferNeedsReview))
-            .Select(etl => etl.ListingId)
+    public static Task<HashSet<Guid>> GetOtherBuyerHeldListingIdsAsync(
+        ITicketShieldDbContext db, IReadOnlyCollection<Guid> listingIds,
+        Guid buyerId, DateTimeOffset now, CancellationToken ct)
+    {
+        var orders = ActiveOrders(db, now).Where(e => e.Status != EscrowStatus.Pending || e.BuyerId != buyerId);
+        return OccupiedListingIdsAsync(db, listingIds, orders, ct);
+    }
+
+    private static IQueryable<EscrowTransaction> ActiveOrders(ITicketShieldDbContext db, DateTimeOffset now) =>
+        db.EscrowTransactions.Where(e => (e.Status == EscrowStatus.Pending && e.UnlockAt > now) ||
+            e.Status == EscrowStatus.Locked || e.Status == EscrowStatus.Releasing ||
+            e.Status == EscrowStatus.Disputed || e.Status == EscrowStatus.TransferNeedsReview);
+
+    private static async Task<HashSet<Guid>> OccupiedListingIdsAsync(
+        ITicketShieldDbContext db, IReadOnlyCollection<Guid> listingIds,
+        IQueryable<EscrowTransaction> orders, CancellationToken ct)
+    {
+        var occupied = await db.ResaleListings
+            .Where(l => listingIds.Contains(l.Id) && orders.Any(e =>
+                e.EscrowListings.Any(link => link.ListingId == l.Id) ||
+                (!e.EscrowListings.Any() && (e.ListingId == l.Id ||
+                    (e.BundleId.HasValue && e.BundleId == l.BundleId)))))
+            .Select(l => l.Id)
             .ToListAsync(ct);
-
-        var viaDirect = await db.EscrowTransactions
-            .Where(e => listingIds.Contains(e.ListingId) &&
-                        ((e.Status == EscrowStatus.Pending &&
-                          e.UnlockAt.HasValue &&
-                          e.UnlockAt.Value > now &&
-                          e.BuyerId != buyerId) ||
-                         e.Status == EscrowStatus.Locked ||
-                         e.Status == EscrowStatus.Releasing ||
-                         e.Status == EscrowStatus.Disputed ||
-                         e.Status == EscrowStatus.TransferNeedsReview))
-            .Select(e => e.ListingId)
-            .ToListAsync(ct);
-
-        var heldSet = new HashSet<Guid>(viaLinks);
-        heldSet.UnionWith(viaDirect);
-        return heldSet;
+        return occupied.ToHashSet();
     }
 }

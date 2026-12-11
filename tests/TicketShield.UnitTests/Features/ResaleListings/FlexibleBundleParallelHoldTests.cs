@@ -9,6 +9,7 @@ using TicketShield.Application.Features.Admin.FeeSettings.Models;
 using TicketShield.Application.Features.ResaleListings.Commands.HoldListingForPurchase;
 using TicketShield.Application.Features.ResaleListings.Commands.ProcessSePayWebhook;
 using TicketShield.Application.Features.ResaleListings.Commands.ReleaseListingHold;
+using TicketShield.Application.Features.ResaleListings.Commands.SimulatePaymentSuccess;
 using TicketShield.Application.Features.ResaleListings.Queries.GetPaymentStatus;
 using TicketShield.Contracts.Events;
 using TicketShield.Contracts.Organizer.V1;
@@ -133,6 +134,97 @@ public class FlexibleBundleParallelHoldTests
         }
         db.SaveChanges();
         return listings;
+    }
+
+    [Fact]
+    public async Task ParallelHold_RoutingTicketOutsideSelection_UsesSelectedTicketThroughoutCheckout()
+    {
+        var (db, _, ev, tier, seller, buyer1, buyer2) = CreateScenarioContext();
+        var tickets = SeedFlexibleBundle(db, ev, tier, seller.Id);
+        var route = tickets[0].Id;
+        var selected = tickets[1].Id;
+        var buyer = new MockCurrentUserService(buyer1.Id);
+        var scheduler = new Mock<IMessageSchedulerService>();
+        var handler = new HoldListingForPurchaseCommandHandler(db, new MockFeeCalculator(), buyer, messageSchedulerService: scheduler.Object);
+        var hold = await handler.Handle(new HoldListingForPurchaseCommand(route, selectedListingIds: [selected]), default);
+
+        Assert.Equal(selected, hold.Data.ListingId);
+        scheduler.Verify(s => s.ScheduleHoldExpiryAsync(hold.Data.EscrowId, selected, hold.Data.UnlockAt, default), Times.Once);
+        Assert.Equal(selected, (await db.EscrowTransactions.SingleAsync()).ListingId);
+        Assert.Equal(selected, (await db.EscrowTransactionListings.SingleAsync()).ListingId);
+        var status = new GetPaymentStatusQueryHandler(db, buyer);
+        await Assert.ThrowsAsync<NotFoundException>(() => status.Handle(new GetPaymentStatusQuery(route), default));
+
+        var otherBuyer = new HoldListingForPurchaseCommandHandler(db, new MockFeeCalculator(), new MockCurrentUserService(buyer2.Id));
+        var otherHold = await otherBuyer.Handle(new HoldListingForPurchaseCommand(route), default);
+        await Assert.ThrowsAsync<ForbiddenAccessException>(() => status.Handle(new GetPaymentStatusQuery(route), default));
+
+        var renewed = await handler.Handle(new HoldListingForPurchaseCommand(route, selectedListingIds: [tickets[2].Id]), default);
+        Assert.Equal(hold.Data.EscrowId, renewed.Data.EscrowId);
+        Assert.Equal(tickets[2].Id, renewed.Data.ListingId);
+        Assert.Equal(ListingStatus.Verified, tickets[1].ListingStatus);
+        var release = await new ReleaseListingHoldCommandHandler(db, buyer)
+            .Handle(new ReleaseListingHoldCommand(renewed.Data.ListingId), default);
+        Assert.Equal(nameof(ListingStatus.Verified), release.Data.ListingStatus);
+        Assert.Equal(EscrowStatus.Pending, (await db.EscrowTransactions.FindAsync(otherHold.Data.EscrowId))!.Status);
+    }
+
+    [Fact]
+    public async Task ParallelHold_OldOrderWithMismatchedAnchor_OnlyMatchesItsLinkedTicket()
+    {
+        var (db, _, ev, tier, seller, buyer1, buyer2) = CreateScenarioContext();
+        var tickets = SeedFlexibleBundle(db, ev, tier, seller.Id);
+        var unselected = tickets[0];
+        var selected = tickets[1];
+        selected.ListingStatus = ListingStatus.Transacting;
+        var escrow = new EscrowTransaction
+        {
+            Id = Guid.NewGuid(), ListingId = unselected.Id, BundleId = selected.BundleId,
+            BuyerId = buyer1.Id, SellerId = seller.Id, PaymentReference = "TSHISTORY",
+            Status = EscrowStatus.Pending, UnlockAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        };
+        db.EscrowTransactions.Add(escrow);
+        db.EscrowTransactionListings.Add(new EscrowTransactionListing { EscrowId = escrow.Id, ListingId = selected.Id });
+        await db.SaveChangesAsync();
+        var buyer = new MockCurrentUserService(buyer1.Id);
+        var status = new GetPaymentStatusQueryHandler(db, buyer);
+        var result = await status.Handle(new GetPaymentStatusQuery(selected.Id), default);
+        Assert.Equal(selected.Id, result.Data.ListingId);
+        Assert.Equal(nameof(ListingStatus.Transacting), result.Data.ListingStatus);
+        await Assert.ThrowsAsync<NotFoundException>(() => status.Handle(new GetPaymentStatusQuery(unselected.Id), default));
+        var mediator = new Mock<MediatR.IMediator>(MockBehavior.Strict);
+        var simulator = new SimulatePaymentSuccessCommandHandler(db, mediator.Object, buyer);
+        await Assert.ThrowsAsync<BadRequestException>(() => simulator.Handle(new SimulatePaymentSuccessCommand(unselected.Id), default));
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() => new ReleaseListingHoldCommandHandler(db, buyer)
+            .Handle(new ReleaseListingHoldCommand(unselected.Id), default));
+        var other = new HoldListingForPurchaseCommandHandler(db, new MockFeeCalculator(), new MockCurrentUserService(buyer2.Id));
+        var otherHold = await other.Handle(new HoldListingForPurchaseCommand(unselected.Id), default);
+        Assert.NotEqual(escrow.Id, otherHold.Data.EscrowId);
+    }
+
+    [Fact]
+    public async Task ParallelHold_LegacyWholeBundleWithoutLinks_ProtectsAndReleasesAllTickets()
+    {
+        var (db, _, ev, tier, seller, buyer1, buyer2) = CreateScenarioContext();
+        var tickets = SeedFlexibleBundle(db, ev, tier, seller.Id);
+        foreach (var ticket in tickets)
+            ticket.ListingStatus = ListingStatus.Transacting;
+        var escrow = new EscrowTransaction
+        {
+            Id = Guid.NewGuid(), ListingId = tickets[0].Id, BundleId = tickets[0].BundleId,
+            BuyerId = buyer1.Id, SellerId = seller.Id, PaymentReference = "TSLEGACY",
+            Status = EscrowStatus.Pending, UnlockAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        };
+        db.EscrowTransactions.Add(escrow);
+        await db.SaveChangesAsync();
+        var buyer = new MockCurrentUserService(buyer1.Id);
+        var result = await new GetPaymentStatusQueryHandler(db, buyer).Handle(new GetPaymentStatusQuery(tickets[1].Id), default);
+        Assert.Equal(escrow.Id, result.Data.EscrowId);
+        var competing = new HoldListingForPurchaseCommandHandler(db, new MockFeeCalculator(), new MockCurrentUserService(buyer2.Id));
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() => competing.Handle(new HoldListingForPurchaseCommand(tickets[1].Id), default));
+        await new ReleaseListingHoldCommandHandler(db, buyer).Handle(new ReleaseListingHoldCommand(tickets[1].Id), default);
+        Assert.Equal(EscrowStatus.Cancelled, escrow.Status);
+        Assert.All(tickets, ticket => Assert.Equal(ListingStatus.Verified, ticket.ListingStatus));
     }
 
     [Fact]

@@ -48,16 +48,7 @@ public class ReleaseListingHoldCommandHandler : IRequestHandler<ReleaseListingHo
             throw new NotFoundException("Ticket listing", request.ListingId);
         }
 
-        // A flexible bundle can still be held as one bundle when the buyer
-        // selects "buy bundle". Route its release by the active bundle escrow,
-        // not just IsBundleAllOrNothing; otherwise only the clicked ticket is
-        // reopened and its siblings remain orphaned in Transacting.
-        var hasActiveBundleHold = routingListing.BundleId.HasValue && await _dbContext.EscrowTransactions
-            .AnyAsync(e => e.BundleId.HasValue && e.BundleId.Value == routingListing.BundleId.Value
-                && e.Status == EscrowStatus.Pending
-                && e.UnlockAt.HasValue
-                && e.UnlockAt.Value > DateTimeOffset.UtcNow, cancellationToken);
-        if (hasActiveBundleHold)
+        if (routingListing.BundleId.HasValue)
         {
             return await ReleaseBundleHoldAsync(routingListing, buyerId, cancellationToken);
         }
@@ -180,19 +171,9 @@ public class ReleaseListingHoldCommandHandler : IRequestHandler<ReleaseListingHo
         try
         {
             // BE-12.1.6: Chặn hủy giữ chỗ nếu vé đang đối soát hoặc đã thanh toán
-            var nonReleasableBundleEscrow = await _dbContext.EscrowTransactionListings
-                .Where(etl => etl.ListingId == anchorListing.Id &&
-                              (etl.Escrow.Status == EscrowStatus.TransferNeedsReview || etl.Escrow.Status == EscrowStatus.Locked))
-                .Select(etl => etl.Escrow)
-                .FirstOrDefaultAsync(cancellationToken);
-
-            if (nonReleasableBundleEscrow == null)
-            {
-                nonReleasableBundleEscrow = await _dbContext.EscrowTransactions
-                    .Where(e => (e.ListingId == anchorListing.Id || (anchorListing.IsBundleAllOrNothing && e.BundleId == bundleId)) &&
-                                (e.Status == EscrowStatus.TransferNeedsReview || e.Status == EscrowStatus.Locked))
-                    .FirstOrDefaultAsync(cancellationToken);
-            }
+            var orders = BundleHoldScope.OrdersForListings(_dbContext, [anchorListing.Id]);
+            var nonReleasableBundleEscrow = await orders
+                .FirstOrDefaultAsync(e => e.Status == EscrowStatus.TransferNeedsReview || e.Status == EscrowStatus.Locked, cancellationToken);
 
             if (nonReleasableBundleEscrow != null)
             {
@@ -200,29 +181,10 @@ public class ReleaseListingHoldCommandHandler : IRequestHandler<ReleaseListingHo
                     $"Cannot cancel bundle reservation while payment is processing or completed (Escrow status: '{nonReleasableBundleEscrow.Status}').");
             }
 
-            // Find the pending bundle escrow for this listing / buyer
-            var bundleEscrow = await _dbContext.EscrowTransactionListings
-                .Where(etl => etl.ListingId == anchorListing.Id && etl.Escrow.Status == EscrowStatus.Pending)
-                .OrderByDescending(etl => etl.Escrow.BuyerId == buyerId ? 1 : 0)
-                .ThenByDescending(etl => etl.Escrow.CreatedAt)
-                .Select(etl => etl.Escrow)
+            var bundleEscrow = await orders.Where(e => e.Status == EscrowStatus.Pending)
+                .OrderByDescending(e => e.BuyerId == buyerId)
+                .ThenByDescending(e => e.CreatedAt)
                 .FirstOrDefaultAsync(cancellationToken);
-
-            if (bundleEscrow == null)
-            {
-                bundleEscrow = await _dbContext.EscrowTransactions
-                    .Where(e => e.BundleId == bundleId && e.Status == EscrowStatus.Pending && (e.ListingId == anchorListing.Id || (anchorListing.IsBundleAllOrNothing && e.BuyerId == buyerId)))
-                    .OrderByDescending(e => e.CreatedAt)
-                    .FirstOrDefaultAsync(cancellationToken);
-            }
-
-            if (bundleEscrow == null && anchorListing.IsBundleAllOrNothing)
-            {
-                bundleEscrow = await _dbContext.EscrowTransactions
-                    .Where(e => e.BundleId == bundleId && e.Status == EscrowStatus.Pending)
-                    .OrderByDescending(e => e.CreatedAt)
-                    .FirstOrDefaultAsync(cancellationToken);
-            }
 
             if (bundleEscrow == null)
             {
@@ -236,9 +198,7 @@ public class ReleaseListingHoldCommandHandler : IRequestHandler<ReleaseListingHo
             }
 
             var now = DateTimeOffset.UtcNow;
-            var targetListingIds = anchorListing.IsBundleAllOrNothing
-                ? await _dbContext.ResaleListings.Where(l => l.BundleId == bundleId).Select(l => l.Id).ToListAsync(cancellationToken)
-                : await BundleHoldScope.ResolveEscrowListingIdsAsync(_dbContext, bundleEscrow, cancellationToken);
+            var targetListingIds = await BundleHoldScope.ResolveEscrowListingIdsAsync(_dbContext, bundleEscrow, cancellationToken);
 
             var bundleListings = await _dbContext.ResaleListings
                 .Include(l => l.Event)
@@ -261,11 +221,8 @@ public class ReleaseListingHoldCommandHandler : IRequestHandler<ReleaseListingHo
             }
 
             // Cancel the bundle escrow
-            if (bundleEscrow != null)
-            {
-                bundleEscrow.Status = EscrowStatus.Cancelled;
-                bundleEscrow.UnlockAt = now;
-            }
+            bundleEscrow.Status = EscrowStatus.Cancelled;
+            bundleEscrow.UnlockAt = now;
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
@@ -286,7 +243,7 @@ public class ReleaseListingHoldCommandHandler : IRequestHandler<ReleaseListingHo
             var response = new ReleaseListingHoldResponse
             {
                 ListingId = anchorListing.Id,
-                ListingStatus = anchorListing.ListingStatus.ToString(),
+                ListingStatus = bundleListings.Single(l => l.Id == anchorListing.Id).ListingStatus.ToString(),
                 ReleasedAt = now
             };
 

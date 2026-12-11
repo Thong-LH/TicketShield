@@ -10,6 +10,7 @@ using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Admin.EscrowBuffer.Models;
 using TicketShield.Contracts.Organizer.V1;
 using TicketShield.Domain.Entities;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
 using TicketShield.Application.Features.IncomingTransfers;
@@ -222,12 +223,27 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
         var paidAt = ledger.TransactionDate is { } bankTime && bankTime <= now && bankTime >= escrow.CreatedAt.AddMinutes(-5)
             ? bankTime
             : now;
-        var orderListingIds = await OrderListingIdsAsync(escrow, cancellationToken);
+        var orderListingIds = await BundleHoldScope.ResolveEscrowListingIdsAsync(_dbContext, escrow, cancellationToken);
+        // Older checkouts could store the marketplace card's ticket as their primary listing.
+        // Repair this order only when its own item rows identify a purchased ticket.
+        if (!orderListingIds.Contains(escrow.ListingId))
+        {
+            var selected = await _dbContext.ResaleListings
+                .Include(l => l.Event)
+                .Include(l => l.Tier)
+                .Where(l => l.EscrowListings.Any(link => link.EscrowId == escrow.Id))
+                .OrderBy(l => l.CreatedAt).ThenBy(l => l.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (selected != null)
+            {
+                escrow.Listing = selected;
+                escrow.ListingId = selected.Id;
+            }
+        }
         var eventCancelled = string.Equals(escrow.Listing.Event?.Status, "CANCELLED", StringComparison.OrdinalIgnoreCase);
-        var listingUnavailable = eventCancelled ||
-            escrow.Listing.ListingStatus == ListingStatus.Sold ||
-            escrow.Listing.ListingStatus == ListingStatus.Cancelled ||
-            escrow.Listing.ListingStatus == ListingStatus.Expired;
+        var listingUnavailable = eventCancelled || await _dbContext.ResaleListings
+            .AnyAsync(l => orderListingIds.Contains(l.Id) && (l.ListingStatus == ListingStatus.Sold ||
+                l.ListingStatus == ListingStatus.Cancelled || l.ListingStatus == ListingStatus.Expired), cancellationToken);
         var paidInTime = escrow.UnlockAt.HasValue && escrow.UnlockAt.Value > paidAt;
         var holdStillValid =
             paidInTime && !listingUnavailable &&
@@ -757,41 +773,14 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
             },
             message);
 
-    /// <summary>The listings this order pays for: its link rows, else its bundle, else its single listing.</summary>
-    private async Task<List<Guid>> OrderListingIdsAsync(EscrowTransaction escrow, CancellationToken cancellationToken)
-    {
-        var linked = await _dbContext.EscrowTransactionListings
-            .Where(link => link.EscrowId == escrow.Id)
-            .Select(link => link.ListingId)
-            .ToListAsync(cancellationToken);
-        if (linked.Count > 0)
-        {
-            return linked;
-        }
-
-        if (escrow.BundleId.HasValue)
-        {
-            return await _dbContext.ResaleListings
-                .Where(l => l.BundleId == escrow.BundleId)
-                .Select(l => l.Id)
-                .ToListAsync(cancellationToken);
-        }
-
-        return new List<Guid> { escrow.ListingId };
-    }
-
     /// <summary>
     /// D6: another order holds or bought this listing: a hold still running, or money already in
     /// (Locked, Releasing, Disputed, TransferNeedsReview).
     /// </summary>
     private async Task<bool> HeldByAnotherOrderAsync(Guid escrowId, Guid listingId, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var linkedOrderIds = _dbContext.EscrowTransactionListings
-            .Where(link => link.ListingId == listingId)
-            .Select(link => link.EscrowId);
-        return await _dbContext.EscrowTransactions.AnyAsync(e =>
+        return await BundleHoldScope.OrdersForListings(_dbContext, [listingId]).AnyAsync(e =>
             e.Id != escrowId &&
-            (e.ListingId == listingId || linkedOrderIds.Contains(e.Id)) &&
             ((e.Status == EscrowStatus.Pending && e.UnlockAt.HasValue && e.UnlockAt.Value > now) ||
              e.Status == EscrowStatus.Locked || e.Status == EscrowStatus.Releasing ||
              e.Status == EscrowStatus.Disputed || e.Status == EscrowStatus.TransferNeedsReview),
