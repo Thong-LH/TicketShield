@@ -65,7 +65,20 @@ public static class SellerSuspension
 
         if (verification != null)
         {
-            foreach (var listing in toUnlist)
+            // ADM-15: an earlier suspension may have taken listings down without getting the tickets back from the
+            // organizer. Retry those too: listings of this seller that are Cancelled, were never paid for, and whose
+            // show is still ahead. A listing whose workflow is already closed returns at once, so this is safe to repeat.
+            var neverPaid = new[] { EscrowStatus.Pending, EscrowStatus.Cancelled, EscrowStatus.Expired };
+            var leftovers = await db.ResaleListings
+                .Where(l => l.SellerId == sellerId &&
+                            l.ListingStatus == ListingStatus.Cancelled &&
+                            l.Event.EventStartAt > now &&
+                            !unlistIds.Contains(l.Id) &&
+                            !db.EscrowTransactions.Any(e => e.ListingId == l.Id && !neverPaid.Contains(e.Status)) &&
+                            !db.EscrowTransactionListings.Any(link => link.ListingId == l.Id && !neverPaid.Contains(link.Escrow.Status)))
+                .ToListAsync(cancellationToken);
+
+            foreach (var listing in toUnlist.Concat(leftovers))
             {
                 try
                 {

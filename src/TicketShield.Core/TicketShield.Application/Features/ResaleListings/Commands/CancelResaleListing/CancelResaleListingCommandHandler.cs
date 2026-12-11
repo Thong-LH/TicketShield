@@ -71,7 +71,9 @@ public class CancelResaleListingCommandHandler : IRequestHandler<CancelResaleLis
                 throw new ForbiddenAccessException("You do not have permission to cancel this resale listing.");
             }
 
-            if (listing.ListingStatus != ListingStatus.Verified)
+            // An Expired listing (resale cutoff passed) may still hold the organizer ticket: let the seller take it
+            // down so the ticket is unlocked (LST-19).
+            if (listing.ListingStatus != ListingStatus.Verified && listing.ListingStatus != ListingStatus.Expired)
             {
                 throw new BusinessRuleViolationException(
                     $"Ticket listing is currently in '{listing.ListingStatus}' status. A listing can only be cancelled when tickets have not been reserved or purchased by a buyer.");
@@ -84,13 +86,17 @@ public class CancelResaleListingCommandHandler : IRequestHandler<CancelResaleLis
                     .Where(l => l.BundleId == listing.BundleId.Value && l.SellerId == sellerId)
                     .ToListAsync(cancellationToken);
 
-                if (bundleListings.Any(l => l.ListingStatus != ListingStatus.Verified && l.ListingStatus != ListingStatus.Cancelled))
+                if (bundleListings.Any(l => l.ListingStatus != ListingStatus.Verified &&
+                                            l.ListingStatus != ListingStatus.Expired &&
+                                            l.ListingStatus != ListingStatus.Cancelled))
                 {
                     throw new BusinessRuleViolationException(
                         "One or more tickets in this bundle are currently transacting or sold. The bundle cannot be cancelled.");
                 }
 
-                listingsToCancel = bundleListings.Where(l => l.ListingStatus == ListingStatus.Verified).ToList();
+                listingsToCancel = bundleListings
+                    .Where(l => l.ListingStatus == ListingStatus.Verified || l.ListingStatus == ListingStatus.Expired)
+                    .ToList();
             }
 
             // 5. Unlock original ticket(s) at MockOrganizer via verification service (gRPC)

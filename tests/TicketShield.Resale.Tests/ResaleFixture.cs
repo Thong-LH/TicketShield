@@ -125,7 +125,10 @@ public sealed class ResaleFixture : IAsyncLifetime
             ["Payouts:RetryWorkerEnabled"] = "false",
             ["TransferReview:WorkerEnabled"] = "false",
             ["IncomingTransfers:WorkerEnabled"] = "false",
-            ["Disputes:AutoResolveWorkerEnabled"] = "false"
+            ["Disputes:AutoResolveWorkerEnabled"] = "false",
+            // Cutoff expiry and organizer catalog sync are driven by hand (ResaleCutoffExpiryTests).
+            ["ResaleCutoff:WorkerEnabled"] = "false",
+            ["OrganizerSync:AutoSyncMinutes"] = "0"
         });
         coreBuilder.Services.AddSingleton<TimeProvider>(Clock);
         coreBuilder.Services.AddDbContext<TicketShieldDbContext>(o => o.UseNpgsql(Database.CoreConnection));

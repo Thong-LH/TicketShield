@@ -21,6 +21,10 @@ public class HoldListingForPurchaseResponse
     /// <summary>D2: extensions already used and allowed for this hold.</summary>
     public int HoldExtensionCount { get; set; }
     public int MaxHoldExtensions { get; set; }
+    /// <summary>TC-PAY-15: true when the buyer came back to their own open hold (same amount and code).</summary>
+    public bool IsRenewal { get; set; }
+    /// <summary>TC-PAY-15: true when this call moved the hold's end time (an extension was used).</summary>
+    public bool HoldExtended { get; set; }
     /// <summary>Server clock captured with the hold response for client countdown synchronization.</summary>
     public DateTimeOffset ServerNow { get; set; }
 

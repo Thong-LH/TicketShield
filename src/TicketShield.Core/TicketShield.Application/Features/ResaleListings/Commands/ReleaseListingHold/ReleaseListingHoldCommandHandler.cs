@@ -152,7 +152,9 @@ public class ReleaseListingHoldCommandHandler : IRequestHandler<ReleaseListingHo
 
             return ApiResponse<ReleaseListingHoldResponse>.SuccessResponse(
                 response,
-                "Ticket reservation cancelled successfully. Ticket has been returned to marketplace.");
+                listing.ListingStatus == ListingStatus.Expired
+                    ? "Ticket reservation cancelled. The resale window for this event has closed, so the listing is now expired."
+                    : "Ticket reservation cancelled successfully. Ticket has been returned to marketplace.");
         }
         catch
         {
@@ -286,7 +288,9 @@ public class ReleaseListingHoldCommandHandler : IRequestHandler<ReleaseListingHo
 
             return ApiResponse<ReleaseListingHoldResponse>.SuccessResponse(
                 response,
-                $"Bundle reservation for {bundleListings.Count} tickets cancelled successfully. Tickets have been returned to marketplace.");
+                anchorListing.ListingStatus == ListingStatus.Expired
+                    ? $"Bundle reservation for {bundleListings.Count} tickets cancelled. The resale window for this event has closed, so the listings are now expired."
+                    : $"Bundle reservation for {bundleListings.Count} tickets cancelled successfully. Tickets have been returned to marketplace.");
         }
         catch
         {

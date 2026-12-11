@@ -134,6 +134,28 @@ public class GetMarketplaceListingsQueryHandler : IRequestHandler<GetMarketplace
         var dtos = listings
             .Select(l => l.ToDetailDto(l.BundleId.HasValue && bundleUnlocks.TryGetValue(l.BundleId.Value, out var unlockAt) ? unlockAt : null, cutoff))
             .ToList();
+        // TC-PAY-15: mark the listings the viewer is holding right now, so they can go back to the payment
+        // screen (holding again keeps the amount and code and extends the hold once).
+        // A combo hold links each ticket it covers (EscrowTransactionListings), so a buyer who took only some
+        // tickets of a combo sees only those as theirs.
+        if (request.ViewerId is Guid viewerId && viewerId != Guid.Empty && listings.Count > 0)
+        {
+            var pageIds = listings.Select(l => l.Id).ToList();
+            var heldByViewer = (await _dbContext.EscrowTransactionListings
+                .AsNoTracking()
+                .Where(etl => pageIds.Contains(etl.ListingId) && etl.Escrow.BuyerId == viewerId
+                    && etl.Escrow.Status == EscrowStatus.Pending && etl.Escrow.UnlockAt.HasValue && etl.Escrow.UnlockAt.Value > now)
+                .Select(etl => etl.ListingId)
+                .ToListAsync(cancellationToken)).ToHashSet();
+            for (var i = 0; i < listings.Count; i++)
+            {
+                var listing = listings[i];
+                dtos[i].IsHeldByMe = heldByViewer.Contains(listing.Id) ||
+                    listing.EscrowTransactions.Any(e => e.BuyerId == viewerId && e.Status == EscrowStatus.Pending
+                        && e.UnlockAt.HasValue && e.UnlockAt.Value > now);
+            }
+        }
+
         var paginatedList = new PaginatedList<ResaleListingDetailDto>(dtos, totalCount, page, size);
 
         return ApiResponse<PaginatedList<ResaleListingDetailDto>>.SuccessResponse(paginatedList, "Marketplace ticket listings retrieved successfully.");

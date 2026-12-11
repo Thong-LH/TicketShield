@@ -34,6 +34,18 @@ public class ResaleListingsController(
                           ?? User.FindFirst("sub")?.Value
                           ?? throw new ResaleWorkflowException("MISSING_SUBJECT", 401);
 
+    /// <summary>The signed-in user on an endpoint that guests may also call; null for guests.</summary>
+    private Guid? Viewer
+    {
+        get
+        {
+            if (User.Identity?.IsAuthenticated != true) return null;
+            if (currentUserService?.UserId is Guid id) return id;
+            var raw = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst("sub")?.Value;
+            return Guid.TryParse(raw, out var parsed) ? parsed : null;
+        }
+    }
+
     /// <summary>
     /// Niêm yết vé lên thị trường sau khi đã xác thực và khóa vé thành công qua MediatR (US-2.3)
     /// </summary>
@@ -110,7 +122,8 @@ public class ResaleListingsController(
             Category = category,
             City = city,
             DateRange = dateRange,
-            SortBy = sortBy
+            SortBy = sortBy,
+            ViewerId = Viewer
         };
         var result = await Mediator.Send(query, ct);
         return Ok(result);

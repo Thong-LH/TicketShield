@@ -176,6 +176,20 @@ public class TicketVerificationService : ITicketVerificationService
         }
     }
 
+    /// <summary>
+    /// A listing the system has already taken off the market on purpose: the event was cancelled, the seller
+    /// was suspended, or the resale cutoff passed (Expired). Its organizer ticket must still be unlocked, so the
+    /// organizer release may run even though the listing is no longer Verified (ADM-15, LST-19).
+    /// </summary>
+    private static readonly System.Linq.Expressions.Expression<Func<ResaleListing, bool>> ClosedBySystem = l =>
+        l.ListingStatus == ListingStatus.Expired ||
+        (l.ListingStatus == ListingStatus.Cancelled && (l.Event.Status == "CANCELLED" || !l.Seller.IsActive));
+
+    private static readonly System.Linq.Expressions.Expression<Func<ResaleListing, bool>> ReleasableListing = l =>
+        l.ListingStatus == ListingStatus.Verified ||
+        l.ListingStatus == ListingStatus.Expired ||
+        (l.ListingStatus == ListingStatus.Cancelled && (l.Event.Status == "CANCELLED" || !l.Seller.IsActive));
+
     private async Task<CoreSession> Owned(string seller, string id, CancellationToken ct)
     {
         ValidateUuid(seller);
@@ -392,8 +406,7 @@ public class TicketVerificationService : ITicketVerificationService
                     }
                     var retrySession = await Owned(seller, previous.SessionId, ct);
                     if (retrySession.State != "Published" || retrySession.PendingOperationId != null ||
-                        !await _db.ResaleListings.AnyAsync(l => l.Id == retrySession.ListingId &&
-                            l.ListingStatus == ListingStatus.Cancelled && l.Event.Status == "CANCELLED", ct))
+                        !await _db.ResaleListings.Where(l => l.Id == retrySession.ListingId).AnyAsync(ClosedBySystem, ct))
                     {
                         throw Error(previous.Error ?? "OPERATION_REJECTED");
                     }
@@ -418,7 +431,10 @@ public class TicketVerificationService : ITicketVerificationService
                 sellerProfile = await IdentityDevelopmentProfileSyncHelper.TryCreateShadowUserAsync(_db, sellerId, ct);
             }
 
-            if (sellerProfile == null || !sellerProfile.IsActive)
+            // A suspended seller may not start or publish anything, but taking a listing down must still work:
+            // suspension itself cancels their listings and has to give the tickets back at the organizer (ADM-15).
+            // A suspended seller's own requests never get here (their sessions are revoked), only system calls.
+            if (sellerProfile == null || (!sellerProfile.IsActive && kind != "Cancel"))
             {
                 throw Error("SELLER_NOT_ACTIVE", 403);
             }
@@ -933,11 +949,19 @@ public class TicketVerificationService : ITicketVerificationService
                 // Re-check right before publishing in case verification started before or concurrently
                 await EnsureNotInPurchaseEscrowAsync(s.TicketCode, ct);
 
+                // BR-L04: the market closes at the admin cutoff (Escrow Buffer > cutoff), not only at the
+                // organizer's stored ResaleDeadline, so a longer cutoff also stops new listings (LST-19).
+                var bufferConfig = await _settingRepository.GetEscrowBufferConfigAsync(ct);
+                var cutoff = bufferConfig.CutoffSeconds > 0
+                    ? TimeSpan.FromSeconds(bufferConfig.CutoffSeconds)
+                    : TimeSpan.FromSeconds(Application.Features.Admin.EscrowBuffer.Models.EscrowBufferConfig.DefaultCutoffSeconds);
+                var latestEligibleStart = now.Add(cutoff);
                 var eventAvailable = await _db.TicketTiers
                     .Where(t => t.Id == mapping.TierId
                              && t.EventId == mapping.EventId 
                              && t.Event.OrganizerId == organizer 
                              && t.Event.ResaleDeadline > now 
+                             && t.Event.EventStartAt > latestEligibleStart
                              && t.Event.Status == "UPCOMING")
                     .AnyAsync(ct);
 
@@ -1131,8 +1155,8 @@ public class TicketVerificationService : ITicketVerificationService
                     }
 
                     var cancellable = await _db.ResaleListings
-                        .AnyAsync(l => l.Id == s.ListingId && (l.ListingStatus == ListingStatus.Verified ||
-                            (l.ListingStatus == ListingStatus.Cancelled && l.Event.Status == "CANCELLED")), ct);
+                        .Where(l => l.Id == s.ListingId)
+                        .AnyAsync(ReleasableListing, ct);
 
                     if (!cancellable)
                     {
@@ -1181,15 +1205,19 @@ public class TicketVerificationService : ITicketVerificationService
                 {
                     var now = _clock.GetUtcNow();
                     var listing = await _db.ResaleListings
-                        .FirstOrDefaultAsync(l => l.Id == fresh.ListingId && (l.ListingStatus == ListingStatus.Verified ||
-                            (l.ListingStatus == ListingStatus.Cancelled && l.Event.Status == "CANCELLED")), ct);
+                        .Where(l => l.Id == fresh.ListingId)
+                        .FirstOrDefaultAsync(ReleasableListing, ct);
 
                     if (listing is null)
                     {
                         throw Error("LISTING_NOT_CANCELLABLE");
                     }
 
-                    listing.ListingStatus = ListingStatus.Cancelled;
+                    // An Expired listing keeps its status so the seller still sees why it left the market.
+                    if (listing.ListingStatus == ListingStatus.Verified)
+                    {
+                        listing.ListingStatus = ListingStatus.Cancelled;
+                    }
                     listing.UpdatedAt = now;
                 }
 

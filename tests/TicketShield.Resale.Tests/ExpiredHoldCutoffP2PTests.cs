@@ -42,10 +42,11 @@ public sealed class ExpiredHoldCutoffP2PTests(ResaleFixture f) : IClassFixture<R
     [Fact]
     public async Task Hold_timeout_while_event_is_still_open_returns_listing_to_marketplace()
     {
-        var listingId = await PublishPublicListingAsync();
         // Both tests share one event, and the other test moves it inside the 2-hour
-        // purchase cut-off. Move it out first so this hold does not depend on test order.
-        await MoveEventDaysFromNowAsync(listingId, 15);
+        // purchase cut-off. Move it out first so this test does not depend on test order:
+        // publishing inside the cutoff is refused (BR-L04), so this must happen before publishing.
+        await MoveSharedEventDaysFromNowAsync(15);
+        var listingId = await PublishPublicListingAsync();
 
         var hold = await f.Post($"api/v1/resale-listings/{listingId}/hold", new { }, seller: Buyer);
         Assert.Equal(HttpStatusCode.OK, hold.Status);
@@ -67,6 +68,17 @@ public sealed class ExpiredHoldCutoffP2PTests(ResaleFixture f) : IClassFixture<R
         var published = await f.Post("api/resale-listings", new { verificationId, resalePrice = 2_000_000, isPrivate = false });
         Assert.Equal(HttpStatusCode.OK, published.Status);
         return published.Body.GetProperty("data").GetProperty("listingId").GetGuid();
+    }
+
+    private async Task MoveSharedEventDaysFromNowAsync(int days)
+    {
+        var start = DateTimeOffset.UtcNow.AddDays(days);
+        await f.Sql(
+            f.Database.CoreConnection,
+            "UPDATE events SET event_start_at = @start, event_end_at = @end WHERE id = @id",
+            ("start", start),
+            ("end", start.AddHours(3)),
+            ("id", Guid.Parse(ResaleFixture.Event)));
     }
 
     private Task MoveEventWithinCutoffAsync(Guid listingId) =>
