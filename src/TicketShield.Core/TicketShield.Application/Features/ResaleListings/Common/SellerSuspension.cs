@@ -66,9 +66,11 @@ public static class SellerSuspension
         if (verification != null)
         {
             // ADM-15: an earlier suspension may have taken listings down without getting the tickets back from the
-            // organizer. Retry those too: listings of this seller that are Cancelled, were never paid for, and whose
-            // show is still ahead. A listing whose workflow is already closed returns at once, so this is safe to repeat.
-            var neverPaid = new[] { EscrowStatus.Pending, EscrowStatus.Cancelled, EscrowStatus.Expired };
+            // organizer. Retry those too: listings of this seller that are Cancelled, were never handed to a buyer, and
+            // whose show is still ahead. A listing whose workflow is already closed returns at once, so this is safe to
+            // repeat. Refunded counts as never handed over: a payment that came after the hold ended is sent back and
+            // the listing stays on sale (TC-PAY-12), and a ticket that did go to a buyer has its listing Sold, not Cancelled.
+            var neverPaid = new[] { EscrowStatus.Pending, EscrowStatus.Cancelled, EscrowStatus.Expired, EscrowStatus.Refunded };
             var leftovers = await db.ResaleListings
                 .Where(l => l.SellerId == sellerId &&
                             l.ListingStatus == ListingStatus.Cancelled &&
