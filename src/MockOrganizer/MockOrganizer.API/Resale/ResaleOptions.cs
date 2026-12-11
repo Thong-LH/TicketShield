@@ -19,6 +19,8 @@ public sealed class ResaleOptions
     public int RequestsPerRequesterPerHour { get; set; } = 30;
     public int FailuresPerTicketPerHour { get; set; } = 10;
     public int FailuresPerRequesterPerHour { get; set; } = 20;
+    public int ResaleCutoffMinutes { get; set; } = 120;
+    public int MaxTicketsPerAccountPerEvent { get; set; } = 4;
     public Dictionary<string, TicketMapping> TicketMappings { get; set; } = new(StringComparer.Ordinal);
     public SmtpOptions Smtp { get; set; } = new();
 

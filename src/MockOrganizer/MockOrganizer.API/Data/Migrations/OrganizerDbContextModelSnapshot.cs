@@ -222,6 +222,11 @@ namespace MockOrganizer.API.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("owner_phone");
 
+                    b.Property<string>("PreviousTicketCode")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("previous_ticket_code");
+
                     b.Property<string>("SeatZone")
                         .IsRequired()
                         .HasColumnType("text")
@@ -237,12 +242,19 @@ namespace MockOrganizer.API.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("ticket_code");
 
+                    b.Property<DateTimeOffset?>("TransferredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("transferred_at");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
 
                     b.HasKey("Id")
                         .HasName("pk_mock_tickets");
+
+                    b.HasIndex("PreviousTicketCode")
+                        .HasDatabaseName("ix_mock_tickets_previous_ticket_code");
 
                     b.HasIndex("TicketCode")
                         .IsUnique()

@@ -271,7 +271,7 @@ public class AntiBotGuardService(
         };
     }
 
-    internal static AntiBotScoreResponse ApplyDeterministicIntegrityGuard(
+    public static AntiBotScoreResponse ApplyDeterministicIntegrityGuard(
         AntiBotScoreResponse score,
         BotRiskVectorV2 vector,
         AntiBotScoringOptions options)
@@ -323,7 +323,9 @@ public class AntiBotGuardService(
             triggers.Add("network_inconsistency");
         }
 
-        if (vector.ConcurrentHold >= 4.0f || vector.DeviceAccountOverlap >= 6.0f)
+        if (vector.ConcurrentHold >= 4.0f
+            || vector.DeviceAccountOverlap >= 6.0f
+            || (vector.DeviceAccountOverlap >= 3.0f && vector.ConcurrentHold >= 2.0f))
         {
             bool heavyCluster = vector.ConcurrentHold >= 6.0f
                 || vector.DeviceAccountOverlap >= 10.0f

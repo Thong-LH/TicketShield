@@ -9,6 +9,7 @@ using Npgsql;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Helpers;
 using TicketShield.Application.Common.Models;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Application.Resale;
 using TicketShield.Contracts;
 using TicketShield.Contracts.Organizer.V1;
@@ -30,6 +31,7 @@ public class TicketVerificationService : ITicketVerificationService
     private readonly OrganizerConnectionOptions _options;
     private readonly TimeProvider _clock;
     private readonly ISystemSettingRepository _settingRepository;
+    private readonly IEscrowBufferSettings? _bufferSettings;
     private readonly bool _allowDevelopmentProfileSync;
 
     public TicketVerificationService(
@@ -38,13 +40,15 @@ public class TicketVerificationService : ITicketVerificationService
         OrganizerConnectionOptions options,
         TimeProvider clock,
         ISystemSettingRepository settingRepository,
-        IHostEnvironment hostEnvironment)
+        IHostEnvironment hostEnvironment,
+        IEscrowBufferSettings? bufferSettings = null)
     {
         _db = db;
         _gateway = gateway;
         _options = options;
         _clock = clock;
         _settingRepository = settingRepository;
+        _bufferSettings = bufferSettings;
         _allowDevelopmentProfileSync = hostEnvironment.IsDevelopment();
     }
 
@@ -947,15 +951,19 @@ public class TicketVerificationService : ITicketVerificationService
                 // Re-check right before publishing in case verification started before or concurrently
                 await EnsureNotInPurchaseEscrowAsync(s.TicketCode, ct);
 
-                var eventAvailable = await _db.TicketTiers
+                var cutoff = await ResaleCutoff.GetAsync(_bufferSettings, ct);
+                var eventInfo = await _db.TicketTiers
                     .Where(t => t.Id == mapping.TierId
-                             && t.EventId == mapping.EventId 
-                             && t.Event.OrganizerId == organizer 
-                             && t.Event.ResaleDeadline > now 
+                             && t.EventId == mapping.EventId
+                             && t.Event.OrganizerId == organizer
                              && t.Event.Status == "UPCOMING")
-                    .AnyAsync(ct);
+                    .Select(t => new { t.Event.ResaleDeadline, t.Event.EventStartAt })
+                    .FirstOrDefaultAsync(ct);
 
-                if (!eventAvailable)
+                if (eventInfo is null
+                    || eventInfo.ResaleDeadline <= now
+                    || eventInfo.EventStartAt <= now
+                    || ResaleCutoff.IsPast(eventInfo.EventStartAt, cutoff, now))
                 {
                     throw Error("EVENT_NOT_AVAILABLE");
                 }

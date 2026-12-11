@@ -230,6 +230,12 @@ public sealed class OrganizerResaleGrpcService(
             if (!Guid.TryParse(request.Ticket.OrganizerId, out var requestedOrgId) || ticket.OrganizerId != requestedOrgId)
                 throw Fail("TICKET_NOT_FOUND", StatusCode.NotFound);
             if (ticket.Status != "VALID") throw Fail("TICKET_NOT_AVAILABLE");
+            if (ticket.EventStartAt.HasValue)
+            {
+                var cutoff = TimeSpan.FromMinutes(Math.Max(0, options.ResaleCutoffMinutes));
+                if (ticket.EventStartAt.Value <= Now || ticket.EventStartAt.Value - cutoff <= Now)
+                    throw Fail("EVENT_RESALE_CLOSED");
+            }
             await GetTicketMapping(ticket, ct);
             var currentLock = await db.Read<LockRecord>("current:" + Hash(ticket.TicketCode), ct);
             if (currentLock is not null && currentLock.ReleasedAt is null) throw Fail("TICKET_LOCKED");
@@ -403,6 +409,8 @@ public sealed class OrganizerResaleGrpcService(
                 OwnerEmail = request.NewOwnerEmail,
                 OwnerName = request.NewOwnerName,
                 OwnerPhone = string.IsNullOrWhiteSpace(request.NewOwnerPhone) ? oldTicket.OwnerPhone : request.NewOwnerPhone,
+                PreviousTicketCode = oldTicket.TicketCode,
+                TransferredAt = Now,
                 Status = "VALID",
                 CreatedAt = Now,
                 UpdatedAt = Now
