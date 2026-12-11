@@ -19,6 +19,8 @@ public class GetMarketplaceListingsQuery : IRequest<ApiResponse<PaginatedList<Re
     public string? DateRange { get; set; }
     /// <summary>newest (default), price-asc or date-asc.</summary>
     public string? SortBy { get; set; }
+    /// <summary>Signed-in user viewing the marketplace (null for guests); used only to mark their own holds.</summary>
+    public Guid? ViewerId { get; set; }
 
     public GetMarketplaceListingsQuery() { }
 

@@ -196,6 +196,7 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             listing.ListingStatus = ListingStatus.Transacting;
 
             EscrowTransaction escrow;
+            var extended = false;
             if (renewing)
             {
                 // Same buyer extending their open hold, at most Hold_MaxExtensions times; after that the hold
@@ -203,6 +204,7 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 escrow = activePendingEscrow!;
                 if (escrow.HoldExtensionCount < maxExtensions)
                 {
+                    extended = true;
                     escrow.HoldExtensionCount++;
                     escrow.UnlockAt = unlockAt;
                 }
@@ -283,12 +285,15 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 HoldDurationSeconds = (int)Math.Max(0, (unlockAt - DateTimeOffset.UtcNow).TotalSeconds),
                 HoldExtensionCount = escrow.HoldExtensionCount,
                 MaxHoldExtensions = maxExtensions,
+                IsRenewal = renewing,
+                HoldExtended = extended,
                 ServerNow = now
             };
 
             return ApiResponse<HoldListingForPurchaseResponse>.SuccessResponse(
                 response,
-                "Ticket reserved successfully! Please complete payment within 10 minutes.");
+                HoldMessage(renewing, extended, escrow.HoldExtensionCount, maxExtensions,
+                    "Ticket reserved successfully! Please complete payment within 10 minutes."));
         }
         catch
         {
@@ -304,6 +309,21 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
     /// <summary>D2: admin setting Hold_MaxExtensions (default 1): how often a buyer may extend one payment hold.</summary>
     public const string MaxHoldExtensionsKey = "Hold_MaxExtensions";
     public const int DefaultMaxHoldExtensions = 1;
+
+    /// <summary>
+    /// TC-PAY-15: the message for a hold call. A buyer coming back to their own open hold is told whether it
+    /// was extended or had already used its extensions; the amount and payment code never change.
+    /// </summary>
+    internal static string HoldMessage(bool renewing, bool extended, int count, int max, string firstHoldMessage)
+    {
+        if (!renewing) return firstHoldMessage;
+        if (extended)
+        {
+            return $"Hold extended ({count} of {max}). The amount and payment code stay the same." +
+                   (count >= max ? " It cannot be extended again." : string.Empty);
+        }
+        return "This hold cannot be extended any more. The amount and payment code stay the same.";
+    }
 
     private async Task<int> MaxHoldExtensionsAsync(CancellationToken cancellationToken)
     {
@@ -617,12 +637,14 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
             EscrowTransaction escrow;
 
             var maxExtensions = await MaxHoldExtensionsAsync(cancellationToken);
+            var extended = false;
             if (isRenew)
             {
                 escrow = existingBundleEscrow!;
                 // D2: an extension, at most Hold_MaxExtensions times; after that the hold keeps its own end time.
                 if (escrow.HoldExtensionCount < maxExtensions)
                 {
+                    extended = true;
                     escrow.HoldExtensionCount++;
                     escrow.UnlockAt = unlockAt;
                 }
@@ -754,6 +776,8 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
                 HoldDurationSeconds = (int)Math.Max(0, (unlockAt - DateTimeOffset.UtcNow).TotalSeconds),
                 HoldExtensionCount = escrow.HoldExtensionCount,
                 MaxHoldExtensions = maxExtensions,
+                IsRenewal = isRenew,
+                HoldExtended = extended,
                 ServerNow = now,
                 BundleId = bundleId,
                 BundleTotalTickets = selectedListings.Count,
@@ -762,7 +786,8 @@ public class HoldListingForPurchaseCommandHandler : IRequestHandler<HoldListingF
 
             return ApiResponse<HoldListingForPurchaseResponse>.SuccessResponse(
                 response,
-                $"{(selectedListings.Count > 1 ? $"Ticket bundle ({selectedListings.Count} tickets)" : "Ticket")} reserved successfully! Please complete payment within 10 minutes.");
+                HoldMessage(isRenew, extended, escrow.HoldExtensionCount, maxExtensions,
+                    $"{(selectedListings.Count > 1 ? $"Ticket bundle ({selectedListings.Count} tickets)" : "Ticket")} reserved successfully! Please complete payment within 10 minutes."));
         }
         catch
         {
