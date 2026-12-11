@@ -4,6 +4,8 @@ using CloudinaryDotNet;
 using CloudinaryDotNet.Actions;
 using Microsoft.Extensions.Logging;
 using TicketShield.Application.Common.Interfaces;
+using TicketShield.Application.Features.Disputes;
+using TicketShield.Domain.Exceptions;
 
 namespace TicketShield.Infrastructure.Services;
 
@@ -14,6 +16,7 @@ namespace TicketShield.Infrastructure.Services;
 public class CloudinaryStorageService : IStorageService
 {
     public const string HttpClientName = "cloudinary-storage";
+    public const string SupportImageClientName = "support-receipt-reader";
     private const int MaxDownloadRetries = 4;
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(1.5);
 
@@ -146,6 +149,47 @@ public class CloudinaryStorageService : IStorageService
         }
 
         return result.SecureUrl.AbsoluteUri;
+    }
+
+    public async Task<(byte[] Content, string Extension)> ReadSupportImageAsync(string attachment, CancellationToken cancellationToken)
+    {
+        byte[] content;
+        string? contentType;
+        if (attachment.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            var separator = attachment.IndexOf(";base64,", StringComparison.OrdinalIgnoreCase);
+            if (separator < 5 || attachment.Length - separator - 8 > 4 * ((DisputeEvidenceImages.MaxBytes + 2) / 3))
+                throw new BusinessRuleViolationException("Invalid support image attachment.");
+
+            contentType = attachment[5..separator];
+            try
+            {
+                content = Convert.FromBase64String(attachment[(separator + 8)..]);
+            }
+            catch (FormatException)
+            {
+                throw new BusinessRuleViolationException("Invalid support image attachment.");
+            }
+        }
+        else
+        {
+            // Accept the exact CDN URL format produced by the support upload endpoint.
+            var folder = Regex.Escape(_options.RootFolder.TrimEnd('/'));
+            var cloud = Regex.Escape(_options.CloudName);
+            var pattern = $@"\Ahttps://res\.cloudinary\.com/{cloud}/image/upload/(?:v[0-9]+/)?{folder}/support-receipts/support-[a-f0-9]{{32}}\.(?:jpe?g|png|webp)\z";
+            if (string.IsNullOrEmpty(_options.CloudName) || !Regex.IsMatch(attachment, pattern, RegexOptions.CultureInvariant))
+                throw new BusinessRuleViolationException("The attachment is not a TicketShield support image.");
+
+            using var client = _httpClientFactory.CreateClient(SupportImageClientName);
+            using var response = await client.GetAsync(attachment, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            contentType = response.Content.Headers.ContentType?.MediaType;
+            content = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        }
+
+        if (!DisputeEvidenceImages.TryGetFormat(content, contentType, out var extension, out _))
+            throw new BusinessRuleViolationException("The attached file is not a supported evidence image.");
+        return (content, extension);
     }
 
     private async Task<byte[]?> DownloadSourceAsync(string url, CancellationToken cancellationToken)

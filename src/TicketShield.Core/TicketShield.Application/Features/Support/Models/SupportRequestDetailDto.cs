@@ -1,0 +1,36 @@
+using TicketShield.Domain.Enums;
+
+namespace TicketShield.Application.Features.Support.Models;
+
+public sealed record SupportRequestDetailDto(
+    Guid Id,
+    string Code,
+    SupportRequestCategory Category,
+    SupportRequestStatus Status,
+    string Subject,
+    string Description,
+    string? PaymentReference,
+    Guid? RelatedEscrowId,
+    Guid? RelatedListingId,
+    string? RelatedVerificationId,
+    Guid? RelatedDisputeId,
+    string? AttachmentUrl,
+    Guid UserId,
+    string CustomerName,
+    string CustomerEmail,
+    string? CustomerPhone,
+    Guid? AssignedStaffId,
+    string? AssignedStaffName,
+    bool EscalatedToAdmin,
+    Guid? EscalatedByStaffId,
+    SupportResolutionCode? ResolutionCode,
+    string? ResolutionSummary,
+    string? ClosedReason,
+    DateTimeOffset? ResolvedAt,
+    DateTimeOffset? ClosedAt,
+    int EmailResendCount,
+    int ReopenCount,
+    bool BuyerConfirmedDisputeConvert,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    IReadOnlyList<SupportRequestMessageDto> Messages);

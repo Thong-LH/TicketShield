@@ -131,6 +131,68 @@ def build_runtime_calibration_samples(random_state: int = 42) -> Tuple[np.ndarra
             rows.append([wd, vgpu, 0.0, 0.0, -1.0, ua, net, ttc_val, burst_val, hold_val, overlap_val])
         labels.append(1)
 
+    # 3. Adversarial Slow / Pre-loaded Stealth Bots (mo san tab cho 4s-60s, burst thap)
+    for idx in range(180):
+        ttc_val = float(round(rng.uniform(4.0, 55.0), 3))
+        burst_val = float(rng.choice([1.0, 2.0, 3.0, 4.0]))
+        hold_val = float(rng.choice([0.0, 1.0, 2.0, 3.0, 5.0]))
+        overlap_val = float(rng.choice([0.0, 1.0, 2.0, 5.0, 10.0, 18.0]))
+        bucket = idx % 4
+        if bucket == 0:
+            # Stealth bot dinh ca WebDriver + Prototype tampering (giong Incident #2)
+            std_dev = -1.0 if (idx % 2 == 0) else float(round(rng.uniform(1.0, 30.0), 2))
+            rows.append([1.0, 0.0, 1.0, 0.0, std_dev, 0.0, 0.0, ttc_val, burst_val, hold_val, overlap_val])
+        elif bucket == 1:
+            # Stealth plugin giau thanh cong navigator.webdriver nhung dinh prototype_tampered=1
+            std_dev = -1.0 if (idx % 2 == 0) else float(round(rng.uniform(5.0, 85.0), 2))
+            rows.append([0.0, 0.0, 1.0, 0.0, std_dev, 0.0, 0.0, ttc_val, burst_val, hold_val, overlap_val])
+        elif bucket == 2:
+            # Slow WebDriver ro rang khong giau co (co/khong co jitter)
+            std_dev = -1.0 if (idx % 2 == 0) else float(round(rng.uniform(5.0, 120.0), 2))
+            rows.append([1.0, 0.0, 0.0, 0.0, std_dev, 0.0, 0.0, ttc_val, burst_val, max(1.0, hold_val), max(1.0, overlap_val)])
+        else:
+            # Slow Headless VPS GPU (virtual_gpu_detected=1)
+            std_dev = -1.0 if (idx % 2 == 0) else float(round(rng.uniform(2.0, 55.0), 2))
+            rows.append([0.0, 1.0, float(idx % 2), 0.0, std_dev, 0.0, 0.0, ttc_val, burst_val, hold_val, overlap_val])
+        labels.append(1)
+
+    # 4. Slow Raw HTTP API Bots (nghe ngu 4s-45s hoac thieu token, lech Client Hints / missing JS)
+    for idx in range(140):
+        ttc_val = -1.0 if (idx % 4 == 0) else float(round(rng.uniform(3.5, 45.0), 3))
+        burst_val = float(rng.choice([1.0, 2.0, 3.0, 4.0]))
+        hold_val = float(rng.choice([0.0, 1.0, 2.0, 4.0]))
+        overlap_val = float(rng.choice([0.0, 1.0, 3.0, 8.0]))
+        net = float(round(rng.uniform(0.85, 1.0), 2))
+        ua = float(rng.choice([0.0, 0.5, 1.0]))
+        if idx % 2 == 0:
+            rows.append([-1.0, -1.0, -1.0, -1.0, -1.0, ua, net, ttc_val, burst_val, hold_val, overlap_val])
+        else:
+            std_dev = -1.0 if (idx % 3 != 0) else float(round(rng.uniform(0.5, 12.0), 2))
+            rows.append([0.0, 0.0, 0.0, 0.0, std_dev, ua, net, ttc_val, burst_val, hold_val, overlap_val])
+        labels.append(1)
+
+    # 5. Slow Multi-Tab / Multi-Email Cluster (xoay email hoac om nhieu hold cung luc)
+    for _ in range(100):
+        ttc_val = float(round(rng.uniform(4.0, 35.0), 3))
+        burst_val = float(rng.choice([1.0, 2.0, 3.0]))
+        hold_val = float(rng.uniform(4.0, 12.0))
+        overlap_val = float(rng.uniform(5.0, 25.0))
+        std_dev = float(round(rng.uniform(10.0, 85.0), 2))
+        rows.append([0.0, 0.0, 0.0, 0.0, std_dev, 0.0, 0.0, ttc_val, burst_val, hold_val, overlap_val])
+        labels.append(1)
+
+    # 6. Tang cuong bien Nguoi dung that / Brave Farbling (khong bi oan khi thu lai don le)
+    for idx in range(280):
+        canvas = 1.0 if (idx % 2 == 0) else 0.0
+        ttc_val = float(round(rng.uniform(5.0, 55.0), 3))
+        std_dev = -1.0 if (idx % 8 == 0 and ttc_val >= 8.0) else float(round(rng.uniform(55.0, 240.0), 2))
+        ua = 0.5 if (idx % 7 == 0) else 0.0
+        hold_val = 1.0 if (idx % 5 == 0) else 0.0
+        overlap_val = float(rng.choice([0.0, 1.0]))
+        burst_val = float(rng.choice([1.0, 2.0, 3.0, 4.0])) if std_dev > 0.0 else 1.0
+        rows.append([0.0, 0.0, 0.0, canvas, std_dev, ua, 0.0, ttc_val, burst_val, hold_val, overlap_val])
+        labels.append(0)
+
     return np.asarray(rows, dtype=np.float32), np.asarray(labels, dtype=np.int64)
 
 

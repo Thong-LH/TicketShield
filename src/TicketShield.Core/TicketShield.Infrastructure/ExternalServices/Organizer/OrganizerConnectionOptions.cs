@@ -12,5 +12,6 @@ public sealed class OrganizerConnectionOptions
     public string HmacKey { get; set; } = string.Empty;
     public string OrganizerId { get; set; } = string.Empty;
     public int DeadlineSeconds { get; set; } = 15;
+    public int AbandonedVerificationMinutes { get; set; } = 30;
     public Dictionary<string, CoreTicketMapping> Mappings { get; set; } = new(StringComparer.Ordinal);
 }

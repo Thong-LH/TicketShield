@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Hosting;
@@ -25,8 +26,14 @@ public static class DependencyInjection
             provider.GetRequiredService<TicketShieldDbContext>());
 
         // Notification & Template Services (Sprint MF-03)
+        services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<IEmailTemplateService, Services.EmailTemplateService>();
+        services.AddScoped<ISmtpMailSender, Services.SmtpClientMailSender>();
         services.AddScoped<IEmailService, Services.SmtpEmailService>();
+        if (configuration.GetValue<bool?>("EmailRetry:WorkerEnabled") ?? true)
+        {
+            services.AddHostedService<Workers.EmailRetryWorker>();
+        }
         // Dynamic Resale Fee Services (BE-CORE-2.6.2)
         services.AddMemoryCache();
         services.AddScoped<ISystemSettingRepository, Persistence.Repositories.SystemSettingRepository>();
@@ -55,6 +62,11 @@ public static class DependencyInjection
             client.Timeout = TimeSpan.FromSeconds(30);
         });
         services.AddScoped<IStorageService, Services.CloudinaryStorageService>();
+        services.AddHttpClient(Services.CloudinaryStorageService.SupportImageClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(10);
+            client.MaxResponseContentBufferSize = TicketShield.Application.Features.Disputes.DisputeEvidenceImages.MaxBytes;
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient<ISettlementClient, Services.HttpSettlementClient>(client =>
         {
             var baseUrl = configuration["Settlement:BaseUrl"] ?? "http://localhost:5005";

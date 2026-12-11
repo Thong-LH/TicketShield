@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.ResaleListings.Commands.ProcessSePayWebhook;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
 
@@ -23,17 +24,13 @@ public class SimulatePaymentSuccessCommandHandler : IRequestHandler<SimulatePaym
 
     public async Task<ApiResponse<ProcessSePayWebhookResponse>> Handle(SimulatePaymentSuccessCommand request, CancellationToken cancellationToken)
     {
-        // FIX Lỗi 27: EscrowTransaction chỉ lưu ListingId của vé đại diện đầu tiên trong Combo.
-        // Khi dev thử nghiệm bấm simulate cho vé con thứ 2/3/4, cần tìm theo BundleId.
-        var escrow = await _dbContext.EscrowTransactions
+        var currentUserId = _currentUser?.UserId;
+        var escrow = await BundleHoldScope.OrdersForListings(_dbContext, [request.ListingId])
             .AsNoTracking()
-            .Where(e => e.Status == EscrowStatus.Pending &&
-                        (e.ListingId == request.ListingId
-                         || e.BundleId == _dbContext.ResaleListings
-                             .Where(l => l.Id == request.ListingId)
-                             .Select(l => (Guid?)l.BundleId)
-                             .FirstOrDefault()))
-            .OrderByDescending(e => e.CreatedAt)
+            .Where(e => e.Status == EscrowStatus.Pending)
+            .OrderByDescending(e => e.BuyerId == currentUserId)
+            .ThenByDescending(e => e.EscrowListings.Any(link => link.ListingId == request.ListingId) || e.ListingId == request.ListingId)
+            .ThenByDescending(e => e.CreatedAt)
             .FirstOrDefaultAsync(cancellationToken);
 
         if (escrow == null || string.IsNullOrWhiteSpace(escrow.PaymentReference))

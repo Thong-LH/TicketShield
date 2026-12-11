@@ -150,7 +150,7 @@ public class AntiBotGatewayServicesTests
 
         // Assert
         Assert.True(scoring.IsModelV2Ready);
-        Assert.Equal("a13e1f949d3cdfe1d5b58e23a02d08cd7f218ab651a1e7265e11a28d4be1767d", scoring.ModelV2Sha256);
+        Assert.Equal("39c0d56b08ab890a4832676250c892880a52967cb129bf63cc7f2dc7040a21f5", scoring.ModelV2Sha256);
     }
 
     [Fact]
@@ -286,6 +286,24 @@ public class AntiBotGatewayServicesTests
         var r3 = await service.MeasureTelemetryAsync("127.0.0.1", "fp_123", email);
 
         // Assert: Do là đếm lạc quan nguyên tử (đọc trước khi ghi nhận lượt hiện tại)
+        Assert.Equal(0.0f, r1.ConcurrentHold);
+        Assert.Equal(1.0f, r2.ConcurrentHold);
+        Assert.Equal(2.0f, r3.ConcurrentHold);
+    }
+
+    [Fact]
+    public async Task RedisService_AtomicHold_TracksAcrossRotatedEmailsForSameDevice()
+    {
+        // Arrange: Puppeteer bot mở nhiều tab với email xoay vòng trên cùng một deviceFingerprint
+        var service = new AntiBotRedisService(null, _config, _clock);
+        const string sharedFp = "fp_puppeteer_multi_tab_888";
+
+        // Act
+        var r1 = await service.MeasureTelemetryAsync("10.0.0.5", sharedFp, "scalper_t1@bot.vn");
+        var r2 = await service.MeasureTelemetryAsync("10.0.0.5", sharedFp, "scalper_t2@bot.vn");
+        var r3 = await service.MeasureTelemetryAsync("10.0.0.5", sharedFp, "scalper_t3@bot.vn");
+
+        // Assert: Device-level sliding window hold phải tăng dần thay vì reset về 0 khi đổi email
         Assert.Equal(0.0f, r1.ConcurrentHold);
         Assert.Equal(1.0f, r2.ConcurrentHold);
         Assert.Equal(2.0f, r3.ConcurrentHold);
@@ -532,6 +550,73 @@ public class AntiBotGatewayServicesTests
         guardMock.Verify(g => g.EvaluateCheckoutGuardAsync(
             Moq.It.IsAny<CheckoutTelemetryContext>(), Moq.It.IsAny<CancellationToken>()), Moq.Times.Never);
         factoryMock.Verify(f => f.CreateClient("organizer-analytics"), Moq.Times.Never);
+    }
+
+    [Fact]
+    public void ScoringServiceV2_SlowPreloadedStealthAndRawApiBots_ShouldNotAllow()
+    {
+        var options = Options.Create(new AntiBotScoringOptions());
+        using var scoring = new AntiBotScoringService(options, NullLogger<AntiBotScoringService>.Instance);
+
+        // Incident #2 thực tế từ demo_puppeteer_bot.mjs --stealth + manual slow retry (từng đạt 0.1587 Allow)
+        var slowStealthBot = new BotRiskVectorV2
+        {
+            IsWebDriver = 1.0f,
+            VirtualGpuDetected = 0.0f,
+            PrototypeTampered = 1.0f,
+            CanvasTampered = 0.0f,
+            ActionIntervalStdDev = -1.0f,
+            UaMatchLevel = 0.0f,
+            NetworkInconsistencyScore = 0.0f,
+            TimeToCheckout = 7.56f,
+            BurstRate10s = 2.0f,
+            ConcurrentHold = 1.0f,
+            DeviceAccountOverlap = 18.0f
+        };
+
+        var stealthRes = scoring.EvaluateV2(slowStealthBot);
+        Assert.Equal("Block", stealthRes.Decision);
+        Assert.True(stealthRes.RiskScore >= 0.75f, $"Expected Slow Stealth Bot >= 0.75, got {stealthRes.RiskScore}");
+
+        // Incident #3: Raw HTTP API script (demo_bot_attack.py) ngủ 5s nhưng network_inconsistency_score = 1.0 và thiếu JS telemetry
+        var slowRawApiBot = new BotRiskVectorV2
+        {
+            IsWebDriver = -1.0f,
+            VirtualGpuDetected = -1.0f,
+            PrototypeTampered = -1.0f,
+            CanvasTampered = -1.0f,
+            ActionIntervalStdDev = -1.0f,
+            UaMatchLevel = 1.0f,
+            NetworkInconsistencyScore = 1.0f,
+            TimeToCheckout = 5.5f,
+            BurstRate10s = 1.0f,
+            ConcurrentHold = 0.0f,
+            DeviceAccountOverlap = 0.0f
+        };
+
+        var rawApiRes = scoring.EvaluateV2(slowRawApiBot);
+        Assert.Equal("Block", rawApiRes.Decision);
+        Assert.True(rawApiRes.RiskScore >= 0.75f, $"Expected Slow Raw API Bot >= 0.75, got {rawApiRes.RiskScore}");
+
+        // Preserve Brave Farbling (0% False Positive)
+        var braveHuman = new BotRiskVectorV2
+        {
+            IsWebDriver = 0.0f,
+            VirtualGpuDetected = 0.0f,
+            PrototypeTampered = 0.0f,
+            CanvasTampered = 1.0f,
+            ActionIntervalStdDev = 165.0f,
+            UaMatchLevel = 0.0f,
+            NetworkInconsistencyScore = 0.0f,
+            TimeToCheckout = 14.5f,
+            BurstRate10s = 1.0f,
+            ConcurrentHold = 0.0f,
+            DeviceAccountOverlap = 0.0f
+        };
+
+        var braveRes = scoring.EvaluateV2(braveHuman);
+        Assert.Equal("Allow", braveRes.Decision);
+        Assert.True(braveRes.RiskScore < 0.35f, $"Expected Brave Human < 0.35, got {braveRes.RiskScore}");
     }
 
     private sealed class MockHttpHandler(System.Net.HttpStatusCode status, string body) : HttpMessageHandler

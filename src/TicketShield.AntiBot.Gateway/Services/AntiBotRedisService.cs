@@ -52,17 +52,23 @@ return max_count
     // Lua Script 2: Atomic Optimistic Hold Tracking qua Redis ZSET (SCRUM-273 / Spec 08)
     // Nguyên tử trong 1 roundtrip: Xóa hold cũ quá hạn (600s) -> Đọc số hold hiện tại -> Ghi hold mới
     private const string AtomicHoldLuaScript = @"
-local key = KEYS[1]
 local now = tonumber(ARGV[1])
 local cutoff = now - tonumber(ARGV[2])
 local member = ARGV[3]
 local ttl = tonumber(ARGV[4])
+local max_hold = 0
 
-redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff)
-local current_hold = redis.call('ZCARD', key)
-redis.call('ZADD', key, now, member)
-redis.call('EXPIRE', key, ttl)
-return current_hold
+for i, key in ipairs(KEYS) do
+    redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff)
+    local current_hold = redis.call('ZCARD', key)
+    if current_hold > max_hold then
+        max_hold = current_hold
+    end
+    redis.call('ZADD', key, now, member)
+    redis.call('EXPIRE', key, ttl)
+end
+
+return max_hold
 ";
 
     // Lua Script 3: Device Account Overlap (Redis Set / ZSET 24h sliding)
@@ -121,7 +127,7 @@ return count
         var isRedis = _redis != null && _redis.IsConnected;
 
         var burstTask = MeasureBurstRateAsync(clientIp, deviceFingerprint, buyerEmail);
-        var holdTask = MeasureAtomicHoldAsync(buyerEmail);
+        var holdTask = MeasureAtomicHoldAsync(buyerEmail, deviceFingerprint);
         var overlapTask = MeasureDeviceOverlapAsync(deviceFingerprint, buyerEmail);
 
         await Task.WhenAll(burstTask, holdTask, overlapTask);
@@ -187,11 +193,25 @@ return count
         return maxCount;
     }
 
-    private async Task<float> MeasureAtomicHoldAsync(string? buyerEmail)
+    private async Task<float> MeasureAtomicHoldAsync(string? buyerEmail, string? deviceFingerprint)
     {
-        if (string.IsNullOrWhiteSpace(buyerEmail)) return 0.0f;
+        var keys = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(buyerEmail))
+        {
+            keys.Add($"{_prefix}hold:zset:{buyerEmail.Trim().ToLowerInvariant()}");
+        }
 
-        var key = $"{_prefix}hold:zset:{buyerEmail.Trim().ToLowerInvariant()}";
+        if (!string.IsNullOrWhiteSpace(deviceFingerprint))
+        {
+            var normalizedFp = deviceFingerprint.Trim();
+            if (!string.Equals(normalizedFp, "unknown", StringComparison.OrdinalIgnoreCase))
+            {
+                keys.Add($"{_prefix}hold:dev:{normalizedFp.ToLowerInvariant()}");
+            }
+        }
+
+        if (keys.Count == 0) return 0.0f;
+
         var nowMs = _clock.GetUtcNow().ToUnixTimeMilliseconds();
 
         if (_redis != null && _redis.IsConnected)
@@ -200,9 +220,10 @@ return count
             {
                 var db = _redis.GetDatabase();
                 var member = $"{nowMs}:{Guid.NewGuid():N}";
+                var redisKeys = keys.Select(k => (RedisKey)k).ToArray();
                 var result = await db.ScriptEvaluateAsync(
                     AtomicHoldLuaScript,
-                    new RedisKey[] { key },
+                    redisKeys,
                     new RedisValue[]
                     {
                         nowMs,
@@ -218,16 +239,24 @@ return count
             }
         }
 
-        // In-memory atomic hold fallback
-        var list = _memoryHoldStore.GetOrAdd(key, _ => new List<long>());
+        // In-memory atomic hold fallback (kiểm tra đồng thời cả email và device fingerprint)
+        var maxCount = 0;
         var cutoff = nowMs - (long)HoldWindow.TotalMilliseconds;
-        lock (list)
+        foreach (var key in keys)
         {
-            list.RemoveAll(ts => ts < cutoff);
-            var currentCount = list.Count;
-            list.Add(nowMs);
-            return currentCount;
+            var list = _memoryHoldStore.GetOrAdd(key, _ => new List<long>());
+            lock (list)
+            {
+                list.RemoveAll(ts => ts < cutoff);
+                if (list.Count > maxCount)
+                {
+                    maxCount = list.Count;
+                }
+                list.Add(nowMs);
+            }
         }
+
+        return maxCount;
     }
 
     private async Task<float> MeasureDeviceOverlapAsync(string? deviceFingerprint, string? account)

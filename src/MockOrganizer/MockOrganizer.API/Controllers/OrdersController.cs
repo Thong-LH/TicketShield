@@ -331,6 +331,45 @@ public class OrdersController(
                 var firstTier = tiers[request.TierId];
                 if (tiers.Values.Any(t => t.EventId != firstTier.EventId))
                     return BadRequest(new { message = "All cart items must belong to the same event." });
+
+                var maxPerAccount = resaleOptions?.MaxTicketsPerAccountPerEvent > 0
+                    ? resaleOptions.MaxTicketsPerAccountPerEvent
+                    : 4;
+                var requestedTotal = lines.Sum(l => l.Quantity);
+                if (requestedTotal > maxPerAccount)
+                {
+                    return BadRequest(new
+                    {
+                        code = "TICKET_LIMIT_EXCEEDED",
+                        message = $"Each account can purchase at most {maxPerAccount} tickets per event.",
+                        maxAllowed = maxPerAccount,
+                        requested = requestedTotal
+                    });
+                }
+
+                if (!string.IsNullOrWhiteSpace(request.BuyerEmail))
+                {
+                    var normalizedEmail = request.BuyerEmail.Trim().ToLowerInvariant();
+                    var alreadyPurchased = await db.MockOrders
+                        .Where(o => o.EventId == firstTier.EventId
+                                 && o.Status == "SUCCESS"
+                                 && o.BuyerEmail != null
+                                 && o.BuyerEmail.ToLower() == normalizedEmail)
+                        .SumAsync(o => (int?)o.Quantity, ct) ?? 0;
+
+                    if (alreadyPurchased + requestedTotal > maxPerAccount)
+                    {
+                        return Conflict(new
+                        {
+                            code = "TICKET_LIMIT_EXCEEDED",
+                            message = $"Account ticket limit reached ({alreadyPurchased}/{maxPerAccount} tickets already purchased for this event).",
+                            maxAllowed = maxPerAccount,
+                            alreadyPurchased,
+                            requested = requestedTotal
+                        });
+                    }
+                }
+
                 foreach (var line in lines)
                 {
                     var available = tiers[line.TierId].AvailableQuantity;

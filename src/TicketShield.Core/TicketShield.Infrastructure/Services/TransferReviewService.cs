@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Features.ResaleListings.Commands.ProcessSePayWebhook;
+using TicketShield.Application.Features.ResaleListings.Common;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
 
@@ -283,9 +284,17 @@ public sealed class TransferReviewService : ITransferReviewService
             var siblings = await _db.ResaleListings
                 .Where(l => l.BundleId == escrow.BundleId && l.ListingStatus == ListingStatus.Transacting && !ids.Contains(l.Id))
                 .ToListAsync(ct);
-            foreach (var sibling in siblings)
+            if (siblings.Count > 0)
             {
-                sibling.ListingStatus = ListingStatus.Verified;
+                var protectedIds = await BundleHoldScope.GetProtectedListingIdsAsync(
+                    _db, siblings.Select(s => s.Id).ToList(), escrow.Id, DateTimeOffset.UtcNow, ct);
+                foreach (var sibling in siblings)
+                {
+                    if (!protectedIds.Contains(sibling.Id))
+                    {
+                        sibling.ListingStatus = ListingStatus.Verified;
+                    }
+                }
             }
         }
     }

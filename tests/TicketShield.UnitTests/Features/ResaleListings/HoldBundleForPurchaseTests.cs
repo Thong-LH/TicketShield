@@ -514,7 +514,7 @@ public class HoldBundleForPurchaseTests
     }
 
     [Fact]
-    public async Task HoldBundle_WhenFlexibleAndBuyerSelectsTwoOfThree_CalculatesPriceForTwoAndLocksAllThree()
+    public async Task HoldBundle_WhenFlexibleAndBuyerSelectsTwoOfThree_CalculatesPriceForTwoAndLeavesRemainingVerified()
     {
         // Arrange
         var (dbContext, seller, buyer1, _, _) = CreateInMemoryDbContextWithServices();
@@ -593,9 +593,11 @@ public class HoldBundleForPurchaseTests
         Assert.Equal(100_000m, result.Data.BuyerFee);
         Assert.Equal(2_100_000m, result.Data.TotalBuyerPaid);
 
-        // All 3 listings in bundle must be locked to Transacting during hold
+        // Selected 2 listings are Transacting while the remaining unselected ticket stays Verified
         var dbListings = await dbContext.ResaleListings.Where(l => l.BundleId == bundleId).ToListAsync();
-        Assert.All(dbListings, l => Assert.Equal(ListingStatus.Transacting, l.ListingStatus));
+        Assert.Equal(ListingStatus.Transacting, dbListings.Single(l => l.Id == listings[0].Id).ListingStatus);
+        Assert.Equal(ListingStatus.Transacting, dbListings.Single(l => l.Id == listings[1].Id).ListingStatus);
+        Assert.Equal(ListingStatus.Verified, dbListings.Single(l => l.Id == listings[2].Id).ListingStatus);
 
         // Escrow must record the 2 selected listings
         var escrow = await dbContext.EscrowTransactions
@@ -611,7 +613,7 @@ public class HoldBundleForPurchaseTests
     }
 
     [Fact]
-    public async Task HoldBundle_WhenFlexibleAndBuyerSelectsOneOfThree_CalculatesPriceForOneAndLocksAllThree()
+    public async Task HoldBundle_WhenFlexibleAndBuyerSelectsOneOfThree_CalculatesPriceForOneAndLeavesOthersVerified()
     {
         // Arrange
         var (dbContext, seller, buyer1, _, _) = CreateInMemoryDbContextWithServices();
@@ -690,9 +692,11 @@ public class HoldBundleForPurchaseTests
         Assert.Equal(50_000m, result.Data.BuyerFee);
         Assert.Equal(1_050_000m, result.Data.TotalBuyerPaid);
 
-        // All 3 listings in bundle must be locked to Transacting during hold
+        // Only the 1 selected listing becomes Transacting; siblings stay Verified
         var dbListings = await dbContext.ResaleListings.Where(l => l.BundleId == bundleId).ToListAsync();
-        Assert.All(dbListings, l => Assert.Equal(ListingStatus.Transacting, l.ListingStatus));
+        Assert.Equal(ListingStatus.Transacting, dbListings.Single(l => l.Id == listings[0].Id).ListingStatus);
+        Assert.Equal(ListingStatus.Verified, dbListings.Single(l => l.Id == listings[1].Id).ListingStatus);
+        Assert.Equal(ListingStatus.Verified, dbListings.Single(l => l.Id == listings[2].Id).ListingStatus);
 
         // Escrow must record exactly the 1 selected listing
         var escrow = await dbContext.EscrowTransactions
@@ -968,7 +972,7 @@ public class HoldBundleForPurchaseTests
     }
 
     [Fact]
-    public async Task HoldBundle_WhileAnotherBuyerHasPendingPartialHold_RejectsAnySiblingPurchase()
+    public async Task HoldBundle_WhileAnotherBuyerHasPendingPartialHold_AllowsHoldingRemainingSiblingAndRejectsOverlap()
     {
         var (dbContext, seller, buyer1, buyer2, _) = CreateInMemoryDbContextWithServices();
         var feeCalculator = new MockResaleFeeCalculator();
@@ -980,8 +984,7 @@ public class HoldBundleForPurchaseTests
         dbContext.ResaleListings.AddRange(listings);
         await dbContext.SaveChangesAsync();
 
-        // Buyer 1 selects two tickets. This deliberately locks all three
-        // siblings while payment is pending.
+        // Buyer 1 selects two tickets (0 and 1). Only tickets 0 and 1 become Transacting.
         var buyerOneHandler = new HoldListingForPurchaseCommandHandler(
             dbContext, feeCalculator, new MockCurrentUserService(buyer1.Id));
         var firstHold = await buyerOneHandler.Handle(
@@ -991,20 +994,54 @@ public class HoldBundleForPurchaseTests
             CancellationToken.None);
         Assert.True(firstHold.Success);
 
-        // Buyer 2 must not be able to start checkout for the remaining third
-        // ticket until Buyer 1 pays, cancels, or the hold expires.
+        // Buyer 2 MUST NOT steal ticket 1 already held by Buyer 1
         var buyerTwoHandler = new HoldListingForPurchaseCommandHandler(
             dbContext, feeCalculator, new MockCurrentUserService(buyer2.Id));
-        var error = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+        var overlapError = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             buyerTwoHandler.Handle(
                 new HoldListingForPurchaseCommand(
-                    listings[2].Id,
-                    selectedListingIds: new List<Guid> { listings[2].Id }),
+                    listings[1].Id,
+                    selectedListingIds: new List<Guid> { listings[1].Id }),
                 CancellationToken.None));
+        Assert.Contains("reserved by another buyer", overlapError.Message);
+
+        // Buyer 2 CAN concurrently reserve the remaining Verified ticket 2 in parallel
+        var secondHold = await buyerTwoHandler.Handle(
+            new HoldListingForPurchaseCommand(
+                listings[2].Id,
+                selectedListingIds: new List<Guid> { listings[2].Id }),
+            CancellationToken.None);
+        Assert.True(secondHold.Success);
+        Assert.NotEqual(firstHold.Data.EscrowId, secondHold.Data.EscrowId);
+
+        Assert.Equal(2, await dbContext.EscrowTransactions.CountAsync(e => e.BundleId == bundleId && e.Status == EscrowStatus.Pending));
+        Assert.Equal(ListingStatus.Transacting, (await dbContext.ResaleListings.FindAsync(listings[2].Id))!.ListingStatus);
+    }
+
+    [Fact]
+    public async Task HoldBundle_AllOrNothing_WhilePending_RejectsSiblingPurchase()
+    {
+        var (dbContext, seller, buyer1, buyer2, _) = CreateInMemoryDbContextWithServices();
+        var feeCalculator = new MockResaleFeeCalculator();
+        var eventId = (await dbContext.Events.FirstAsync()).Id;
+        var tierId = (await dbContext.TicketTiers.FirstAsync()).Id;
+        var bundleId = Guid.NewGuid();
+        var listings = CreateBundleListings(bundleId, eventId, tierId, seller.Id, 2);
+        dbContext.ResaleListings.AddRange(listings);
+        await dbContext.SaveChangesAsync();
+
+        var firstHold = await new HoldListingForPurchaseCommandHandler(
+                dbContext, feeCalculator, new MockCurrentUserService(buyer1.Id))
+            .Handle(new HoldListingForPurchaseCommand(listings[0].Id), CancellationToken.None);
+        Assert.True(firstHold.Success);
+
+        var error = await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+            new HoldListingForPurchaseCommandHandler(
+                    dbContext, feeCalculator, new MockCurrentUserService(buyer2.Id))
+                .Handle(new HoldListingForPurchaseCommand(listings[1].Id), CancellationToken.None));
 
         Assert.Contains("reserved by another buyer", error.Message);
         Assert.Equal(1, await dbContext.EscrowTransactions.CountAsync(e => e.BundleId == bundleId && e.Status == EscrowStatus.Pending));
-        Assert.Equal(ListingStatus.Transacting, (await dbContext.ResaleListings.FindAsync(listings[2].Id))!.ListingStatus);
     }
 
     [Fact]

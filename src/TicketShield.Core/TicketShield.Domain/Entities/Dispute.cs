@@ -20,6 +20,8 @@ public class Dispute : BaseEntity
     public string? DisputedTicketCode { get; set; }
     public Guid? ResolvedBy { get; set; }
     public DateTimeOffset? ResolvedAt { get; set; }
+    public Guid? OpenedByStaffId { get; set; }
+    public bool OpenedOnBehalf { get; set; }
     /// <summary>BR-D06: true when nobody decided within 72 hours and the system decided.</summary>
     public bool ResolvedBySystem { get; set; }
     /// <summary>BR-D06: when admins were warned that the dispute had waited 48 hours.</summary>

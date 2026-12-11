@@ -65,6 +65,15 @@ public class TicketVerificationsController(
         WorkflowResponse(await verificationService.Confirm(Seller, id, NormalizeKey(key), body.Otp, ct));
 
     /// <summary>
+    /// Lấy danh sách các phiên xác thực đang mở (chưa hoàn tất đăng bán hoặc chưa hủy) của người bán hiện tại
+    /// </summary>
+    [HttpGet("active")]
+    public async Task<IActionResult> GetActive(CancellationToken ct) =>
+        Ok(ApiResponse<IReadOnlyList<ActiveVerificationSessionDto>>.SuccessResponse(
+            await verificationService.GetActiveSessions(Seller, ct),
+            "Active verification sessions retrieved."));
+
+    /// <summary>
     /// Tra cứu trạng thái phiên xác thực vé
     /// </summary>
     [HttpGet("{id}")]

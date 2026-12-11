@@ -24,6 +24,8 @@ public class OrganizerDbContext : DbContext
         {
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.TicketCode).IsUnique();
+            entity.HasIndex(e => e.PreviousTicketCode);
+            entity.Property(e => e.PreviousTicketCode).HasMaxLength(128);
             entity.Property(e => e.OriginalPrice).HasPrecision(15, 2);
         });
 

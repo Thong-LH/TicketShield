@@ -118,6 +118,18 @@ public class GetMarketplaceListingsQueryHandler : IRequestHandler<GetMarketplace
             .Select(l => l.BundleId!.Value)
             .Distinct()
             .ToList();
+        var listingIds = listings.Select(l => l.Id).ToList();
+        var listingUnlocks = listingIds.Count == 0
+            ? new Dictionary<Guid, DateTimeOffset>()
+            : await _dbContext.EscrowTransactionListings
+                .AsNoTracking()
+                .Where(etl => listingIds.Contains(etl.ListingId)
+                    && etl.Escrow.Status == EscrowStatus.Pending
+                    && etl.Escrow.UnlockAt.HasValue
+                    && etl.Escrow.UnlockAt.Value > now)
+                .GroupBy(etl => etl.ListingId)
+                .Select(group => new { ListingId = group.Key, UnlockAt = group.Max(etl => etl.Escrow.UnlockAt!.Value) })
+                .ToDictionaryAsync(item => item.ListingId, item => item.UnlockAt, cancellationToken);
         var bundleUnlocks = bundleIds.Count == 0
             ? new Dictionary<Guid, DateTimeOffset>()
             : await _dbContext.EscrowTransactions
@@ -132,7 +144,19 @@ public class GetMarketplaceListingsQueryHandler : IRequestHandler<GetMarketplace
         // (DiscountAmount, DiscountPercentage, MaskedTicketCode) không thể translate sang SQL.
         // Entity được load đầy đủ, DTO mapping thực hiện in-memory qua ToDetailDto().
         var dtos = listings
-            .Select(l => l.ToDetailDto(l.BundleId.HasValue && bundleUnlocks.TryGetValue(l.BundleId.Value, out var unlockAt) ? unlockAt : null, cutoff))
+            .Select(l =>
+            {
+                DateTimeOffset? unlockAt = null;
+                if (listingUnlocks.TryGetValue(l.Id, out var directUnlockAt))
+                {
+                    unlockAt = directUnlockAt;
+                }
+                else if (l.IsBundleAllOrNothing && l.BundleId.HasValue && bundleUnlocks.TryGetValue(l.BundleId.Value, out var bundleUnlockAt))
+                {
+                    unlockAt = bundleUnlockAt;
+                }
+                return l.ToDetailDto(unlockAt, cutoff);
+            })
             .ToList();
         // TC-PAY-15: mark the listings the viewer is holding right now, so they can go back to the payment
         // screen (holding again keeps the amount and code and extends the hold once).

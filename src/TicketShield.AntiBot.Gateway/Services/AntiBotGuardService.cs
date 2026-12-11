@@ -164,7 +164,9 @@ public class AntiBotGuardService(
         // =========================================================================
         if (mode == AntiBotExecutionMode.Enforce)
         {
-            var v2Score = ApplyDynamicPolicy(scoringService.EvaluateV2(vectorV2), dynamicPolicy);
+            var rawV2Score = scoringService.EvaluateV2(vectorV2);
+            var guardedV2Score = ApplyDeterministicIntegrityGuard(rawV2Score, vectorV2, _options);
+            var v2Score = ApplyDynamicPolicy(guardedV2Score, dynamicPolicy);
             const string cohort = "enforce_v2_only";
 
             metricsAggregator?.RecordEvaluation(cohort, decisionMatches: true, riskScoreDelta: 0.0, isError: false);
@@ -266,6 +268,63 @@ public class AntiBotGuardService(
             ShadowRiskScore = shadowV2Score?.RiskScore,
             ShadowDecision = shadowV2Score?.Decision,
             TelemetryContext = enrichedContext
+        };
+    }
+
+    /// <summary>
+    /// Minimal deterministic guard for hard DOM-tampering / automation invariants and same-device
+    /// multi-account Challenge. All other behavioral/network/GPU features are decided by ONNX v2.
+    /// </summary>
+    public static AntiBotScoreResponse ApplyDeterministicIntegrityGuard(
+        AntiBotScoreResponse score,
+        BotRiskVectorV2 vector,
+        AntiBotScoringOptions options)
+    {
+        float floor = 0.0f;
+        var triggers = new List<string>();
+
+        if (vector.PrototypeTampered >= 1.0f)
+        {
+            floor = Math.Max(floor, vector.IsWebDriver >= 1.0f ? 0.85f : 0.65f);
+            triggers.Add("prototype_tampered");
+        }
+
+        if (vector.IsWebDriver >= 1.0f)
+        {
+            floor = Math.Max(floor, 0.58f);
+            triggers.Add("webdriver_detected");
+        }
+
+        // Same-device multi-account cluster: Challenge only (never hard-block shared PCs / families).
+        if (vector.DeviceAccountOverlap >= 3.0f && vector.ConcurrentHold >= 2.0f)
+        {
+            floor = Math.Max(floor, 0.55f);
+            triggers.Add("cluster_velocity");
+        }
+
+        if (floor <= score.RiskScore)
+        {
+            return score;
+        }
+
+        var guardedScore = Math.Min(1.0f, floor);
+        var guardedDecision = guardedScore switch
+        {
+            _ when guardedScore < options.AllowThreshold => AntiBotDecision.Allow,
+            _ when guardedScore >= options.BlockThreshold => AntiBotDecision.Block,
+            _ => AntiBotDecision.Challenge
+        };
+
+        var guardDetails = $"IntegrityGuard[{string.Join(",", triggers)}]";
+        var mergedDetails = string.IsNullOrWhiteSpace(score.Details)
+            ? guardDetails
+            : $"{score.Details} + {guardDetails}";
+
+        return score with
+        {
+            RiskScore = guardedScore,
+            Decision = guardedDecision.ToString(),
+            Details = mergedDetails
         };
     }
 

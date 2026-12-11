@@ -61,6 +61,7 @@ internal static class ComboOrderSplitter
             RecipientName = order.RecipientName,
             RecipientEmail = order.RecipientEmail,
             RecipientIdCard = order.RecipientIdCard,
+            RecipientPhone = order.RecipientPhone,
             NewTicketCode = Pick(codes, disputed),
             QrCodeData = Pick(qrs, disputed),
             CreatedAt = order.CreatedAt,

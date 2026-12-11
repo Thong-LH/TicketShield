@@ -16,7 +16,9 @@ public static class ResaleListingExtensions
             .OrderByDescending(e => e.UnlockAt)
             .ThenByDescending(e => e.CreatedAt)
             .FirstOrDefault();
-        var unlockAt = bundleUnlockAt ?? activeDirectHold?.UnlockAt ?? listing.EscrowTransaction?.UnlockAt;
+        var unlockAt = listing.ListingStatus == TicketShield.Domain.Enums.ListingStatus.Verified
+            ? (DateTimeOffset?)null
+            : bundleUnlockAt ?? activeDirectHold?.UnlockAt ?? listing.EscrowTransaction?.UnlockAt;
         var listingStatus = listing.ListingStatus.ToString();
 
         // If marked Transacting, check if hold expired in realtime

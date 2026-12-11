@@ -15,4 +15,6 @@ public interface IStorageService
     /// <param name="cancellationToken">Token hủy tác vụ.</param>
     /// <returns>Chuỗi CDN HTTPS SecureUrl dùng để lưu vào Database Entity.</returns>
     Task<string> UploadAsync(string sourceUrl, string fileName, string? subFolder = null, CancellationToken cancellationToken = default);
+
+    Task<(byte[] Content, string Extension)> ReadSupportImageAsync(string attachment, CancellationToken cancellationToken);
 }

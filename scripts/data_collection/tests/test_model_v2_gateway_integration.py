@@ -214,6 +214,78 @@ TEST_BENCHMARK_VECTORS: List[Dict[str, Any]] = [
             "device_account_overlap": 1.0,
         }
     },
+    {
+        "name": "11_bot_slow_preloaded_stealth",
+        "description": "Stealth bot mo san trang checkout 7.56s truoc gio mo ban (webdriver=1, proto=1, overlap=18)",
+        "expected_decision": "Block",
+        "vector": {
+            "is_webdriver": 1.0,
+            "virtual_gpu_detected": 0.0,
+            "prototype_tampered": 1.0,
+            "canvas_tampered": 0.0,
+            "action_interval_std_dev": -1.0,
+            "ua_match_level": 0.0,
+            "network_inconsistency_score": 0.0,
+            "time_to_checkout": 7.56,
+            "burst_rate_10s": 2.0,
+            "concurrent_hold": 1.0,
+            "device_account_overlap": 18.0,
+        }
+    },
+    {
+        "name": "12_bot_slow_stealth_masked_wd",
+        "description": "Stealth bot giau thanh cong navigator.webdriver nhung bi bay prototype_tampered=1, cho 12s",
+        "expected_decision": "Block",
+        "vector": {
+            "is_webdriver": 0.0,
+            "virtual_gpu_detected": 0.0,
+            "prototype_tampered": 1.0,
+            "canvas_tampered": 0.0,
+            "action_interval_std_dev": -1.0,
+            "ua_match_level": 0.0,
+            "network_inconsistency_score": 0.0,
+            "time_to_checkout": 12.0,
+            "burst_rate_10s": 1.0,
+            "concurrent_hold": 1.0,
+            "device_account_overlap": 3.0,
+        }
+    },
+    {
+        "name": "13_bot_slow_raw_api_script",
+        "description": "Bot Python HTTP script cho 6s roi goi API checkout, lech Client Hints va thieu telemetry JS",
+        "expected_decision": "Block",
+        "vector": {
+            "is_webdriver": -1.0,
+            "virtual_gpu_detected": -1.0,
+            "prototype_tampered": -1.0,
+            "canvas_tampered": -1.0,
+            "action_interval_std_dev": -1.0,
+            "ua_match_level": 1.0,
+            "network_inconsistency_score": 1.0,
+            "time_to_checkout": 6.0,
+            "burst_rate_10s": 1.0,
+            "concurrent_hold": 0.0,
+            "device_account_overlap": 0.0,
+        }
+    },
+    {
+        "name": "14_human_brave_farbling_retry",
+        "description": "Nguoi dung Brave that bam nham va thu lai (canvas=1, hold=1, overlap=1, ttc=14.5s)",
+        "expected_decision": "Allow",
+        "vector": {
+            "is_webdriver": 0.0,
+            "virtual_gpu_detected": 0.0,
+            "prototype_tampered": 0.0,
+            "canvas_tampered": 1.0,
+            "action_interval_std_dev": 165.0,
+            "ua_match_level": 0.0,
+            "network_inconsistency_score": 0.0,
+            "time_to_checkout": 14.5,
+            "burst_rate_10s": 1.0,
+            "concurrent_hold": 1.0,
+            "device_account_overlap": 1.0,
+        }
+    },
 ]
 
 
@@ -320,7 +392,8 @@ class TestModelV2GatewayIntegration(unittest.TestCase):
             self.assertEqual(cs_r["decision"], tc["expected_decision"], f"Không đúng quyết định kỳ vọng tại {tc['name']}")
 
         print("=" * 90)
-        print(" ✅ 10/10 VECTOR ĐỐI CHIẾU CHÉO ĐẠT ĐỒNG THUẬN TUYỆT ĐỐI (DELTA = 0.0000)!")
+        total = len(TEST_BENCHMARK_VECTORS)
+        print(f" ✅ {total}/{total} VECTOR ĐỐI CHIẾU CHÉO ĐẠT ĐỒNG THUẬN TUYỆT ĐỐI (DELTA = 0.0000)!")
         print("=" * 90)
 
 

@@ -140,7 +140,13 @@ builder.Services.AddAuthentication(options =>
         }
     };
 });
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("Support.StaffAccess", policy => policy.RequireRole("Admin", "Moderator"));
+    options.AddPolicy("Support.Reassign", policy => policy.RequireRole("Admin", "Moderator"));
+    options.AddPolicy("Support.ConvertToDispute", policy => policy.RequireRole("Admin", "Moderator"));
+    options.AddPolicy("Support.ResolveMoney", policy => policy.RequireRole("Admin"));
+});
 builder.Services.AddSignalR();
 builder.Services.AddScoped<DisputeRealtimeNotifier>();
 builder.Services.AddScoped<IPaymentRealtimeNotifier, SignalRPaymentRealtimeNotifier>();
