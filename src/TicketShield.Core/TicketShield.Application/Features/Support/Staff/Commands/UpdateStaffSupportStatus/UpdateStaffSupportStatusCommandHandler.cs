@@ -52,9 +52,9 @@ public sealed class UpdateStaffSupportStatusCommandHandler(
         {
             "claim" => entity.Claim(staffId, staffLabel, canReassign: true, now),
             "release" => entity.ReleaseAssignment(staffId, request.Reason ?? "Released by staff", now),
-            "requestuserinfo" => entity.RequestUserInfo(staffId, request.Reason, now),
+            "requestuserinfo" or "waitforuser" => entity.RequestUserInfo(staffId, request.Reason, now),
             "escalate" => entity.Escalate(staffId, request.Reason ?? string.Empty, now),
-            "returnfromescalation" => isAdmin
+            "returnfromescalation" or "return" => isAdmin
                 ? entity.ReturnFromEscalation(staffId, request.Reason ?? string.Empty, now)
                 : throw new ForbiddenAccessException("Only Admin can return an escalated support request."),
             "resolve" => entity.Resolve(
