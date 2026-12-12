@@ -404,6 +404,17 @@ public class OrdersController(
                     db.MockOrders.Add(order);
                     orders.Add(order);
 
+                    // Lookup existing EventStartAt for this event (or default to +14d) so Event Date is never blank
+                    var eventStartAt = await db.MockTickets.AsNoTracking()
+                        .Where(t => t.EventStartAt != null && (
+                            t.EventName == tier.EventId
+                            || (tier.EventId == "atsh-2026" && t.EventName == "Anh Trai Say Hi Concert 2026")
+                            || (tier.EventId == "mixtape-hanoi-2026" && t.EventName == "Mixtape Hanoi 2026")
+                            || (tier.EventId == "westlife-2026" && t.EventName == "Westlife Vietnam Tour 2026")))
+                        .Select(t => t.EventStartAt)
+                        .FirstOrDefaultAsync(ct)
+                        ?? now.AddDays(14);
+
                     // 5. Sinh MockTicket chính thức cho từng vé trong cùng Transaction nguyên tử
                     for (var i = 0; i < line.Quantity; i++)
                     {
@@ -415,6 +426,7 @@ public class OrdersController(
                             OrganizerId   = orgId,
                             TicketCode    = ticketCode,
                             EventName     = tier.EventId,
+                            EventStartAt  = eventStartAt,
                             SeatZone      = tier.TierName,
                             OriginalPrice = tier.Price,
                             OwnerEmail    = request.BuyerEmail?.Trim() ?? string.Empty,
