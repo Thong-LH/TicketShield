@@ -89,5 +89,16 @@ public class SimulatedRefundTests(ResaleFixture fixture) : IClassFixture<ResaleF
             Sent.Add((toEmail, subject, htmlBody));
             return Task.CompletedTask;
         }
+
+        public Task<TicketShield.Application.Common.Models.EmailSendResult> TrySendEmailAsync(
+            string toEmail,
+            string subject,
+            string htmlBody,
+            bool persistFailureToOutbox = true,
+            CancellationToken cancellationToken = default)
+        {
+            Sent.Add((toEmail, subject, htmlBody));
+            return Task.FromResult(new TicketShield.Application.Common.Models.EmailSendResult(true));
+        }
     }
 }
