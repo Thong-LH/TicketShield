@@ -320,13 +320,27 @@ public sealed class OrderTransferCompleter
                     escrow.PaymentReference ?? string.Empty,
                     shares[issuedIndex]);
 
-                await _emailService.SendEmailAsync(
-                    buyerTo,
-                    issuedTickets.Count > 1
-                        ? $"TicketShield — Ticket {issuedIndex + 1}/{issuedTickets.Count} issued"
-                        : "TicketShield — Ticket Payment Confirmation",
-                    buyerHtml,
-                    cancellationToken);
+                var buyerSubject = issuedTickets.Count > 1
+                    ? $"TicketShield — Ticket {issuedIndex + 1}/{issuedTickets.Count} issued"
+                    : "TicketShield — Ticket Payment Confirmation";
+                if (_emailService is ITrackedEmailService trackedBuyerEmail)
+                {
+                    await trackedBuyerEmail.SendTrackedEmailAsync(
+                        buyerTo,
+                        buyerSubject,
+                        buyerHtml,
+                        "BuyerTicketIssued",
+                        escrow.Id,
+                        cancellationToken);
+                }
+                else
+                {
+                    await _emailService.SendEmailAsync(
+                        buyerTo,
+                        buyerSubject,
+                        buyerHtml,
+                        cancellationToken);
+                }
             }
 
             // The seller only ever sees their own old codes. The new codes belong to the buyer: whoever
@@ -340,11 +354,24 @@ public sealed class OrderTransferCompleter
                 ev.Name,
                 escrow.NetSellerPayout,
                 escrow.PaymentReference ?? string.Empty);
-            await _emailService.SendEmailAsync(
-                escrow.Seller.Email,
-                "TicketShield — Escrow Funds Secured",
-                sellerHtml,
-                cancellationToken);
+            if (_emailService is ITrackedEmailService trackedSellerEmail)
+            {
+                await trackedSellerEmail.SendTrackedEmailAsync(
+                    escrow.Seller.Email,
+                    "TicketShield — Escrow Funds Secured",
+                    sellerHtml,
+                    "SellerEscrowLocked",
+                    escrow.Id,
+                    cancellationToken);
+            }
+            else
+            {
+                await _emailService.SendEmailAsync(
+                    escrow.Seller.Email,
+                    "TicketShield — Escrow Funds Secured",
+                    sellerHtml,
+                    cancellationToken);
+            }
         }
         catch (Exception ex)
         {

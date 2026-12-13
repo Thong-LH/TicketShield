@@ -11,5 +11,4 @@ public sealed class ReplySupportRequestCommand : IRequest<ApiResponse<SupportReq
     public string? AttachmentUrl { get; set; }
     public bool IsInternal { get; set; }
     public bool AsStaff { get; set; }
-    public bool ConfirmDisputeConvert { get; set; }
 }

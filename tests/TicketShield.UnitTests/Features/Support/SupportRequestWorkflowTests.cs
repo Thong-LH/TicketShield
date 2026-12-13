@@ -13,7 +13,6 @@ using TicketShield.Application.Features.Support.Commands.CreateSupportRequest;
 using TicketShield.Application.Features.Support.Commands.CustomerSupportAction;
 using TicketShield.Application.Features.Support.Commands.ReplySupportRequest;
 using TicketShield.Application.Features.Support.Queries.GetSupportRequestDetail;
-using TicketShield.Application.Features.Support.Staff.Commands.ConvertSupportToDispute;
 using TicketShield.Application.Features.Support.Staff.Commands.ForceReleaseSupportVerification;
 using TicketShield.Application.Features.Support.Staff.Commands.ResendSupportEmail;
 using TicketShield.Application.Features.Support.Staff.Commands.UpdateStaffSupportStatus;
@@ -109,10 +108,18 @@ public class SupportRequestWorkflowTests
             Description = "Over limit"
         }, CancellationToken.None));
 
-        // Admin attention surfaces openSupportRequests = 5
-        var attention = await new GetAdminAttentionQueryHandler(db).Handle(new GetAdminAttentionQuery(), CancellationToken.None);
-        var item = Assert.Single(attention.Data!.Items, i => i.Key == "openSupportRequests");
-        Assert.Equal(5, item.Count);
+        // Unescalated Open requests should not alert Admin dashboard
+        var attentionBeforeEscalate = await new GetAdminAttentionQueryHandler(db).Handle(new GetAdminAttentionQuery(), CancellationToken.None);
+        Assert.DoesNotContain(attentionBeforeEscalate.Data!.Items, i => i.Key == "openSupportRequests");
+
+        // Escalating one request surfaces openSupportRequests = 1 on Admin attention
+        var firstRequest = await db.SupportRequests.FirstAsync();
+        firstRequest.Status = SupportRequestStatus.EscalatedToAdmin;
+        await db.SaveChangesAsync();
+
+        var attentionAfterEscalate = await new GetAdminAttentionQueryHandler(db).Handle(new GetAdminAttentionQuery(), CancellationToken.None);
+        var item = Assert.Single(attentionAfterEscalate.Data!.Items, i => i.Key == "openSupportRequests");
+        Assert.Equal(1, item.Count);
     }
 
     [Fact]
@@ -166,8 +173,13 @@ public class SupportRequestWorkflowTests
             Reason = "Matched"
         }, CancellationToken.None));
 
-        // Admin1 escalates -> Admin1 cannot self-approve -> Admin2 approves cleanly
+        // Admin1 cannot escalate Mod's ticket; Mod releases -> Admin1 claims & escalates -> Admin1 cannot self-approve -> Admin2 approves cleanly
         var admin1Status = new UpdateStaffSupportStatusCommandHandler(db, new StubUser(admin1Id, "Admin", "a1@test.com", "Admin1"), emailMock.Object, clock);
+        await Assert.ThrowsAsync<ForbiddenAccessException>(() =>
+            admin1Status.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Escalate", Reason = "Take over" }, CancellationToken.None));
+
+        await modStatus.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Release", Reason = "Handoff" }, CancellationToken.None);
+        await admin1Status.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Claim" }, CancellationToken.None);
         await admin1Status.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Escalate", Reason = "Needs transfer match" }, CancellationToken.None);
 
         await Assert.ThrowsAsync<ForbiddenAccessException>(() => admin1Status.Handle(new UpdateStaffSupportStatusCommand
@@ -220,38 +232,51 @@ public class SupportRequestWorkflowTests
             SellerId = userId,
             Status = EscrowStatus.Pending
         });
+        var reqId = Guid.NewGuid();
+        var verifId = Guid.NewGuid().ToString("D");
+        var emailRecordId = Guid.NewGuid();
         db.EmailDeliveryRecords.Add(new EmailDeliveryRecord
         {
-            Id = Guid.NewGuid(),
+            Id = emailRecordId,
             RecipientEmail = "u@test.com",
             Subject = "Ticket",
             HtmlBody = "<p>QR</p>",
+            Category = "BuyerTicketIssued",
+            RelatedEntityId = escrowId,
             Status = EmailDeliveryStatus.Failed,
             AttemptCount = 1
         });
         var req = new SupportRequest
         {
-            Id = Guid.NewGuid(),
+            Id = reqId,
             Code = "SUP-20261211-AAAA",
             UserId = userId,
+            AssignedStaffId = staffId,
             Category = SupportRequestCategory.TicketLockedWhileListing,
             Status = SupportRequestStatus.InProgress,
             Subject = "Locked",
             Description = "Stuck",
             RelatedEscrowId = escrowId,
-            RelatedVerificationId = Guid.NewGuid().ToString("D")
+            RelatedVerificationId = verifId
         };
         db.SupportRequests.Add(req);
         await db.SaveChangesAsync();
 
         var verMock = new Mock<ITicketVerificationService>();
+        verMock.Setup(v => v.GetActiveSessions(userId.ToString("D"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new TicketShield.Application.Resale.ActiveVerificationSessionDto(
+                    verifId, "TKT-LOCK", "Verified", null, null, null, null, null, null, null, null, null, null, null, DateTimeOffset.UtcNow.AddMinutes(-5))
+            });
         var unlockHandler = new ForceReleaseSupportVerificationCommandHandler(db, verMock.Object, new StubUser(staffId, "Moderator"));
 
         // Blocked while escrow is Pending (double-sale protection)
         await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
             unlockHandler.Handle(new ForceReleaseSupportVerificationCommand(req.Id, null, "Seller asked"), CancellationToken.None));
 
-        // Resend email max 3 times -> 4th fails
+        // Resend email max 3 times -> 4th fails (advance clock past duplicate-click cooldown between successful resends)
+        var resendClock = new MutableClock(new DateTimeOffset(2026, 12, 13, 12, 0, 0, TimeSpan.Zero));
         var emailMock = new Mock<IEmailService>();
         emailMock.Setup(e => e.TrySendEmailAsync(
                 It.IsAny<string>(),
@@ -260,23 +285,24 @@ public class SupportRequestWorkflowTests
                 It.IsAny<bool>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new TicketShield.Application.Common.Models.EmailSendResult(true));
-        var resendHandler = new ResendSupportEmailCommandHandler(db, emailMock.Object, currentUser: new StubUser(staffId, "Moderator"));
+        var resendHandler = new ResendSupportEmailCommandHandler(db, emailMock.Object, currentUser: new StubUser(staffId, "Moderator"), clock: resendClock);
         for (var i = 0; i < 3; i++)
         {
-            var resent = await resendHandler.Handle(new ResendSupportEmailCommand(req.Id), CancellationToken.None);
+            resendClock.Current = resendClock.Current.AddSeconds(30);
+            var resent = await resendHandler.Handle(
+                new ResendSupportEmailCommand(req.Id, SupportEmailActionModes.ResendRecord, emailRecordId),
+                CancellationToken.None);
             Assert.True(resent.Data!.Delivered);
         }
+        resendClock.Current = resendClock.Current.AddSeconds(30);
         await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-            resendHandler.Handle(new ResendSupportEmailCommand(req.Id), CancellationToken.None));
+            resendHandler.Handle(
+                new ResendSupportEmailCommand(req.Id, SupportEmailActionModes.ResendRecord, emailRecordId),
+                CancellationToken.None));
     }
 
-    [Fact]
-    public async Task ConvertToDispute_RequiresBuyerConfirmation_AndPerformsAtomicCasLockToDisputed()
+    private static async Task<(EscrowTransaction Escrow, ShadowUser Buyer, ShadowUser Moderator)> SeedLockedSupportOrderAsync(TicketShieldDbContext db)
     {
-        var (conn, db) = CreateSqliteDb();
-        await using var _c = conn;
-        await using var _db = db;
-
         var now = DateTimeOffset.UtcNow;
         var org = new Organizer { Id = Guid.NewGuid(), Name = "Org", OfficialEmail = "org@test.com" };
         var ev = new Event { Id = Guid.NewGuid(), OrganizerId = org.Id, Name = "Show", Venue = "V", EventStartAt = now.AddDays(3), EventEndAt = now.AddDays(3).AddHours(3), ResaleDeadline = now.AddDays(2), Organizer = org };
@@ -290,13 +316,7 @@ public class SupportRequestWorkflowTests
         {
             Id = Guid.NewGuid(), ListingId = listing.Id, BuyerId = buyer.Id, SellerId = seller.Id,
             OriginalTicketPrice = 500_000m, BuyerFee = 25_000m, SellerFee = 15_000m, TotalBuyerPaid = 525_000m, NetSellerPayout = 485_000m,
-            Status = EscrowStatus.Locked, InSettlementBuffer = true, UnlockAt = now.AddHours(20), TransferredAt = now.AddHours(-4)
-        };
-        var req = new SupportRequest
-        {
-            Id = Guid.NewGuid(), Code = "SUP-20261211-CONV", UserId = buyer.Id,
-            Category = SupportRequestCategory.Other, Status = SupportRequestStatus.InProgress,
-            Subject = "Ticket invalid", Description = "Cannot enter", RelatedEscrowId = escrow.Id
+            PaymentReference = "TS1234ABCD", Status = EscrowStatus.Locked, InSettlementBuffer = true, UnlockAt = now.AddHours(20), TransferredAt = now.AddHours(-4)
         };
         db.Organizers.Add(org);
         db.Events.Add(ev);
@@ -305,90 +325,87 @@ public class SupportRequestWorkflowTests
         db.Tickets.Add(ticket);
         db.ResaleListings.Add(listing);
         db.EscrowTransactions.Add(escrow);
+        await db.SaveChangesAsync();
+        return (escrow, buyer, mod);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WebTransferReference_LinksOrderWithoutDisputeConversion(bool legacyRequest)
+    {
+        var (conn, db) = CreateSqliteDb();
+        await using var connection = conn;
+        await using var context = db;
+        var (order, buyer, mod) = await SeedLockedSupportOrderAsync(db);
+        var buyerSession = new StubUser(buyer.Id, "User");
+        var created = (await new CreateSupportRequestCommandHandler(db, buyerSession).Handle(
+            new CreateSupportRequestCommand { Subject = "Ticket issue", Description = "Please check", PaymentReference = " ts1234abcd " }, default)).Data!;
+        Assert.Equal(order.Id, created.RelatedEscrowId);
+        var stored = await db.SupportRequests.SingleAsync(r => r.Id == created.Id);
+        Assert.Equal(order.Id, stored.RelatedEscrowId);
+        if (legacyRequest)
+        {
+            stored.RelatedEscrowId = null;
+            await db.SaveChangesAsync();
+        }
+        db.ChangeTracker.Clear();
+        var customerView = (await new GetSupportRequestDetailQueryHandler(db, buyerSession)
+            .Handle(new GetSupportRequestDetailQuery(created.Id), default)).Data!;
+        Assert.Equal(order.Id, customerView.RelatedEscrowId);
+        var staffDetail = new GetStaffSupportDetailQueryHandler(db);
+        var detailQuery = new GetStaffSupportDetailQuery(created.Id);
+        Assert.Equal(order.Id, (await staffDetail.Handle(detailQuery, default)).Data!.Context.Escrow!.EscrowId);
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() => new CustomerSupportActionCommandHandler(db, buyerSession)
+            .Handle(new CustomerSupportActionCommand { RequestId = created.Id, Action = "ConfirmDisputeConvert" }, default));
+        Assert.False(await db.Disputes.AnyAsync());
+    }
+
+    [Theory]
+    [InlineData("TS1234ABCD")]
+    [InlineData("TSUNKNOWN1")]
+    public async Task WebTransferReference_UnmatchedBuyerCanReportButCannotApprove(string reference)
+    {
+        var (conn, db) = CreateSqliteDb();
+        await using var connection = conn;
+        await using var context = db;
+        var (order, _, _) = await SeedLockedSupportOrderAsync(db);
+        var otherUser = new StubUser(Guid.NewGuid(), "User");
+        var created = (await new CreateSupportRequestCommandHandler(db, otherUser).Handle(
+            new CreateSupportRequestCommand { Subject = "Check payment", Description = "Cannot find order", PaymentReference = reference }, default)).Data!;
+        Assert.Null(created.RelatedEscrowId);
+        var detail = (await new GetSupportRequestDetailQueryHandler(db, otherUser)
+            .Handle(new GetSupportRequestDetailQuery(created.Id), default)).Data!;
+        Assert.Null(detail.RelatedEscrowId);
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() => new CustomerSupportActionCommandHandler(db, otherUser)
+            .Handle(new CustomerSupportActionCommand { RequestId = created.Id, Action = "ConfirmDisputeConvert" }, default));
+        Assert.False(await db.SupportRequests.Select(r => r.BuyerConfirmedDisputeConvert).SingleAsync());
+        Assert.Equal(EscrowStatus.Locked, await db.EscrowTransactions.Where(e => e.Id == order.Id).Select(e => e.Status).SingleAsync());
+    }
+
+    [Fact]
+    public async Task Resolve_CannotCreateDisputeViaLegacyResolutionCode()
+    {
+        var (conn, db) = CreateSqliteDb();
+        await using var _c = conn;
+        await using var _db = db;
+        var (escrow, buyer, mod) = await SeedLockedSupportOrderAsync(db);
+        var req = new SupportRequest
+        {
+            Id = Guid.NewGuid(), Code = "SUP-20261211-CONV", UserId = buyer.Id,
+            Category = SupportRequestCategory.Other, Status = SupportRequestStatus.InProgress,
+            Subject = "Ticket invalid", Description = "Cannot enter", RelatedEscrowId = escrow.Id
+        };
         db.SupportRequests.Add(req);
         await db.SaveChangesAsync();
 
-        var moderator = new StubUser(mod.Id, "Moderator");
-        var folder = Directory.CreateTempSubdirectory("ticketshield-convert-");
-        try
-        {
-            var evidenceStore = new DisputeEvidenceFileStore(folder.FullName);
-            const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWioAAAAASUVORK5CYII=";
-            const string inlineImage = "data:image/png;base64," + png;
-            const string receipt = "https://res.cloudinary.com/demo/image/upload/v123/ticketshield/support-receipts/support-0123456789abcdef0123456789abcdef.png";
-            var bytes = Convert.FromBase64String(png);
-            var transport = new Mock<HttpMessageHandler>(MockBehavior.Strict);
-            transport.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
-                ItExpr.Is<HttpRequestMessage>(r => r.RequestUri!.AbsoluteUri == receipt), ItExpr.IsAny<CancellationToken>())
-                .ReturnsAsync(() => new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new ByteArrayContent(bytes) { Headers = { ContentType = new("image/png") } }
-                });
-            var clients = new Mock<IHttpClientFactory>();
-            clients.Setup(x => x.CreateClient(CloudinaryStorageService.SupportImageClientName))
-                .Returns(() => new HttpClient(transport.Object, disposeHandler: false));
-            var storage = new CloudinaryStorageService(new CloudinaryOptions { CloudName = "demo" },
-                clients.Object, NullLogger<CloudinaryStorageService>.Instance);
-            var convertHandler = new ConvertSupportToDisputeCommandHandler(db, storage, evidenceStore, moderator);
-
-            req.AttachmentUrl = inlineImage;
-            var message = new SupportRequestMessage { SupportRequestId = req.Id, SenderId = buyer.Id,
-                SenderRole = "Customer", AttachmentUrl = "https://example.org/unknown.png" };
-            db.SupportRequestMessages.AddRange(message,
-                new SupportRequestMessage { SupportRequestId = req.Id, SenderId = mod.Id, SenderRole = "Moderator", AttachmentUrl = "staff-public" },
-                new SupportRequestMessage { SupportRequestId = req.Id, SenderId = mod.Id, SenderRole = "Moderator", IsInternal = true, AttachmentUrl = "staff-private" });
-            await db.SaveChangesAsync();
-
-            // Fails without buyer confirmation
-            await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
-                convertHandler.Handle(new ConvertSupportToDisputeCommand(req.Id, "Urgent before T+24h"), CancellationToken.None));
-
-            // Buyer confirms -> Moderator converts atomically
-            await new CustomerSupportActionCommandHandler(db, new StubUser(buyer.Id, "User"))
-                .Handle(new CustomerSupportActionCommand { RequestId = req.Id, Action = "ConfirmDisputeConvert" }, CancellationToken.None);
-
-            var command = new ConvertSupportToDisputeCommand(req.Id, "Buyer confirmed fake QR");
-            await Assert.ThrowsAsync<BusinessRuleViolationException>(() => convertHandler.Handle(command, CancellationToken.None));
-            Assert.Empty(folder.GetFiles());
-            Assert.False(await db.Disputes.AnyAsync());
-            Assert.False(await db.OutboxMessages.AnyAsync());
-            Assert.Equal(EscrowStatus.Locked, await db.EscrowTransactions.Select(e => e.Status).SingleAsync());
-            message.AttachmentUrl = JsonSerializer.Serialize(new[] { inlineImage, receipt });
-            await db.SaveChangesAsync();
-
-            var converted = (await convertHandler.Handle(command, CancellationToken.None)).Data!;
-
-            var updatedEscrow = await db.EscrowTransactions.AsNoTracking().SingleAsync(e => e.Id == escrow.Id);
-            var dispute = await db.Disputes.AsNoTracking().SingleAsync(d => d.Id == converted.DisputeId);
-            var updatedReq = await db.SupportRequests.AsNoTracking().SingleAsync(r => r.Id == req.Id);
-
-            Assert.Equal(EscrowStatus.Disputed, updatedEscrow.Status);
-            Assert.False(updatedEscrow.InSettlementBuffer);
-            Assert.True(dispute.OpenedOnBehalf);
-            Assert.Equal(mod.Id, dispute.OpenedByStaffId);
-            Assert.Equal(dispute.Id, updatedReq.RelatedDisputeId);
-            Assert.Equal(SupportResolutionCode.ConvertedToDispute, updatedReq.ResolutionCode);
-            await Assert.ThrowsAsync<BusinessRuleViolationException>(() => convertHandler.Handle(command, CancellationToken.None));
-            var harvest = await db.OutboxMessages.SingleAsync();
-            Assert.Equal(nameof(DisputeHarvestRequested), harvest.EventType);
-            Assert.Equal(dispute.Id, JsonSerializer.Deserialize<DisputeHarvestRequested>(harvest.Payload)!.DisputeId);
-            Assert.Null(harvest.ProcessedAt);
-            var evidence = await db.DisputeEvidences.AsNoTracking().Where(e => e.DisputeId == dispute.Id).ToListAsync();
-            Assert.Equal(2, evidence.Count);
-            var reader = new GetDisputeEvidenceFileQueryHandler(db, evidenceStore, moderator);
-            foreach (var image in evidence)
-            {
-                Assert.Equal(buyer.Id, image.UploaderId);
-                var file = await reader.Handle(new GetDisputeEvidenceFileQuery { DisputeId = dispute.Id, EvidenceId = image.Id }, CancellationToken.None);
-                Assert.Equal("image/png", file.ContentType);
-                Assert.Equal(bytes, file.Content);
-            }
-        }
-        finally
-        {
-            foreach (var file in folder.GetFiles()) file.Delete();
-            folder.Delete();
-        }
+        req.AssignedStaffId = mod.Id;
+        Assert.Throws<BusinessRuleViolationException>(() => req.Resolve(mod.Id, false,
+            SupportResolutionCode.ConvertedToDispute, "Ticket issue", DateTimeOffset.UtcNow));
+        Assert.Null(req.RelatedDisputeId);
+        Assert.Equal(SupportRequestStatus.InProgress, req.Status);
+        Assert.False(await db.Disputes.AnyAsync());
+        Assert.Equal(EscrowStatus.Locked, (await db.EscrowTransactions.SingleAsync()).Status);
     }
 
     [Fact]
@@ -423,6 +440,7 @@ public class SupportRequestWorkflowTests
             Id = Guid.NewGuid(),
             Code = "SUP-20261212-MULT",
             UserId = userId,
+            AssignedStaffId = staffId,
             Category = SupportRequestCategory.TicketLockedWhileListing,
             Status = SupportRequestStatus.InProgress,
             Subject = "Two stuck tickets",
@@ -467,12 +485,15 @@ public class SupportRequestWorkflowTests
             new ShadowUser { Id = userId, Email = "buyer@test.com", FullName = "Buyer", IsActive = true },
             new ShadowUser { Id = staffId, Email = "mod@test.com", FullName = "Mod", Role = UserRole.Moderator, IsActive = true });
 
+        var reqId = Guid.NewGuid();
         var record = new EmailDeliveryRecord
         {
             Id = Guid.NewGuid(),
             RecipientEmail = "buyer@test.com",
             Subject = "Ticket Confirmation",
             HtmlBody = "<p>QR</p>",
+            Category = "SupportUpdate",
+            RelatedEntityId = reqId,
             Status = EmailDeliveryStatus.Exhausted,
             AttemptCount = 5,
             MaxAttempts = 5,
@@ -484,9 +505,10 @@ public class SupportRequestWorkflowTests
 
         var req = new SupportRequest
         {
-            Id = Guid.NewGuid(),
+            Id = reqId,
             Code = "SUP-20261212-MAIL",
             UserId = userId,
+            AssignedStaffId = staffId,
             Category = SupportRequestCategory.EmailNotReceived,
             Status = SupportRequestStatus.InProgress,
             Subject = "No email",
@@ -514,7 +536,9 @@ public class SupportRequestWorkflowTests
         var handler = new ResendSupportEmailCommandHandler(db, smtpService, currentUser: new StubUser(staffId, "Moderator"), clock: clock);
 
         // 1. When SMTP fails: must NOT mark Sent, must NOT create duplicate record, must report QueuedForRetry
-        var failedRes = await handler.Handle(new ResendSupportEmailCommand(req.Id, record.Id), CancellationToken.None);
+        var failedRes = await handler.Handle(
+            new ResendSupportEmailCommand(req.Id, SupportEmailActionModes.ResendRecord, record.Id),
+            CancellationToken.None);
         Assert.False(failedRes.Data!.Delivered);
         Assert.True(failedRes.Data.QueuedForRetry);
         Assert.Contains("SMTP 535", failedRes.Data.ErrorMessage);
@@ -529,7 +553,9 @@ public class SupportRequestWorkflowTests
         // 2. When SMTP recovers: marks Sent and reports Delivered
         smtpSender.Setup(s => s.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
-        var okRes = await handler.Handle(new ResendSupportEmailCommand(req.Id, record.Id), CancellationToken.None);
+        var okRes = await handler.Handle(
+            new ResendSupportEmailCommand(req.Id, SupportEmailActionModes.ResendRecord, record.Id),
+            CancellationToken.None);
         Assert.True(okRes.Data!.Delivered);
         Assert.False(okRes.Data.QueuedForRetry);
         Assert.Null(okRes.Data.ErrorMessage);
@@ -539,5 +565,223 @@ public class SupportRequestWorkflowTests
         Assert.NotNull(updated.SentAt);
         Assert.Null(updated.NextRetryAt);
         Assert.Null(updated.LastError);
+    }
+
+    [Fact]
+    public async Task Release_ThrowsForbidden_ForAdminAndOtherModerator_AndSucceedsForOwnerOnly()
+    {
+        await using var db = CreateMemoryDb();
+        var now = new DateTimeOffset(2026, 12, 13, 10, 0, 0, TimeSpan.Zero);
+        var clock = new MutableClock(now);
+        var customerId = Guid.NewGuid();
+        var mod1Id = Guid.NewGuid();
+        var mod2Id = Guid.NewGuid();
+        var adminId = Guid.NewGuid();
+
+        db.ShadowUsers.AddRange(
+            new ShadowUser { Id = customerId, Email = "c@test.com", FullName = "Customer", IsActive = true },
+            new ShadowUser { Id = mod1Id, Email = "m1@test.com", FullName = "Mod1", Role = UserRole.Moderator, IsActive = true },
+            new ShadowUser { Id = mod2Id, Email = "m2@test.com", FullName = "Mod2", Role = UserRole.Moderator, IsActive = true },
+            new ShadowUser { Id = adminId, Email = "a@test.com", FullName = "Admin", Role = UserRole.Admin, IsActive = true });
+        await db.SaveChangesAsync();
+
+        var created = (await new CreateSupportRequestCommandHandler(db, new StubUser(customerId, "User", "c@test.com", "Customer"), clock)
+            .Handle(new CreateSupportRequestCommand { Category = SupportRequestCategory.Other, Subject = "Need help", Description = "Details" }, CancellationToken.None)).Data!;
+
+        var mod1Handler = new UpdateStaffSupportStatusCommandHandler(db, new StubUser(mod1Id, "Moderator", "m1@test.com", "Mod1"), clock: clock);
+        var mod2Handler = new UpdateStaffSupportStatusCommandHandler(db, new StubUser(mod2Id, "Moderator", "m2@test.com", "Mod2"), clock: clock);
+        var adminHandler = new UpdateStaffSupportStatusCommandHandler(db, new StubUser(adminId, "Admin", "a@test.com", "Admin"), clock: clock);
+
+        await mod1Handler.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Claim" }, CancellationToken.None);
+
+        // Neither another Moderator nor Admin can release Mod1's ticket
+        await Assert.ThrowsAsync<ForbiddenAccessException>(() =>
+            mod2Handler.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Release" }, CancellationToken.None));
+        await Assert.ThrowsAsync<ForbiddenAccessException>(() =>
+            adminHandler.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Release" }, CancellationToken.None));
+
+        // Another staff cannot silently claim an InProgress ticket
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+            mod2Handler.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Claim" }, CancellationToken.None));
+
+        // RequestUserInfo action is removed
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+            mod1Handler.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "RequestUserInfo" }, CancellationToken.None));
+
+        // Owner can release back to Open
+        var released = (await mod1Handler.Handle(new UpdateStaffSupportStatusCommand
+        {
+            RequestId = created.Id,
+            Action = "Release",
+            Reason = "Shift ended"
+        }, CancellationToken.None)).Data!;
+
+        Assert.Equal(SupportRequestStatus.Open, released.Status);
+        Assert.Null(released.AssignedStaffId);
+    }
+
+    [Fact]
+    public async Task CustomerView_HidesSystemLogsAndInternalMetadata_WhileResolvePublishesCustomerReply()
+    {
+        await using var db = CreateMemoryDb();
+        var now = new DateTimeOffset(2026, 12, 13, 10, 0, 0, TimeSpan.Zero);
+        var clock = new MutableClock(now);
+        var customerId = Guid.NewGuid();
+        var modId = Guid.NewGuid();
+        var adminId = Guid.NewGuid();
+
+        db.ShadowUsers.AddRange(
+            new ShadowUser { Id = customerId, Email = "c@test.com", FullName = "Customer", IsActive = true },
+            new ShadowUser { Id = modId, Email = "m@test.com", FullName = "Linh", Role = UserRole.Moderator, IsActive = true },
+            new ShadowUser { Id = adminId, Email = "a@test.com", FullName = "Admin", Role = UserRole.Admin, IsActive = true });
+        await db.SaveChangesAsync();
+
+        var notifierMock = new Mock<ISupportRealtimeNotifier>();
+
+        var created = (await new CreateSupportRequestCommandHandler(
+                db, new StubUser(customerId, "User", "c@test.com", "Customer"), clock, notifierMock.Object)
+            .Handle(new CreateSupportRequestCommand { Category = SupportRequestCategory.PaymentNotReflected, Subject = "No ticket", Description = "Transferred" }, CancellationToken.None)).Data!;
+
+        // Simulate a legacy System message with IsInternal = false already in DB
+        db.SupportRequestMessages.Add(new SupportRequestMessage
+        {
+            Id = Guid.NewGuid(),
+            SupportRequestId = created.Id,
+            SenderId = modId,
+            SenderRole = "System",
+            Content = "Legacy escalated log",
+            IsInternal = false,
+            CreatedAt = now.AddMinutes(1),
+            UpdatedAt = now.AddMinutes(1)
+        });
+        await db.SaveChangesAsync();
+
+        var modStatus = new UpdateStaffSupportStatusCommandHandler(db, new StubUser(modId, "Moderator", "m@test.com", "Linh"), clock: clock, realtimeNotifier: notifierMock.Object);
+        var adminStatus = new UpdateStaffSupportStatusCommandHandler(db, new StubUser(adminId, "Admin", "a@test.com", "Admin"), clock: clock, realtimeNotifier: notifierMock.Object);
+        var modReply = new ReplySupportRequestCommandHandler(db, new StubUser(modId, "Moderator", "m@test.com", "Linh"), clock: clock, realtimeNotifier: notifierMock.Object);
+
+        await modStatus.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Claim" }, CancellationToken.None);
+        await modReply.Handle(new ReplySupportRequestCommand { RequestId = created.Id, Content = "Internal check", AsStaff = true, IsInternal = true }, CancellationToken.None);
+        await modStatus.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Escalate", Reason = "Need admin verify" }, CancellationToken.None);
+        await adminStatus.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "ReturnFromEscalation", Reason = "Verified, inform buyer" }, CancellationToken.None);
+
+        // Each status change refreshes the deadline. The internal note stays staff-only.
+        notifierMock.Verify(n => n.NotifyMessageAddedAsync(created.Id, customerId, true, It.IsAny<CancellationToken>()), Times.Once);
+        notifierMock.Verify(n => n.NotifyRequestUpdatedAsync(created.Id, customerId, true, It.IsAny<CancellationToken>()), Times.Exactly(3));
+
+        // Resolve publishes the summary and refreshes the customer view
+        var resolveTime = now.AddMinutes(10);
+        clock.Current = resolveTime;
+        await modStatus.Handle(new UpdateStaffSupportStatusCommand
+        {
+            RequestId = created.Id,
+            Action = "Resolve",
+            ResolutionCode = SupportResolutionCode.InformationProvided,
+            Reason = "We verified your transfer and issued the ticket."
+        }, CancellationToken.None);
+
+        notifierMock.Verify(n => n.NotifyRequestUpdatedAsync(created.Id, customerId, true, It.IsAny<CancellationToken>()), Times.Exactly(4));
+
+        var customerView = (await new GetSupportRequestDetailQueryHandler(db, new StubUser(customerId, "User"), clock)
+            .Handle(new GetSupportRequestDetailQuery(created.Id), CancellationToken.None)).Data!;
+
+        var message = Assert.Single(customerView.Messages);
+        Assert.Equal("We verified your transfer and issued the ticket.", message.Content);
+        Assert.Equal("We verified your transfer and issued the ticket.", customerView.ResolutionSummary);
+        Assert.DoesNotContain(customerView.Messages, m => m.SenderRole == "System" || m.IsInternal);
+        Assert.Null(customerView.AssignedStaffId);
+        Assert.Null(customerView.AssignedStaffName);
+        Assert.False(customerView.EscalatedToAdmin);
+        Assert.Null(customerView.EscalatedByStaffId);
+        Assert.Null(customerView.ResolutionCode);
+        Assert.Null(customerView.ClosedReason);
+        Assert.Equal(resolveTime.AddHours(72), customerView.AutoCloseAt);
+        Assert.True(customerView.CanReopen);
+
+        // Staff view still sees full System audit logs & internal notes
+        var staffView = (await new GetStaffSupportDetailQueryHandler(db, clock: clock)
+            .Handle(new GetStaffSupportDetailQuery(created.Id), CancellationToken.None)).Data!;
+        Assert.Contains(staffView.Request.Messages, m => m.SenderRole == "System");
+        Assert.Contains(staffView.Request.Messages, m => m.IsInternal && m.Content == "Internal check");
+        Assert.Equal(SupportResolutionCode.InformationProvided, staffView.Request.ResolutionCode);
+    }
+
+    [Fact]
+    public async Task CustomerActions_GuardConfirmClosedAndResolvedReply_AndClearTimestampsOnReopen()
+    {
+        await using var db = CreateMemoryDb();
+        var now = new DateTimeOffset(2026, 12, 13, 10, 0, 0, TimeSpan.Zero);
+        var clock = new MutableClock(now);
+        var customerId = Guid.NewGuid();
+        var modId = Guid.NewGuid();
+
+        db.ShadowUsers.AddRange(
+            new ShadowUser { Id = customerId, Email = "c@test.com", FullName = "Customer", IsActive = true },
+            new ShadowUser { Id = modId, Email = "m@test.com", FullName = "Mod", Role = UserRole.Moderator, IsActive = true });
+        await db.SaveChangesAsync();
+
+        var created = (await new CreateSupportRequestCommandHandler(db, new StubUser(customerId, "User", "c@test.com", "Customer"), clock)
+            .Handle(new CreateSupportRequestCommand { Category = SupportRequestCategory.Other, Subject = "Q", Description = "Help" }, CancellationToken.None)).Data!;
+
+        var custAction = new CustomerSupportActionCommandHandler(db, new StubUser(customerId, "User"), clock);
+        var custReply = new ReplySupportRequestCommandHandler(db, new StubUser(customerId, "User"), clock: clock);
+        var modStatus = new UpdateStaffSupportStatusCommandHandler(db, new StubUser(modId, "Moderator", "m@test.com", "Mod"), clock: clock);
+
+        // Cannot ConfirmClosed while still Open or InProgress
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+            custAction.Handle(new CustomerSupportActionCommand { RequestId = created.Id, Action = "ConfirmClosed" }, CancellationToken.None));
+
+        await modStatus.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Claim" }, CancellationToken.None);
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+            custAction.Handle(new CustomerSupportActionCommand { RequestId = created.Id, Action = "ConfirmClosed" }, CancellationToken.None));
+
+        // Resolve -> customer cannot post reply directly (must Reopen first)
+        await modStatus.Handle(new UpdateStaffSupportStatusCommand
+        {
+            RequestId = created.Id,
+            Action = "Resolve",
+            ResolutionCode = SupportResolutionCode.InformationProvided,
+            Reason = "Answered"
+        }, CancellationToken.None);
+
+        await Assert.ThrowsAsync<BusinessRuleViolationException>(() =>
+            custReply.Handle(new ReplySupportRequestCommand { RequestId = created.Id, Content = "Still broken", AsStaff = false }, CancellationToken.None));
+
+        // Reopen clears ResolvedAt/ClosedAt and restores ability to reply
+        var reopened = (await custAction.Handle(new CustomerSupportActionCommand
+        {
+            RequestId = created.Id,
+            Action = "Reopen",
+            Reason = "Still need help"
+        }, CancellationToken.None)).Data!;
+
+        Assert.Equal(SupportRequestStatus.Open, reopened.Status);
+        Assert.Null(reopened.ResolvedAt);
+        Assert.Null(reopened.ClosedAt);
+        Assert.Equal(clock.Current.AddHours(72), reopened.AutoCloseAt);
+
+        var replyRes = await custReply.Handle(new ReplySupportRequestCommand { RequestId = created.Id, Content = "More details", AsStaff = false }, CancellationToken.None);
+        Assert.True(replyRes.Success);
+
+        // Claim -> Resolve -> ConfirmClosed succeeds
+        await modStatus.Handle(new UpdateStaffSupportStatusCommand { RequestId = created.Id, Action = "Claim" }, CancellationToken.None);
+        await modStatus.Handle(new UpdateStaffSupportStatusCommand
+        {
+            RequestId = created.Id,
+            Action = "Resolve",
+            ResolutionCode = SupportResolutionCode.InformationProvided,
+            Reason = "Fixed"
+        }, CancellationToken.None);
+
+        var confirmed = (await custAction.Handle(new CustomerSupportActionCommand
+        {
+            RequestId = created.Id,
+            Action = "ConfirmClosed"
+        }, CancellationToken.None)).Data!;
+
+        Assert.Equal(SupportRequestStatus.Closed, confirmed.Status);
+        Assert.NotNull(confirmed.ClosedAt);
+        Assert.Contains(confirmed.Messages, message => message.Content == "Fixed");
+        Assert.Contains(confirmed.Messages, message => message.Content == "More details");
     }
 }

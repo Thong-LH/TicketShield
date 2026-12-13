@@ -9,7 +9,7 @@ using TicketShield.Domain.Enums;
 
 namespace TicketShield.Infrastructure.Services;
 
-public class SmtpEmailService : IEmailService
+public class SmtpEmailService : IEmailService, ITrackedEmailService
 {
     private readonly SmtpSettings _settings;
     private readonly ILogger<SmtpEmailService> _logger;
@@ -36,12 +36,67 @@ public class SmtpEmailService : IEmailService
         await TrySendEmailAsync(toEmail, subject, htmlBody, persistFailureToOutbox: true, cancellationToken);
     }
 
-    public async Task<EmailSendResult> TrySendEmailAsync(
+    public async Task SendTrackedEmailAsync(
+        string toEmail,
+        string subject,
+        string htmlBody,
+        string category,
+        Guid? relatedEntityId,
+        CancellationToken cancellationToken = default)
+    {
+        await TrySendTrackedEmailAsync(
+            toEmail,
+            subject,
+            htmlBody,
+            category,
+            relatedEntityId,
+            persistOutcomeToOutbox: true,
+            cancellationToken);
+    }
+
+    public Task<EmailSendResult> TrySendEmailAsync(
         string toEmail,
         string subject,
         string htmlBody,
         bool persistFailureToOutbox = true,
         CancellationToken cancellationToken = default)
+        => SendCoreAsync(
+            toEmail,
+            subject,
+            htmlBody,
+            category: "Transactional",
+            relatedEntityId: null,
+            persistSuccess: false,
+            persistFailure: persistFailureToOutbox,
+            cancellationToken);
+
+    public Task<EmailSendResult> TrySendTrackedEmailAsync(
+        string toEmail,
+        string subject,
+        string htmlBody,
+        string category,
+        Guid? relatedEntityId,
+        bool persistOutcomeToOutbox = true,
+        CancellationToken cancellationToken = default)
+        => SendCoreAsync(
+            toEmail,
+            subject,
+            htmlBody,
+            category: string.IsNullOrWhiteSpace(category) ? "Transactional" : category.Trim(),
+            relatedEntityId: relatedEntityId,
+            persistSuccess: persistOutcomeToOutbox,
+            persistFailure: persistOutcomeToOutbox,
+            cancellationToken);
+
+    private async Task<EmailSendResult> SendCoreAsync(
+        string toEmail,
+        string subject,
+        string htmlBody,
+        string category,
+        Guid? relatedEntityId,
+        bool persistSuccess,
+        bool persistFailure,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(_settings.Host))
         {
@@ -50,6 +105,12 @@ public class SmtpEmailService : IEmailService
             _logger.LogInformation("SUBJECT: {Subject}", subject);
             _logger.LogInformation("BODY:\n{HtmlBody}", htmlBody);
             _logger.LogInformation("==========================================================");
+            if (persistSuccess)
+            {
+                await PersistDeliveryRecordAsync(
+                    toEmail, subject, htmlBody, category, relatedEntityId,
+                    succeeded: true, errorMessage: null, cancellationToken);
+            }
             return new EmailSendResult(true);
         }
 
@@ -57,26 +118,38 @@ public class SmtpEmailService : IEmailService
         {
             await _mailSender.SendAsync(toEmail, subject, htmlBody, cancellationToken);
             _logger.LogInformation("[SMTP] Sent email to {Email} via {Host}:{Port}", toEmail, _settings.Host, _settings.Port);
+            if (persistSuccess)
+            {
+                await PersistDeliveryRecordAsync(
+                    toEmail, subject, htmlBody, category, relatedEntityId,
+                    succeeded: true, errorMessage: null, cancellationToken);
+            }
             return new EmailSendResult(true);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[SMTP] Failed to send email to {Email}.", toEmail);
-            if (persistFailureToOutbox)
+            var message = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
+            var truncated = message.Length > 2000 ? message[..2000] : message;
+            if (persistFailure)
             {
-                await PersistFailedDeliveryAsync(toEmail, subject, htmlBody, ex, cancellationToken);
+                await PersistDeliveryRecordAsync(
+                    toEmail, subject, htmlBody, category, relatedEntityId,
+                    succeeded: false, errorMessage: truncated, cancellationToken);
             }
 
-            var message = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
-            return new EmailSendResult(false, message.Length > 2000 ? message[..2000] : message);
+            return new EmailSendResult(false, truncated);
         }
     }
 
-    private async Task PersistFailedDeliveryAsync(
+    private async Task PersistDeliveryRecordAsync(
         string toEmail,
         string subject,
         string htmlBody,
-        Exception ex,
+        string category,
+        Guid? relatedEntityId,
+        bool succeeded,
+        string? errorMessage,
         CancellationToken cancellationToken)
     {
         if (_scopeFactory is null)
@@ -99,12 +172,14 @@ public class SmtpEmailService : IEmailService
                 RecipientEmail = toEmail.Length > 320 ? toEmail[..320] : toEmail,
                 Subject = subject.Length > 500 ? subject[..500] : subject,
                 HtmlBody = htmlBody,
-                Category = "Transactional",
-                Status = EmailDeliveryStatus.Failed,
+                Category = category.Length > 100 ? category[..100] : category,
+                RelatedEntityId = relatedEntityId,
+                Status = succeeded ? EmailDeliveryStatus.Sent : EmailDeliveryStatus.Failed,
                 AttemptCount = 1,
                 MaxAttempts = 5,
-                LastError = ex.Message.Length > 2000 ? ex.Message[..2000] : ex.Message,
-                NextRetryAt = now.AddSeconds(30),
+                LastError = succeeded ? null : errorMessage,
+                NextRetryAt = succeeded ? null : now.AddSeconds(30),
+                SentAt = succeeded ? now : null,
                 CreatedAt = now,
                 UpdatedAt = now
             });
@@ -112,7 +187,7 @@ public class SmtpEmailService : IEmailService
         }
         catch (Exception persistEx)
         {
-            _logger.LogError(persistEx, "[SMTP] Failed to persist email outbox failure record for {Email}.", toEmail);
+            _logger.LogError(persistEx, "[SMTP] Failed to persist email delivery record for {Email}.", toEmail);
         }
     }
 }

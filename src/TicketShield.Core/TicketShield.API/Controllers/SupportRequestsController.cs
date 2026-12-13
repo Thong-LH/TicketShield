@@ -67,13 +67,17 @@ public class SupportRequestsController(IStorageService storageService) : ApiCont
 
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(ApiResponse<SupportRequestDetailDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetDetail([FromRoute] Guid id, [FromQuery] DateTimeOffset? after, CancellationToken ct)
+    public async Task<IActionResult> GetDetail(
+        [FromRoute] Guid id,
+        [FromQuery] DateTimeOffset? after,
+        [FromQuery] Guid? afterId,
+        CancellationToken ct)
     {
-        var result = await Mediator.Send(new GetSupportRequestDetailQuery(id, after), ct);
+        var result = await Mediator.Send(new GetSupportRequestDetailQuery(id, after, afterId), ct);
         return Ok(result);
     }
 
-    public sealed record CustomerReplyBody(string Content, string? AttachmentUrl = null, bool ConfirmDisputeConvert = false);
+    public sealed record CustomerReplyBody(string Content, string? AttachmentUrl = null);
 
     [HttpPost("{id:guid}/messages")]
     [ProducesResponseType(typeof(ApiResponse<SupportRequestMessageDto>), StatusCodes.Status200OK)]
@@ -84,7 +88,6 @@ public class SupportRequestsController(IStorageService storageService) : ApiCont
             RequestId = id,
             Content = body.Content,
             AttachmentUrl = body.AttachmentUrl,
-            ConfirmDisputeConvert = body.ConfirmDisputeConvert,
             AsStaff = false,
             IsInternal = false
         }, ct);

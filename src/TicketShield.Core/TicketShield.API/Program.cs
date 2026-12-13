@@ -130,8 +130,9 @@ builder.Services.AddAuthentication(options =>
     {
         OnMessageReceived = context =>
         {
-            // Browser WebSockets cannot set an Authorization header. Scope query tokens to this hub.
-            if (context.HttpContext.Request.Path.StartsWithSegments("/hubs/disputes")
+            // Browser WebSockets cannot set an Authorization header. Scope query tokens to authenticated hubs.
+            var path = context.HttpContext.Request.Path;
+            if ((path.StartsWithSegments("/hubs/disputes") || path.StartsWithSegments("/hubs/support"))
                 && context.Request.Query.TryGetValue("access_token", out var accessToken))
             {
                 context.Token = accessToken;
@@ -144,13 +145,13 @@ builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("Support.StaffAccess", policy => policy.RequireRole("Admin", "Moderator"));
     options.AddPolicy("Support.Reassign", policy => policy.RequireRole("Admin", "Moderator"));
-    options.AddPolicy("Support.ConvertToDispute", policy => policy.RequireRole("Admin", "Moderator"));
     options.AddPolicy("Support.ResolveMoney", policy => policy.RequireRole("Admin"));
 });
 builder.Services.AddSignalR();
 builder.Services.AddScoped<DisputeRealtimeNotifier>();
 builder.Services.AddScoped<IPaymentRealtimeNotifier, SignalRPaymentRealtimeNotifier>();
 builder.Services.AddScoped<IPayoutRealtimeNotifier, SignalRPayoutRealtimeNotifier>();
+builder.Services.AddSingleton<ISupportRealtimeNotifier, SignalRSupportRealtimeNotifier>();
 
 var app = builder.Build();
 
@@ -201,5 +202,6 @@ app.UseAuthorization();
 app.MapControllers();
 app.MapHub<PaymentHub>("/hubs/payment");
 app.MapHub<DisputeHub>("/hubs/disputes");
+app.MapHub<SupportHub>("/hubs/support");
 
 app.Run();

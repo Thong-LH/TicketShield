@@ -61,6 +61,11 @@ public class GlobalExceptionHandlingMiddleware
                 brEx.Message,
                 null as List<string>),
 
+            SupportRequestBusyException busy => (
+                (int)HttpStatusCode.Conflict,
+                busy.Message,
+                null as List<string>),
+
             DomainException dEx => (
                 (int)HttpStatusCode.BadRequest,
                 dEx.Message,

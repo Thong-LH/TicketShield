@@ -4,5 +4,5 @@ using TicketShield.Application.Features.Support.Models;
 
 namespace TicketShield.Application.Features.Support.Staff.Queries.GetStaffSupportDetail;
 
-public sealed record GetStaffSupportDetailQuery(Guid RequestId, DateTimeOffset? After = null)
+public sealed record GetStaffSupportDetailQuery(Guid RequestId, DateTimeOffset? After = null, Guid? AfterId = null)
     : IRequest<ApiResponse<StaffSupportDetailDto>>;

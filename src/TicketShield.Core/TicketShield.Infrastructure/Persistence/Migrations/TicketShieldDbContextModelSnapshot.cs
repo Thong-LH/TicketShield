@@ -1443,6 +1443,9 @@ namespace TicketShield.Infrastructure.Persistence.Migrations
                     b.HasIndex("Status", "CreatedAt")
                         .HasDatabaseName("ix_support_requests_status_created_at");
 
+                    b.HasIndex("Status", "ResolvedAt")
+                        .HasDatabaseName("ix_support_requests_status_resolved_at");
+
                     b.HasIndex("UserId", "CreatedAt")
                         .HasDatabaseName("ix_support_requests_user_id_created_at");
 

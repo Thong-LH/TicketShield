@@ -1,5 +1,6 @@
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Support.Models;
@@ -12,10 +13,15 @@ namespace TicketShield.Application.Features.Support.Staff.Queries.GetStaffSuppor
 public sealed class GetStaffSupportDetailQueryHandler(
     ITicketShieldDbContext db,
     ITicketVerificationService? verificationService = null,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    ISupportAutoClosePolicy? autoClosePolicy = null,
+    ILogger<GetStaffSupportDetailQueryHandler>? logger = null,
+    ICurrentUserService? currentUser = null)
     : IRequestHandler<GetStaffSupportDetailQuery, ApiResponse<StaffSupportDetailDto>>
 {
+    private static readonly TimeSpan DuplicateSendCooldown = TimeSpan.FromSeconds(15);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly ISupportAutoClosePolicy _autoClosePolicy = autoClosePolicy ?? SupportAutoClosePolicy.Default;
 
     public async Task<ApiResponse<StaffSupportDetailDto>> Handle(
         GetStaffSupportDetailQuery request,
@@ -30,36 +36,12 @@ public sealed class GetStaffSupportDetailQueryHandler(
             ?? throw new NotFoundException("Support request", request.RequestId);
 
         var now = _clock.GetUtcNow();
+        var statusBlockedReason = SupportStaffAccess.PublicActionBlockedReason(
+            entity, currentUser?.UserId ?? Guid.Empty, currentUser?.Role);
+        var isActionableStatus = statusBlockedReason is null;
 
-        // 1. Resolve related Escrow (by RelatedEscrowId, PaymentReference, or RelatedListingId)
-        EscrowTransaction? escrow = null;
-        if (entity.RelatedEscrowId.HasValue)
-        {
-            escrow = await db.EscrowTransactions.AsNoTracking()
-                .Include(e => e.Listing).ThenInclude(l => l.Event)
-                .Include(e => e.PayoutTransaction)
-                .Include(e => e.Dispute)
-                .FirstOrDefaultAsync(e => e.Id == entity.RelatedEscrowId.Value, cancellationToken);
-        }
-        else if (!string.IsNullOrWhiteSpace(entity.PaymentReference))
-        {
-            var payRef = entity.PaymentReference.Trim();
-            escrow = await db.EscrowTransactions.AsNoTracking()
-                .Include(e => e.Listing).ThenInclude(l => l.Event)
-                .Include(e => e.PayoutTransaction)
-                .Include(e => e.Dispute)
-                .FirstOrDefaultAsync(e => e.PaymentReference == payRef, cancellationToken);
-        }
-        else if (entity.RelatedListingId.HasValue)
-        {
-            var escrows = await db.EscrowTransactions.AsNoTracking()
-                .Include(e => e.Listing).ThenInclude(l => l.Event)
-                .Include(e => e.PayoutTransaction)
-                .Include(e => e.Dispute)
-                .Where(e => e.ListingId == entity.RelatedListingId.Value)
-                .ToListAsync(cancellationToken);
-            escrow = escrows.OrderByDescending(e => e.CreatedAt).FirstOrDefault();
-        }
+        // 1. Resolve related Escrow strictly for this customer & request (never pick an arbitrary historical order).
+        var escrow = await SupportOrderLookup.FindLinkedEscrowAsync(db, entity, includeDetails: true, cancellationToken);
 
         // 2. Incoming transfers (SePay truth)
         var effectivePayRef = entity.PaymentReference ?? escrow?.PaymentReference;
@@ -86,58 +68,128 @@ public sealed class GetStaffSupportDetailQueryHandler(
                 TransactionDate: t.TransactionDate))
             .ToList();
 
-        // 3. Recent Email Outbox records for customer
-        var customerEmail = entity.User?.Email?.Trim().ToLowerInvariant();
-        var emailDtos = string.IsNullOrWhiteSpace(customerEmail)
-            ? new List<StaffSupportEmailRecordDto>()
-            : (await db.EmailDeliveryRecords.AsNoTracking()
-                    .Where(e => e.RecipientEmail.ToLower() == customerEmail)
-                    .ToListAsync(cancellationToken))
-                .OrderByDescending(e => e.CreatedAt)
-                .Take(10)
-                .Select(e => new StaffSupportEmailRecordDto(
+        // 3. Linked & legacy view-only Email records for valid customer recipients
+        var validRecipients = SupportOrderLookup.GetValidCustomerEmailRecipients(entity, escrow);
+        var validRecipientsLower = validRecipients.Select(r => r.ToLowerInvariant()).ToHashSet(StringComparer.Ordinal);
+        var resendCapReached = entity.EmailResendCount >= SupportRequest.MaxEmailResendsPerRequest;
+
+        var emailRecords = validRecipientsLower.Count == 0
+            ? new List<EmailDeliveryRecord>()
+            : await db.EmailDeliveryRecords.AsNoTracking()
+                .Where(e =>
+                    (e.RelatedEntityId == entity.Id)
+                    || (escrow != null && e.RelatedEntityId == escrow.Id)
+                    || (e.RelatedEntityId == null && validRecipientsLower.Contains(e.RecipientEmail.ToLower())))
+                .ToListAsync(cancellationToken);
+
+        var emailDtos = emailRecords
+            .Where(e => validRecipients.Contains(e.RecipientEmail.Trim()))
+            .OrderByDescending(e => e.RelatedEntityId.HasValue)
+            .ThenByDescending(e => e.CreatedAt)
+            .Take(15)
+            .Select(e =>
+            {
+                var isLinked = SupportOrderLookup.IsEmailRecordLinkedToRequest(e, entity, escrow);
+                var isSupportNotification = string.Equals(e.Category, "SupportReply", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(e.Category, "SupportResolved", StringComparison.OrdinalIgnoreCase);
+                var isInFlight = e.Status == EmailDeliveryStatus.Pending;
+                var inCooldown = e.Status == EmailDeliveryStatus.Sent
+                    && e.SentAt.HasValue
+                    && now - e.SentAt.Value < DuplicateSendCooldown;
+
+                var itemDisabledReason = statusBlockedReason
+                    ?? (resendCapReached ? $"Resend limit ({SupportRequest.MaxEmailResendsPerRequest}/{SupportRequest.MaxEmailResendsPerRequest}) reached."
+                    : isSupportNotification ? "Support chat notification emails are excluded from manual resend."
+                    : !isLinked ? "Legacy email has no verified order/request link (view only)."
+                    : isInFlight ? "Email is currently being sent."
+                    : inCooldown ? "Email was just sent; please wait a moment."
+                    : null);
+
+                var orderRef = escrow is not null && e.RelatedEntityId == escrow.Id
+                    ? escrow.PaymentReference
+                    : null;
+
+                return new StaffSupportEmailRecordDto(
                     Id: e.Id,
                     RecipientEmail: e.RecipientEmail,
+                    MaskedRecipientEmail: SupportMapper.MaskEmail(e.RecipientEmail),
                     Subject: e.Subject,
+                    Category: e.Category,
+                    OrderReference: orderRef,
                     Status: e.Status.ToString(),
                     AttemptCount: e.AttemptCount,
                     MaxAttempts: e.MaxAttempts,
                     LastError: e.LastError,
                     NextRetryAt: e.NextRetryAt,
-                    SentAt: e.SentAt))
-                .ToList();
+                    SentAt: e.SentAt,
+                    CreatedAt: e.CreatedAt,
+                    IsLinked: isLinked,
+                    CanResend: itemDisabledReason is null,
+                    ResendDisabledReason: itemDisabledReason);
+            })
+            .ToList();
 
-        // 4. Active verification sessions owned by customer (if seller)
+        StaffSupportIssuedTicketTargetDto? issuedTicketTarget = null;
+        if (escrow is not null
+            && escrow.BuyerId == entity.UserId
+            && !string.IsNullOrWhiteSpace(escrow.NewTicketCode))
+        {
+            var ticketRecipient = !string.IsNullOrWhiteSpace(escrow.RecipientEmail)
+                ? escrow.RecipientEmail.Trim()
+                : escrow.Buyer?.Email ?? entity.User?.Email ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(ticketRecipient))
+            {
+                issuedTicketTarget = new StaffSupportIssuedTicketTargetDto(
+                    EscrowId: escrow.Id,
+                    PaymentReference: escrow.PaymentReference,
+                    TicketCode: escrow.NewTicketCode,
+                    MaskedRecipientEmail: SupportMapper.MaskEmail(ticketRecipient));
+            }
+        }
+
+        // 4. Active verification sessions owned by customer (if seller) with per-ticket blocking checks
         var activeVerifications = new List<StaffSupportVerificationDto>();
+        var verificationServiceUnavailable = false;
         if (verificationService is not null)
         {
             try
             {
                 var sessions = await verificationService.GetActiveSessions(entity.UserId.ToString("D"), cancellationToken);
-                activeVerifications = sessions.Select(s =>
+                foreach (var s in sessions)
                 {
                     var ageMin = Math.Max(0, (int)(now - s.UpdatedAt).TotalMinutes);
-                    return new StaffSupportVerificationDto(
+                    string? sessionDisabledReason = statusBlockedReason;
+                    if (sessionDisabledReason is null && !SupportVerificationGuard.IsUnlockableState(s.State))
+                    {
+                        sessionDisabledReason = $"Session is already in {s.State} state.";
+                    }
+                    if (sessionDisabledReason is null)
+                    {
+                        sessionDisabledReason = await SupportVerificationGuard.GetBlockingReasonForTicketAsync(
+                            db, entity, s.TicketCode, cancellationToken);
+                    }
+
+                    activeVerifications.Add(new StaffSupportVerificationDto(
                         VerificationId: s.VerificationId,
                         TicketCode: s.TicketCode,
                         State: s.State,
                         AgeMinutes: ageMin,
-                        MinutesUntilAutoRelease: Math.Max(0, 30 - ageMin));
-                }).ToList();
+                        MinutesUntilAutoRelease: Math.Max(0, 30 - ageMin),
+                        CanUnlock: sessionDisabledReason is null,
+                        UnlockDisabledReason: sessionDisabledReason));
+                }
             }
-            catch
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                // Ignore if organizer verification service is disabled in current environment
+                verificationServiceUnavailable = true;
+                logger?.LogWarning(ex, "Verification service unavailable while loading support context for request {RequestId}.", entity.Id);
             }
         }
 
-        // 5. Related Dispute
-        Dispute? relatedDispute = escrow?.Dispute;
-        if (relatedDispute is null && entity.RelatedDisputeId.HasValue)
-        {
-            relatedDispute = await db.Disputes.AsNoTracking()
-                .FirstOrDefaultAsync(d => d.Id == entity.RelatedDisputeId.Value, cancellationToken);
-        }
+        // 5. Related dispute history
+        var related = await SupportOrderLookup.FindRelatedDisputeAsync(
+            db, entity, preloadedEscrow: escrow, preloadedDispute: escrow?.Dispute, cancellationToken);
+        var relatedDispute = related.ExistingDispute;
 
         var disputeDto = relatedDispute is null
             ? null
@@ -186,35 +238,31 @@ public sealed class GetStaffSupportDetailQueryHandler(
         var totalDisputes = await db.Disputes.AsNoTracking()
             .CountAsync(d => d.BuyerId == entity.UserId, cancellationToken);
 
-        // 8. Action eligibility with clear disabled reasons
-        var isClosedOrResolved = entity.Status is SupportRequestStatus.Resolved or SupportRequestStatus.Closed;
-        var canResend = !isClosedOrResolved
-            && entity.EmailResendCount < SupportRequest.MaxEmailResendsPerRequest
-            && (emailDtos.Count > 0 || (escrow is not null && !string.IsNullOrWhiteSpace(escrow.NewTicketCode)));
-        var resendReason = isClosedOrResolved ? "Ticket is already resolved or closed."
-            : entity.EmailResendCount >= SupportRequest.MaxEmailResendsPerRequest ? "Resend limit (3) reached."
-            : (emailDtos.Count == 0 && (escrow is null || string.IsNullOrWhiteSpace(escrow.NewTicketCode))) ? "No failed email or issued ticket found to resend."
-            : null;
+        // 8. Action eligibility with explicit reasons (consistent with command handlers)
+        var resendableEmailCount = emailDtos.Count(e => e.CanResend);
+        var canResend = isActionableStatus && !resendCapReached && resendableEmailCount > 0;
+        var resendReason = statusBlockedReason
+            ?? (resendCapReached ? $"Resend limit ({SupportRequest.MaxEmailResendsPerRequest}/{SupportRequest.MaxEmailResendsPerRequest}) reached."
+            : resendableEmailCount > 0 ? null
+            : escrow is null && emailDtos.Count == 0 ? "No order linked to this request."
+            : emailDtos.Count > 0 ? "Only unlinked legacy emails found (view only)."
+            : "No linked email records found for this order or request.");
 
-        var hasUnlockTarget = !string.IsNullOrWhiteSpace(entity.RelatedVerificationId) || activeVerifications.Count > 0;
-        var hasBlockingEscrow = escrow is not null && escrow.Status is EscrowStatus.Pending or EscrowStatus.Locked or EscrowStatus.TransferNeedsReview;
-        var canUnlock = !isClosedOrResolved && hasUnlockTarget && !hasBlockingEscrow;
-        var unlockReason = isClosedOrResolved ? "Ticket is already resolved or closed."
-            : !hasUnlockTarget ? "No active verification lock found for this customer."
-            : hasBlockingEscrow ? $"Blocked: active order is in {escrow!.Status} state."
-            : null;
+        var canSendIssuedTicket = isActionableStatus && !resendCapReached && issuedTicketTarget is not null;
+        var sendIssuedTicketReason = statusBlockedReason
+            ?? (resendCapReached ? $"Resend limit ({SupportRequest.MaxEmailResendsPerRequest}/{SupportRequest.MaxEmailResendsPerRequest}) reached."
+            : escrow is null ? "No order linked to this request."
+            : escrow.BuyerId != entity.UserId ? "Only the buyer's order can receive an issued ticket email."
+            : string.IsNullOrWhiteSpace(escrow.NewTicketCode) ? "No issued ticket available on the linked order."
+            : null);
 
-        var canConvert = !isClosedOrResolved
-            && escrow is not null
-            && escrow.Status == EscrowStatus.Locked
-            && relatedDispute is null
-            && entity.BuyerConfirmedDisputeConvert;
-        var convertReason = isClosedOrResolved ? "Ticket is already resolved or closed."
-            : escrow is null ? "No linked order found."
-            : relatedDispute is not null ? $"Dispute {relatedDispute.DisputeCode} already exists."
-            : escrow.Status != EscrowStatus.Locked ? $"Order status is {escrow.Status} (must be Locked)."
-            : !entity.BuyerConfirmedDisputeConvert ? "Waiting for customer confirmation before converting to Dispute."
-            : null;
+        var unlockableCount = activeVerifications.Count(v => v.CanUnlock);
+        var canUnlock = isActionableStatus && !verificationServiceUnavailable && unlockableCount > 0;
+        var unlockReason = statusBlockedReason
+            ?? (verificationServiceUnavailable ? "Ticket verification service is temporarily unavailable."
+            : activeVerifications.Count == 0 ? "No active verification lock found for this customer."
+            : unlockableCount == 0 ? activeVerifications.First().UnlockDisabledReason ?? "All active sessions are currently blocked."
+            : null);
 
         var context = new StaffSupportContext360Dto(
             Timeline: timeline,
@@ -227,12 +275,28 @@ public sealed class GetStaffSupportDetailQueryHandler(
             CustomerTotalSupportRequests: totalSupport,
             CustomerTotalDisputes: totalDisputes,
             Eligibility: new StaffSupportActionEligibilityDto(
-                canResend, resendReason,
-                canUnlock, unlockReason,
-                canConvert, convertReason));
+                CanReplyPublic: isActionableStatus,
+                PublicReplyDisabledReason: statusBlockedReason,
+                CanResendEmail: canResend,
+                ResendEmailDisabledReason: resendReason,
+                CanSendIssuedTicketEmail: canSendIssuedTicket,
+                SendIssuedTicketEmailDisabledReason: sendIssuedTicketReason,
+                IssuedTicketEmailTarget: issuedTicketTarget,
+                CanUnlockTicket: canUnlock,
+                UnlockTicketDisabledReason: unlockReason,
+                VerificationServiceUnavailable: verificationServiceUnavailable));
 
         return ApiResponse<StaffSupportDetailDto>.SuccessResponse(
-            new StaffSupportDetailDto(SupportMapper.ToDetail(entity, includeInternal: true, after: request.After), context),
+            new StaffSupportDetailDto(
+                SupportMapper.ToDetail(
+                    entity,
+                    includeInternal: true,
+                    after: request.After,
+                    afterId: request.AfterId,
+                    now: now,
+                    autoClosePolicy: _autoClosePolicy,
+                    relatedDisputeCode: relatedDispute?.DisputeCode),
+                context),
             "Staff support detail retrieved successfully.");
     }
 

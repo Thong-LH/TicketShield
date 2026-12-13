@@ -23,4 +23,5 @@ public sealed record SupportRequestSummaryDto(
     int EmailResendCount,
     int ReopenCount,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset? LastPublicStaffActivityAt = null);

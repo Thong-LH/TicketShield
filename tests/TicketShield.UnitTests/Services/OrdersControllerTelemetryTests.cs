@@ -53,7 +53,8 @@ public sealed class OrdersControllerTelemetryTests : IDisposable
             _sessionTokenService,
             new ReplayGuardService(_sessionTokenService),
             NullLogger<OrdersController>.Instance,
-            _slidingWindow
+            _slidingWindow,
+            resaleOptions: new MockOrganizer.API.Resale.ResaleOptions { MaxTicketsPerAccountPerEvent = 20 }
         );
     }
 
@@ -106,7 +107,8 @@ public sealed class OrdersControllerTelemetryTests : IDisposable
         var controller = new OrdersController(
             _db, _telemetryService, _sessionTokenService,
             new ReplayGuardService(_sessionTokenService),
-            NullLogger<OrdersController>.Instance);
+            NullLogger<OrdersController>.Instance,
+            resaleOptions: new MockOrganizer.API.Resale.ResaleOptions { MaxTicketsPerAccountPerEvent = 20 });
 
         async Task<(int StatusCode, string Body)> SendCartThroughGatewayAsync(string? answer)
         {

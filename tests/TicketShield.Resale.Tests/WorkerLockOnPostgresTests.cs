@@ -1,3 +1,9 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using TicketShield.Application.Features.Support;
+using TicketShield.Application.Features.Support.Staff.Commands.ResendSupportEmail;
+using TicketShield.Application.Features.Support.Staff.Commands.ForceReleaseSupportVerification;
+using TicketShield.Domain.Exceptions;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -174,6 +180,115 @@ public sealed class WorkerLockOnPostgresTests(WorkerDatabaseFixture f) : IClassF
         await otherInstance.OpenAsync();
         Assert.True(await TryLockAsync(otherInstance, WorkerLockKey(nameof(DisputeHarvestWorker))));
         Assert.True(await TryLockAsync(otherInstance, WorkerLockKey(nameof(AutomaticSettlementWorker))));
+    }
+
+    [Fact]
+    public async Task Support_auto_close_skips_requests_with_email_or_unlock_in_flight()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var assigned = WorkerDatabaseFixture.Seller;
+        var customer = WorkerDatabaseFixture.Buyer;
+
+        var stale = Enumerable.Range(0, 3).Select(index => new SupportRequest
+        {
+            Code = $"SUP-LOCK-{index}-{Guid.NewGuid():N}"[..21],
+            UserId = customer,
+            AssignedStaffId = assigned,
+            Status = SupportRequestStatus.InProgress,
+            Subject = "Support race test",
+            Description = "Past the inactivity window",
+            UpdatedAt = now.AddDays(-4),
+            CreatedAt = now.AddDays(-5)
+        }).ToArray();
+
+        var emailRecordId = Guid.NewGuid();
+        await using (var seed = f.NewContext())
+        {
+            var email = (await seed.ShadowUsers.SingleAsync(user => user.Id == customer)).Email;
+            seed.SupportRequests.AddRange(stale);
+            seed.EmailDeliveryRecords.Add(new EmailDeliveryRecord
+            {
+                Id = emailRecordId, RecipientEmail = email, Subject = "Support", HtmlBody = "<p>Test</p>",
+                Category = "SupportReply", RelatedEntityId = stale[0].Id,
+                Status = EmailDeliveryStatus.Failed, UpdatedAt = now.AddDays(-4)
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var staff = new Mock<ICurrentUserService>();
+        staff.SetupGet(user => user.UserId).Returns(assigned);
+        staff.SetupGet(user => user.Role).Returns("Moderator");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var emailStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unlockStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mail = new Mock<IEmailService>();
+        mail.Setup(service => service.TrySendEmailAsync(It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), false, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                emailStarted.TrySetResult();
+                await release.Task.WaitAsync(timeout.Token);
+                return new EmailSendResult(true);
+            });
+
+        var verification = new Mock<ITicketVerificationService>();
+        var session = new TicketShield.Application.Resale.ActiveVerificationSessionDto(
+            "verif-support-test", "TKT-SUPPORT-TEST", "Verified", null, null, null, null, null,
+            null, null, null, null, null, null, now);
+        verification.Setup(service => service.GetActiveSessions(customer.ToString("D"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { session });
+        verification.Setup(service => service.ForceCloseByStaffAsync(session.VerificationId, assigned.ToString("D"),
+                It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                unlockStarted.TrySetResult();
+                await release.Task.WaitAsync(timeout.Token);
+            });
+
+        await using var provider = Services(new FakeGate(), new FakeSettlement());
+        var worker = new SupportAutoCloseWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<SupportAutoCloseWorker>.Instance,
+            policy: new SupportAutoClosePolicy(TimeSpan.FromHours(72), now.AddDays(-10)));
+        await using var mailDb = f.NewContext();
+        await using var unlockDb = f.NewContext();
+        var sending = new ResendSupportEmailCommandHandler(mailDb, mail.Object, currentUser: staff.Object)
+            .Handle(new ResendSupportEmailCommand(stale[0].Id, EmailRecordId: emailRecordId), timeout.Token);
+        var unlocking = new ForceReleaseSupportVerificationCommandHandler(unlockDb, verification.Object, staff.Object)
+            .Handle(new ForceReleaseSupportVerificationCommand(stale[1].Id, session.VerificationId, "Test"), timeout.Token);
+
+        try
+        {
+            await Task.WhenAll(emailStarted.Task, unlockStarted.Task).WaitAsync(timeout.Token);
+            Assert.Equal(1, await worker.RunOnceAsync(timeout.Token));
+
+            await using var other = f.NewContext();
+            Assert.Equal(SupportRequestStatus.Closed, (await other.SupportRequests.FindAsync(stale[2].Id))!.Status);
+            Assert.Equal(SupportRequestStatus.InProgress, (await other.SupportRequests.FindAsync(stale[0].Id))!.Status);
+            Assert.Equal(SupportRequestStatus.InProgress, (await other.SupportRequests.FindAsync(stale[1].Id))!.Status);
+
+            var competitor = new ForceReleaseSupportVerificationCommandHandler(other, verification.Object, staff.Object);
+            await Assert.ThrowsAsync<SupportRequestBusyException>(() => competitor.Handle(
+                new ForceReleaseSupportVerificationCommand(stale[1].Id, session.VerificationId, "Duplicate"), timeout.Token));
+            await Assert.ThrowsAsync<BusinessRuleViolationException>(() => competitor.Handle(
+                new ForceReleaseSupportVerificationCommand(stale[2].Id, session.VerificationId, "Already closed"), timeout.Token));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await Task.WhenAll(sending, unlocking);
+        }
+
+        Assert.True((await sending).Data!.Delivered);
+        Assert.True((await unlocking).Success);
+        Assert.Equal(0, await worker.RunOnceAsync(timeout.Token));
+        await using var verify = f.NewContext();
+        Assert.Equal(1, (await verify.SupportRequests.FindAsync(stale[0].Id))!.EmailResendCount);
+        Assert.Equal(session.VerificationId, (await verify.SupportRequests.FindAsync(stale[1].Id))!.RelatedVerificationId);
+        mail.Verify(service => service.TrySendEmailAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), false, It.IsAny<CancellationToken>()), Times.Once);
+        verification.Verify(service => service.ForceCloseByStaffAsync(session.VerificationId, assigned.ToString("D"),
+            It.IsAny<CancellationToken>()), Times.Once);
     }
 
     private ServiceProvider Services(FakeGate gate, FakeSettlement settlement)

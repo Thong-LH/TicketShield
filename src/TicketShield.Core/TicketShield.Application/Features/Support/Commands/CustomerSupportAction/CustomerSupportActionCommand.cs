@@ -7,6 +7,6 @@ namespace TicketShield.Application.Features.Support.Commands.CustomerSupportActi
 public sealed class CustomerSupportActionCommand : IRequest<ApiResponse<SupportRequestDetailDto>>
 {
     public Guid RequestId { get; set; }
-    public string Action { get; set; } = string.Empty; // Cancel, ConfirmClosed, Reopen, ConfirmDisputeConvert
+    public string Action { get; set; } = string.Empty; // Cancel, ConfirmClosed, Reopen
     public string? Reason { get; set; }
 }

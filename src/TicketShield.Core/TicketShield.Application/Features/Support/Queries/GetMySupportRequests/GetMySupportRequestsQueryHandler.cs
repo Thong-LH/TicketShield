@@ -24,13 +24,13 @@ public sealed class GetMySupportRequestsQueryHandler(
 
         var rows = await db.SupportRequests.AsNoTracking()
             .Include(r => r.User)
-            .Include(r => r.AssignedStaff)
+            .Include(r => r.Messages)
             .Where(r => r.UserId == userId)
             .ToListAsync(cancellationToken);
 
         var items = rows
+            .Select(r => SupportMapper.ToSummary(r, includeInternal: false))
             .OrderByDescending(r => r.UpdatedAt)
-            .Select(SupportMapper.ToSummary)
             .ToList();
 
         return ApiResponse<IReadOnlyList<SupportRequestSummaryDto>>.SuccessResponse(

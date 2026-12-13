@@ -29,7 +29,9 @@ public static class DependencyInjection
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<IEmailTemplateService, Services.EmailTemplateService>();
         services.AddScoped<ISmtpMailSender, Services.SmtpClientMailSender>();
-        services.AddScoped<IEmailService, Services.SmtpEmailService>();
+        services.AddScoped<Services.SmtpEmailService>();
+        services.AddScoped<IEmailService>(sp => sp.GetRequiredService<Services.SmtpEmailService>());
+        services.AddScoped<ITrackedEmailService>(sp => sp.GetRequiredService<Services.SmtpEmailService>());
         if (configuration.GetValue<bool?>("EmailRetry:WorkerEnabled") ?? true)
         {
             services.AddHostedService<Workers.EmailRetryWorker>();
@@ -108,6 +110,15 @@ public static class DependencyInjection
         if (Workers.IncomingTransferWorker.Enabled(configuration))
         {
             services.AddHostedService<Workers.IncomingTransferWorker>();
+        }
+
+        // Shared Support Auto-Close Policy (72h default + fixed UTC rollout anchor)
+        services.AddSingleton<ISupportAutoClosePolicy, TicketShield.Application.Features.Support.SupportAutoClosePolicy>();
+
+        // Auto-close Resolved support requests after inactivity window (tests can turn it off or drive it directly).
+        if (Workers.SupportAutoCloseWorker.Enabled(configuration))
+        {
+            services.AddHostedService<Workers.SupportAutoCloseWorker>();
         }
 
         // Auto-Release Expired 10-Minute Listing Holds (BE-CORE-3.1.5 / BE-CORE-5.2.3)

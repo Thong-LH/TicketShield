@@ -13,6 +13,7 @@ namespace TicketShield.Infrastructure.Workers;
 public class EmailRetryWorker : BackgroundService
 {
     private const int BatchSize = 50;
+    private static readonly TimeSpan PendingRecoveryDelay = TimeSpan.FromMinutes(5);
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<EmailRetryWorker> _logger;
     private readonly TimeProvider _clock;
@@ -73,21 +74,33 @@ public class EmailRetryWorker : BackgroundService
         }
 
         var now = _clock.GetUtcNow();
-        var dueRecords = await db.EmailDeliveryRecords
-            .Where(r => (r.Status == EmailDeliveryStatus.Failed || r.Status == EmailDeliveryStatus.Pending)
-                     && r.NextRetryAt != null
-                     && r.NextRetryAt <= now)
-            .OrderBy(r => r.NextRetryAt)
+        var staleBefore = now - PendingRecoveryDelay;
+        var dueRecords = db.EmailDeliveryRecords.Where(r =>
+            ((r.Status == EmailDeliveryStatus.Failed || r.Status == EmailDeliveryStatus.Pending)
+                && r.NextRetryAt <= now)
+            || (r.Status == EmailDeliveryStatus.Pending && r.NextRetryAt == null && r.UpdatedAt <= staleBefore));
+        var dueRecordIds = await dueRecords.AsNoTracking()
+            .OrderBy(r => r.NextRetryAt ?? r.UpdatedAt)
+            .Select(r => r.Id)
             .Take(BatchSize)
             .ToListAsync(ct);
 
-        if (dueRecords.Count == 0)
+        if (dueRecordIds.Count == 0)
         {
             return 0;
         }
 
-        foreach (var record in dueRecords)
+        var processed = 0;
+        foreach (var recordId in dueRecordIds)
         {
+            await using var recordLock = await db.AcquireResourceLockAsync($"email-record:{recordId:D}", ct);
+            // A live manual resend holds this same lock until its outcome is saved.
+            var record = await dueRecords.FirstOrDefaultAsync(r => r.Id == recordId, ct);
+            if (record is null)
+            {
+                continue;
+            }
+
             try
             {
                 await mailSender.SendAsync(record.RecipientEmail, record.Subject, record.HtmlBody, ct);
@@ -114,10 +127,12 @@ public class EmailRetryWorker : BackgroundService
                     record.NextRetryAt = now.Add(BackoffForAttempt(record.AttemptCount));
                 }
             }
+
+            await db.SaveChangesAsync(ct);
+            processed++;
         }
 
-        await db.SaveChangesAsync(ct);
-        return dueRecords.Count;
+        return processed;
     }
 
     public static TimeSpan BackoffForAttempt(int attemptCount) => attemptCount switch

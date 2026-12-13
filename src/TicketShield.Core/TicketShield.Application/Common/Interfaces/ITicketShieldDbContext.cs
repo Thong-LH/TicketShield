@@ -46,6 +46,8 @@ public interface ITicketShieldDbContext
     /// </summary>
     Task<IAsyncDisposable> AcquireResourceLockAsync(string resource, CancellationToken cancellationToken = default);
 
+    Task<IAsyncDisposable?> TryAcquireResourceLockAsync(string resource, CancellationToken cancellationToken = default);
+
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 

@@ -46,7 +46,7 @@ public sealed class GetStaffSupportQueueQueryHandler(ITicketShieldDbContext db)
             .OrderByDescending(r => r.Status == SupportRequestStatus.EscalatedToAdmin)
             .ThenByDescending(r => r.Category is SupportRequestCategory.PaymentNotReflected or SupportRequestCategory.SellerPayoutInquiry or SupportRequestCategory.BuyerRefundInquiry)
             .ThenByDescending(r => r.UpdatedAt)
-            .Select(SupportMapper.ToSummary)
+            .Select(r => SupportMapper.ToSummary(r, includeInternal: true))
             .ToList();
 
         return ApiResponse<IReadOnlyList<SupportRequestSummaryDto>>.SuccessResponse(

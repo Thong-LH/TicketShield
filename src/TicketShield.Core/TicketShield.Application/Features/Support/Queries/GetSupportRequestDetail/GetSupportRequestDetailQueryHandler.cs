@@ -9,9 +9,14 @@ namespace TicketShield.Application.Features.Support.Queries.GetSupportRequestDet
 
 public sealed class GetSupportRequestDetailQueryHandler(
     ITicketShieldDbContext db,
-    ICurrentUserService? currentUser = null)
+    ICurrentUserService? currentUser = null,
+    TimeProvider? clock = null,
+    ISupportAutoClosePolicy? autoClosePolicy = null)
     : IRequestHandler<GetSupportRequestDetailQuery, ApiResponse<SupportRequestDetailDto>>
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly ISupportAutoClosePolicy _autoClosePolicy = autoClosePolicy ?? SupportAutoClosePolicy.Default;
+
     public async Task<ApiResponse<SupportRequestDetailDto>> Handle(
         GetSupportRequestDetailQuery request,
         CancellationToken cancellationToken)
@@ -35,8 +40,20 @@ public sealed class GetSupportRequestDetailQueryHandler(
             throw new ForbiddenAccessException("You do not have permission to view this support request.");
         }
 
+        var related = await SupportOrderLookup.FindRelatedDisputeAsync(
+            db, entity, preloadedEscrow: null, preloadedDispute: null, cancellationToken);
+
+        entity.RelatedEscrowId ??= related.Escrow?.Id;
+
         return ApiResponse<SupportRequestDetailDto>.SuccessResponse(
-            SupportMapper.ToDetail(entity, includeInternal: false, after: request.After),
+            SupportMapper.ToDetail(
+                entity,
+                includeInternal: false,
+                after: request.After,
+                afterId: request.AfterId,
+                now: _clock.GetUtcNow(),
+                autoClosePolicy: _autoClosePolicy,
+                relatedDisputeCode: related.ExistingDispute?.DisputeCode),
             "Support request detail retrieved successfully.");
     }
 }
