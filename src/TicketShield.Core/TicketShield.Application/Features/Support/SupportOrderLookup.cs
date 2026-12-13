@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Domain.Entities;
 using TicketShield.Domain.Enums;
@@ -241,8 +242,38 @@ internal static class SupportOrderLookup
         string htmlBody,
         string category,
         Guid? relatedEntityId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IServiceScopeFactory? scopeFactory = null)
     {
+        if (scopeFactory is not null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await using var scope = scopeFactory.CreateAsyncScope();
+                    var scopedEmail = scope.ServiceProvider.GetService<IEmailService>();
+                    if (scopedEmail is null) return;
+
+                    if (scopedEmail is ITrackedEmailService trackedScoped)
+                    {
+                        await trackedScoped.SendTrackedEmailAsync(
+                            toEmail, subject, htmlBody, category, relatedEntityId, CancellationToken.None);
+                    }
+                    else
+                    {
+                        await scopedEmail.SendEmailAsync(toEmail, subject, htmlBody, CancellationToken.None);
+                    }
+                }
+                catch
+                {
+                    // Handled/persisted by SmtpEmailService outbox; never crash background notification task
+                }
+            }, CancellationToken.None);
+
+            return Task.CompletedTask;
+        }
+
         if (emailService is ITrackedEmailService tracked)
         {
             return tracked.SendTrackedEmailAsync(toEmail, subject, htmlBody, category, relatedEntityId, cancellationToken);

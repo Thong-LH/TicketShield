@@ -109,10 +109,18 @@ public class SupportRequestWorkflowTests
             Description = "Over limit"
         }, CancellationToken.None));
 
-        // Admin attention surfaces openSupportRequests = 5
-        var attention = await new GetAdminAttentionQueryHandler(db).Handle(new GetAdminAttentionQuery(), CancellationToken.None);
-        var item = Assert.Single(attention.Data!.Items, i => i.Key == "openSupportRequests");
-        Assert.Equal(5, item.Count);
+        // Unescalated Open requests should not alert Admin dashboard
+        var attentionBeforeEscalate = await new GetAdminAttentionQueryHandler(db).Handle(new GetAdminAttentionQuery(), CancellationToken.None);
+        Assert.DoesNotContain(attentionBeforeEscalate.Data!.Items, i => i.Key == "openSupportRequests");
+
+        // Escalating one request surfaces openSupportRequests = 1 on Admin attention
+        var firstRequest = await db.SupportRequests.FirstAsync();
+        firstRequest.Status = SupportRequestStatus.EscalatedToAdmin;
+        await db.SaveChangesAsync();
+
+        var attentionAfterEscalate = await new GetAdminAttentionQueryHandler(db).Handle(new GetAdminAttentionQuery(), CancellationToken.None);
+        var item = Assert.Single(attentionAfterEscalate.Data!.Items, i => i.Key == "openSupportRequests");
+        Assert.Equal(1, item.Count);
     }
 
     [Fact]
@@ -754,11 +762,9 @@ public class SupportRequestWorkflowTests
         var customerView = (await new GetSupportRequestDetailQueryHandler(db, new StubUser(customerId, "User"), clock)
             .Handle(new GetSupportRequestDetailQuery(created.Id), CancellationToken.None)).Data!;
 
-        // Customer sees ONLY the public staff reply — zero System logs, zero internal notes, zero escalation/assignment metadata
-        Assert.Single(customerView.Messages);
-        Assert.Equal("Support", customerView.Messages[0].SenderRole);
-        Assert.Null(customerView.Messages[0].SenderId);
-        Assert.Equal("We verified your transfer and issued the ticket.", customerView.Messages[0].Content);
+        // Customer sees zero System logs, zero internal notes, and no auto-injected chat bubble on Resolve
+        Assert.Empty(customerView.Messages);
+        Assert.Equal("We verified your transfer and issued the ticket.", customerView.ResolutionSummary);
         Assert.DoesNotContain(customerView.Messages, m => m.SenderRole == "System" || m.IsInternal);
         Assert.Null(customerView.AssignedStaffId);
         Assert.Null(customerView.AssignedStaffName);

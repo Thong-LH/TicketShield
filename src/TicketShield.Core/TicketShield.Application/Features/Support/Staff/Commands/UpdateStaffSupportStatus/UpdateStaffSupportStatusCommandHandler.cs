@@ -1,6 +1,7 @@
 using System.Net;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Support.Models;
@@ -16,7 +17,8 @@ public sealed class UpdateStaffSupportStatusCommandHandler(
     IEmailService? emailService = null,
     TimeProvider? clock = null,
     ISupportRealtimeNotifier? realtimeNotifier = null,
-    ISupportAutoClosePolicy? autoClosePolicy = null)
+    ISupportAutoClosePolicy? autoClosePolicy = null,
+    IServiceScopeFactory? scopeFactory = null)
     : IRequestHandler<UpdateStaffSupportStatusCommand, ApiResponse<SupportRequestDetailDto>>
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -52,7 +54,6 @@ public sealed class UpdateStaffSupportStatusCommandHandler(
         var normalizedAction = (request.Action ?? string.Empty).Trim().ToLowerInvariant();
 
         SupportRequestMessage audit;
-        SupportRequestMessage? publicReply = null;
 
         switch (normalizedAction)
         {
@@ -78,26 +79,15 @@ public sealed class UpdateStaffSupportStatusCommandHandler(
                     request.Reason ?? string.Empty,
                     now);
                 audit = resolved.AuditLog;
-                publicReply = resolved.PublicReply;
                 break;
             default:
                 throw new BusinessRuleViolationException($"Unsupported staff action '{request.Action}'.");
         }
 
         db.SupportRequestMessages.Add(audit);
-        if (publicReply is not null)
-        {
-            db.SupportRequestMessages.Add(publicReply);
-        }
         await db.SaveChangesAsync(cancellationToken);
 
         entity.Messages.Add(audit);
-        if (publicReply is not null)
-        {
-            publicReply.Sender = await db.ShadowUsers
-                .FirstOrDefaultAsync(u => u.Id == staffId, cancellationToken);
-            entity.Messages.Add(publicReply);
-        }
 
         var notifyCustomer = normalizedAction == "resolve";
         if (realtimeNotifier is not null)
@@ -113,35 +103,19 @@ public sealed class UpdateStaffSupportStatusCommandHandler(
             var html = $"<p>Your support request <strong>{safeCode}</strong> has been marked as <strong>Resolved</strong>.</p>" +
                        $"<p>Summary: {safeSummary}</p>" +
                        $"<p>Please open the Support page in TicketShield to confirm or reopen if you still need help. If no action is taken, this request will close automatically after {windowLabel}.</p>";
-            await SendSupportNotificationEmailAsync(
+            await SupportOrderLookup.SendTrackedOrFallbackAsync(
                 emailService,
                 entity.User.Email,
                 $"TicketShield Support — Request {entity.Code} Resolved",
                 html,
                 "SupportResolved",
                 entity.Id,
-                cancellationToken);
+                cancellationToken,
+                scopeFactory);
         }
 
         return ApiResponse<SupportRequestDetailDto>.SuccessResponse(
             SupportMapper.ToDetail(entity, includeInternal: true, now: now, autoClosePolicy: _autoClosePolicy),
             "Support request status updated.");
-    }
-
-    private static Task SendSupportNotificationEmailAsync(
-        IEmailService emailService,
-        string toEmail,
-        string subject,
-        string htmlBody,
-        string category,
-        Guid relatedEntityId,
-        CancellationToken cancellationToken)
-    {
-        if (emailService is ITrackedEmailService tracked)
-        {
-            return tracked.SendTrackedEmailAsync(toEmail, subject, htmlBody, category, relatedEntityId, cancellationToken);
-        }
-
-        return emailService.SendEmailAsync(toEmail, subject, htmlBody, cancellationToken);
     }
 }

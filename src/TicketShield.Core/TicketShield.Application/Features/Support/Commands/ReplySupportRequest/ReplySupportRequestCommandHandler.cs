@@ -1,6 +1,7 @@
 using System.Net;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Application.Features.Support.Models;
@@ -14,7 +15,8 @@ public sealed class ReplySupportRequestCommandHandler(
     ICurrentUserService? currentUser = null,
     IEmailService? emailService = null,
     TimeProvider? clock = null,
-    ISupportRealtimeNotifier? realtimeNotifier = null)
+    ISupportRealtimeNotifier? realtimeNotifier = null,
+    IServiceScopeFactory? scopeFactory = null)
     : IRequestHandler<ReplySupportRequestCommand, ApiResponse<SupportRequestMessageDto>>
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -107,7 +109,8 @@ public sealed class ReplySupportRequestCommandHandler(
                 html,
                 "SupportReply",
                 entity.Id,
-                cancellationToken);
+                cancellationToken,
+                scopeFactory);
         }
 
         var senderName = currentUser?.FullName ?? senderRole;

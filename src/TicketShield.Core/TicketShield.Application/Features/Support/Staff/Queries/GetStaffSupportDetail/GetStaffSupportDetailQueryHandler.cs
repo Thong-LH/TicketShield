@@ -88,6 +88,8 @@ public sealed class GetStaffSupportDetailQueryHandler(
             .Select(e =>
             {
                 var isLinked = SupportOrderLookup.IsEmailRecordLinkedToRequest(e, entity, escrow);
+                var isSupportNotification = string.Equals(e.Category, "SupportReply", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(e.Category, "SupportResolved", StringComparison.OrdinalIgnoreCase);
                 var isInFlight = e.Status == EmailDeliveryStatus.Pending;
                 var inCooldown = e.Status == EmailDeliveryStatus.Sent
                     && e.SentAt.HasValue
@@ -95,6 +97,7 @@ public sealed class GetStaffSupportDetailQueryHandler(
 
                 var itemDisabledReason = statusBlockedReason
                     ?? (resendCapReached ? $"Resend limit ({SupportRequest.MaxEmailResendsPerRequest}/{SupportRequest.MaxEmailResendsPerRequest}) reached."
+                    : isSupportNotification ? "Support chat notification emails are excluded from manual resend."
                     : !isLinked ? "Legacy email has no verified order/request link (view only)."
                     : isInFlight ? "Email is currently being sent."
                     : inCooldown ? "Email was just sent; please wait a moment."
