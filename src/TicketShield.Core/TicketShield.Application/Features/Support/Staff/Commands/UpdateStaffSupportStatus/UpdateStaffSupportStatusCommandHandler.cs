@@ -14,10 +14,13 @@ public sealed class UpdateStaffSupportStatusCommandHandler(
     ITicketShieldDbContext db,
     ICurrentUserService? currentUser = null,
     IEmailService? emailService = null,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    ISupportRealtimeNotifier? realtimeNotifier = null,
+    ISupportAutoClosePolicy? autoClosePolicy = null)
     : IRequestHandler<UpdateStaffSupportStatusCommand, ApiResponse<SupportRequestDetailDto>>
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly ISupportAutoClosePolicy _autoClosePolicy = autoClosePolicy ?? SupportAutoClosePolicy.Default;
 
     public async Task<ApiResponse<SupportRequestDetailDto>> Handle(
         UpdateStaffSupportStatusCommand request,
@@ -46,48 +49,99 @@ public sealed class UpdateStaffSupportStatusCommandHandler(
 
         var now = _clock.GetUtcNow();
         var staffLabel = currentUser?.FullName ?? currentUser?.Email ?? (isAdmin ? "Admin" : "Moderator");
-        var action = (request.Action ?? string.Empty).Trim();
+        var normalizedAction = (request.Action ?? string.Empty).Trim().ToLowerInvariant();
 
-        SupportRequestMessage audit = action.ToLowerInvariant() switch
+        SupportRequestMessage audit;
+        SupportRequestMessage? publicReply = null;
+
+        switch (normalizedAction)
         {
-            "claim" => entity.Claim(staffId, staffLabel, canReassign: true, now),
-            "release" => entity.ReleaseAssignment(staffId, request.Reason ?? "Released by staff", now),
-            "requestuserinfo" => entity.RequestUserInfo(staffId, request.Reason, now),
-            "escalate" => entity.Escalate(staffId, request.Reason ?? string.Empty, now),
-            "returnfromescalation" => isAdmin
-                ? entity.ReturnFromEscalation(staffId, request.Reason ?? string.Empty, now)
-                : throw new ForbiddenAccessException("Only Admin can return an escalated support request."),
-            "resolve" => entity.Resolve(
-                staffId,
-                isAdmin,
-                request.ResolutionCode ?? throw new BusinessRuleViolationException("ResolutionCode is required."),
-                request.Reason ?? string.Empty,
-                now),
-            "close" => entity.Close(staffId, request.Reason ?? "Closed by staff", now),
-            _ => throw new BusinessRuleViolationException($"Unsupported staff action '{request.Action}'.")
-        };
+            case "claim":
+                audit = entity.Claim(staffId, staffLabel, now);
+                break;
+            case "release":
+                audit = entity.ReleaseAssignment(staffId, request.Reason ?? "Released by staff", now);
+                break;
+            case "escalate":
+                audit = entity.Escalate(staffId, request.Reason ?? string.Empty, now);
+                break;
+            case "returnfromescalation":
+                audit = isAdmin
+                    ? entity.ReturnFromEscalation(staffId, request.Reason ?? string.Empty, now)
+                    : throw new ForbiddenAccessException("Only Admin can return an escalated support request.");
+                break;
+            case "resolve":
+                var resolved = entity.Resolve(
+                    staffId,
+                    isAdmin,
+                    request.ResolutionCode ?? throw new BusinessRuleViolationException("ResolutionCode is required."),
+                    request.Reason ?? string.Empty,
+                    now);
+                audit = resolved.AuditLog;
+                publicReply = resolved.PublicReply;
+                break;
+            default:
+                throw new BusinessRuleViolationException($"Unsupported staff action '{request.Action}'.");
+        }
 
         db.SupportRequestMessages.Add(audit);
+        if (publicReply is not null)
+        {
+            db.SupportRequestMessages.Add(publicReply);
+        }
         await db.SaveChangesAsync(cancellationToken);
 
         entity.Messages.Add(audit);
+        if (publicReply is not null)
+        {
+            publicReply.Sender = await db.ShadowUsers
+                .FirstOrDefaultAsync(u => u.Id == staffId, cancellationToken);
+            entity.Messages.Add(publicReply);
+        }
+
+        var notifyCustomer = normalizedAction == "resolve";
+        if (realtimeNotifier is not null)
+        {
+            await realtimeNotifier.NotifyRequestUpdatedAsync(entity.Id, entity.UserId, notifyCustomer, cancellationToken);
+        }
 
         if (entity.Status == SupportRequestStatus.Resolved && emailService is not null && !string.IsNullOrWhiteSpace(entity.User?.Email))
         {
             var safeCode = WebUtility.HtmlEncode(entity.Code);
             var safeSummary = WebUtility.HtmlEncode(entity.ResolutionSummary ?? string.Empty);
+            var windowLabel = WebUtility.HtmlEncode(_autoClosePolicy.FormatWindowLabel());
             var html = $"<p>Your support request <strong>{safeCode}</strong> has been marked as <strong>Resolved</strong>.</p>" +
                        $"<p>Summary: {safeSummary}</p>" +
-                       "<p>Please open the Support page in TicketShield if you need further assistance.</p>";
-            await emailService.SendEmailAsync(
+                       $"<p>Please open the Support page in TicketShield to confirm or reopen if you still need help. If no action is taken, this request will close automatically after {windowLabel}.</p>";
+            await SendSupportNotificationEmailAsync(
+                emailService,
                 entity.User.Email,
                 $"TicketShield Support — Request {entity.Code} Resolved",
                 html,
+                "SupportResolved",
+                entity.Id,
                 cancellationToken);
         }
 
         return ApiResponse<SupportRequestDetailDto>.SuccessResponse(
-            SupportMapper.ToDetail(entity, includeInternal: true),
+            SupportMapper.ToDetail(entity, includeInternal: true, now: now, autoClosePolicy: _autoClosePolicy),
             "Support request status updated.");
+    }
+
+    private static Task SendSupportNotificationEmailAsync(
+        IEmailService emailService,
+        string toEmail,
+        string subject,
+        string htmlBody,
+        string category,
+        Guid relatedEntityId,
+        CancellationToken cancellationToken)
+    {
+        if (emailService is ITrackedEmailService tracked)
+        {
+            return tracked.SendTrackedEmailAsync(toEmail, subject, htmlBody, category, relatedEntityId, cancellationToken);
+        }
+
+        return emailService.SendEmailAsync(toEmail, subject, htmlBody, cancellationToken);
     }
 }

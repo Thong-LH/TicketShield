@@ -10,6 +10,7 @@ public class SupportRequest : BaseEntity
     public const int MaxEmailResendsPerRequest = 3;
     public const int MaxReopenCount = 2;
     public static readonly TimeSpan ReopenWindow = TimeSpan.FromDays(7);
+    public static readonly TimeSpan AutoCloseAfterResolution = TimeSpan.FromHours(72);
 
     public string Code { get; set; } = string.Empty;
     public Guid UserId { get; set; }
@@ -47,24 +48,16 @@ public class SupportRequest : BaseEntity
     public static bool IsMoneyResolution(SupportResolutionCode code) =>
         code is SupportResolutionCode.TransferMatched or SupportResolutionCode.RefundQueued;
 
-    public SupportRequestMessage Claim(Guid staffId, string staffLabel, bool canReassign, DateTimeOffset now)
+    public SupportRequestMessage Claim(Guid staffId, string staffLabel, DateTimeOffset now)
     {
-        if (Status is SupportRequestStatus.Resolved or SupportRequestStatus.Closed)
+        if (Status != SupportRequestStatus.Open || AssignedStaffId.HasValue)
         {
-            throw new BusinessRuleViolationException("Cannot claim a resolved or closed support request.");
-        }
-
-        if (AssignedStaffId.HasValue && AssignedStaffId.Value != staffId && !canReassign)
-        {
-            throw new BusinessRuleViolationException("This support request is already assigned to another staff member.");
+            throw new BusinessRuleViolationException("Only an unassigned Open support request can be claimed.");
         }
 
         var prev = Status;
         AssignedStaffId = staffId;
-        if (Status == SupportRequestStatus.Open)
-        {
-            Status = SupportRequestStatus.InProgress;
-        }
+        Status = SupportRequestStatus.InProgress;
         Touch(now);
 
         return CreateSystemMessage(staffId, $"Assigned to {staffLabel} ({prev} -> {Status}).", now);
@@ -77,6 +70,11 @@ public class SupportRequest : BaseEntity
             throw new BusinessRuleViolationException("Only an InProgress support request can be released back to Open.");
         }
 
+        if (!AssignedStaffId.HasValue || AssignedStaffId.Value != actorId)
+        {
+            throw new ForbiddenAccessException("Only the staff member currently assigned to this request can release it back to the queue.");
+        }
+
         var prev = Status;
         AssignedStaffId = null;
         Status = SupportRequestStatus.Open;
@@ -86,42 +84,26 @@ public class SupportRequest : BaseEntity
         return CreateSystemMessage(actorId, $"Released back to queue ({prev} -> Open). Reason: {note}", now);
     }
 
-    public SupportRequestMessage RequestUserInfo(Guid staffId, string? reason, DateTimeOffset now)
+    public void OnCustomerReply(DateTimeOffset now)
     {
-        if (Status != SupportRequestStatus.InProgress)
+        if (Status is SupportRequestStatus.Closed or SupportRequestStatus.Resolved)
         {
-            throw new BusinessRuleViolationException("Request must be InProgress to ask customer for more information.");
-        }
-
-        Status = SupportRequestStatus.WaitingForUser;
-        Touch(now);
-        var suffix = string.IsNullOrWhiteSpace(reason) ? string.Empty : $" Note: {reason.Trim()}";
-        return CreateSystemMessage(staffId, $"Status changed (InProgress -> WaitingForUser).{suffix}", now);
-    }
-
-    public SupportRequestMessage? OnCustomerReply(Guid customerId, DateTimeOffset now)
-    {
-        if (Status == SupportRequestStatus.Closed)
-        {
-            throw new BusinessRuleViolationException("Cannot reply to a closed support request. Reopen it first if eligible.");
-        }
-
-        if (Status == SupportRequestStatus.WaitingForUser)
-        {
-            Status = SupportRequestStatus.InProgress;
-            Touch(now);
-            return CreateSystemMessage(customerId, "Customer replied (WaitingForUser -> InProgress).", now);
+            throw new BusinessRuleViolationException("Cannot reply to a resolved or closed support request. Reopen it first if eligible.");
         }
 
         Touch(now);
-        return null;
     }
 
     public SupportRequestMessage Escalate(Guid staffId, string reason, DateTimeOffset now)
     {
-        if (Status != SupportRequestStatus.InProgress && Status != SupportRequestStatus.WaitingForUser)
+        if (Status != SupportRequestStatus.InProgress)
         {
-            throw new BusinessRuleViolationException("Only an active InProgress or WaitingForUser request can be escalated to Admin.");
+            throw new BusinessRuleViolationException("Only an active InProgress request can be escalated to Admin.");
+        }
+
+        if (!AssignedStaffId.HasValue || AssignedStaffId.Value != staffId)
+        {
+            throw new ForbiddenAccessException("Only the staff member assigned to this request can escalate it to Admin.");
         }
 
         if (string.IsNullOrWhiteSpace(reason))
@@ -157,7 +139,7 @@ public class SupportRequest : BaseEntity
         return CreateSystemMessage(adminId, $"Returned by Admin (EscalatedToAdmin -> InProgress). Guidance: {guidance.Trim()}", now);
     }
 
-    public SupportRequestMessage Resolve(
+    public (SupportRequestMessage AuditLog, SupportRequestMessage PublicReply) Resolve(
         Guid actorId,
         bool isAdmin,
         SupportResolutionCode code,
@@ -184,7 +166,7 @@ public class SupportRequest : BaseEntity
                 throw new ForbiddenAccessException("An Admin cannot approve a money resolution on a request they escalated themselves.");
             }
         }
-        else if (Status is not (SupportRequestStatus.InProgress or SupportRequestStatus.WaitingForUser or SupportRequestStatus.EscalatedToAdmin))
+        else if (Status is not (SupportRequestStatus.InProgress or SupportRequestStatus.EscalatedToAdmin))
         {
             throw new BusinessRuleViolationException($"Cannot resolve a support request from {Status} status.");
         }
@@ -194,17 +176,74 @@ public class SupportRequest : BaseEntity
             throw new ForbiddenAccessException("Only Admin can resolve an EscalatedToAdmin request.");
         }
 
+        if (Status == SupportRequestStatus.InProgress && (!AssignedStaffId.HasValue || AssignedStaffId.Value != actorId))
+        {
+            throw new ForbiddenAccessException("Only the staff member assigned to this request can resolve it from InProgress.");
+        }
+
+        var trimmed = summary.Trim();
         var prev = Status;
         Status = SupportRequestStatus.Resolved;
         ResolutionCode = code;
-        ResolutionSummary = summary.Trim();
+        ResolutionSummary = trimmed;
         ResolvedAt = now;
         Touch(now);
 
-        return CreateSystemMessage(actorId, $"Resolved ({prev} -> Resolved) [{code}]: {summary.Trim()}", now);
+        var auditLog = CreateSystemMessage(actorId, $"Resolved ({prev} -> Resolved) [{code}]: {trimmed}", now);
+        var publicReply = new SupportRequestMessage
+        {
+            Id = Guid.NewGuid(),
+            SupportRequestId = Id,
+            SenderId = actorId,
+            SenderRole = isAdmin ? "Admin" : "Moderator",
+            Content = trimmed,
+            IsInternal = false,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        return (auditLog, publicReply);
     }
 
-    public SupportRequestMessage Close(Guid actorId, string reason, DateTimeOffset now)
+    public SupportRequestMessage ConfirmResolved(Guid customerId, DateTimeOffset now)
+    {
+        if (Status != SupportRequestStatus.Resolved)
+        {
+            throw new BusinessRuleViolationException("Only a resolved support request can be confirmed closed.");
+        }
+
+        return Close(customerId, "Confirmed resolved by customer", now);
+    }
+
+    public SupportRequestMessage CancelByCustomer(Guid customerId, string? reason, DateTimeOffset now)
+    {
+        if (Status is not (SupportRequestStatus.Open or SupportRequestStatus.InProgress or SupportRequestStatus.EscalatedToAdmin))
+        {
+            throw new BusinessRuleViolationException("Only an active support request can be cancelled.");
+        }
+
+        var note = string.IsNullOrWhiteSpace(reason) ? "Cancelled by customer" : reason.Trim();
+        return Close(customerId, note, now);
+    }
+
+    public SupportRequestMessage AutoClose(DateTimeOffset now, string? closedReason = null)
+    {
+        if (Status != SupportRequestStatus.Resolved)
+        {
+            throw new BusinessRuleViolationException("Only a resolved support request can be auto-closed.");
+        }
+
+        var prev = Status;
+        Status = SupportRequestStatus.Closed;
+        ClosedReason = string.IsNullOrWhiteSpace(closedReason)
+            ? "Auto-closed after 72 hours without customer response"
+            : closedReason.Trim();
+        ClosedAt = now;
+        Touch(now);
+
+        return CreateSystemMessage(null, $"Auto-closed ({prev} -> Closed). Reason: {ClosedReason}", now);
+    }
+
+    private SupportRequestMessage Close(Guid? actorId, string reason, DateTimeOffset now)
     {
         if (Status == SupportRequestStatus.Closed)
         {
@@ -218,6 +257,22 @@ public class SupportRequest : BaseEntity
         Touch(now);
 
         return CreateSystemMessage(actorId, $"Closed ({prev} -> Closed). Reason: {ClosedReason}", now);
+    }
+
+    public bool CanReopenAt(DateTimeOffset now)
+    {
+        if (Status is not (SupportRequestStatus.Resolved or SupportRequestStatus.Closed))
+        {
+            return false;
+        }
+
+        if (ReopenCount >= MaxReopenCount)
+        {
+            return false;
+        }
+
+        var anchor = ClosedAt ?? ResolvedAt ?? UpdatedAt;
+        return now - anchor <= ReopenWindow;
     }
 
     public SupportRequestMessage Reopen(Guid customerId, string reason, DateTimeOffset now)
@@ -242,6 +297,9 @@ public class SupportRequest : BaseEntity
         Status = SupportRequestStatus.Open;
         AssignedStaffId = null;
         EscalatedToAdmin = false;
+        ResolvedAt = null;
+        ClosedAt = null;
+        ClosedReason = null;
         ReopenCount++;
         Touch(now);
 
@@ -274,17 +332,35 @@ public class SupportRequest : BaseEntity
         return CreateSystemMessage(staffId, content, now);
     }
 
-    public SupportRequestMessage LinkConvertedDispute(Guid staffId, Guid disputeId, string disputeCode, string reason, DateTimeOffset now)
+    public (SupportRequestMessage AuditLog, SupportRequestMessage PublicReply) LinkConvertedDispute(
+        Guid staffId,
+        bool isAdmin,
+        Guid disputeId,
+        string disputeCode,
+        string reason,
+        DateTimeOffset now)
     {
         RelatedDisputeId = disputeId;
         var prev = Status;
         Status = SupportRequestStatus.Resolved;
         ResolutionCode = SupportResolutionCode.ConvertedToDispute;
-        ResolutionSummary = $"Converted to Dispute {disputeCode}: {reason.Trim()}";
+        ResolutionSummary = $"Converted to Dispute {disputeCode}.";
         ResolvedAt = now;
         Touch(now);
 
-        return CreateSystemMessage(staffId, $"Converted to Dispute {disputeCode} ({prev} -> Resolved). Reason: {reason.Trim()}", now);
+        var auditLog = CreateSystemMessage(staffId, $"Converted to Dispute {disputeCode} ({prev} -> Resolved). Reason: {reason.Trim()}", now);
+        var publicReply = new SupportRequestMessage
+        {
+            Id = Guid.NewGuid(),
+            SupportRequestId = Id,
+            SenderId = staffId,
+            SenderRole = isAdmin ? "Admin" : "Moderator",
+            Content = $"Your support request has been converted into formal Dispute {disputeCode}.",
+            IsInternal = false,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        return (auditLog, publicReply);
     }
 
     private void Touch(DateTimeOffset now)
@@ -300,7 +376,7 @@ public class SupportRequest : BaseEntity
         SenderId = actorId,
         SenderRole = "System",
         Content = content,
-        IsInternal = false,
+        IsInternal = true,
         CreatedAt = now,
         UpdatedAt = now
     };

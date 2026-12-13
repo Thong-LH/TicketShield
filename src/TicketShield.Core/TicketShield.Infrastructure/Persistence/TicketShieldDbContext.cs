@@ -428,6 +428,7 @@ public class TicketShieldDbContext : DbContext, ITicketShieldDbContext
 
             entity.HasIndex(e => new { e.UserId, e.CreatedAt });
             entity.HasIndex(e => new { e.Status, e.CreatedAt });
+            entity.HasIndex(e => new { e.Status, e.ResolvedAt });
         });
 
         modelBuilder.Entity<SupportRequestMessage>(entity =>

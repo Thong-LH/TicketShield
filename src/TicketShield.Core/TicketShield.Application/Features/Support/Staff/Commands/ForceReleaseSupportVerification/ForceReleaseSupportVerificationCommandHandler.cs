@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Models;
 using TicketShield.Domain.Entities;
-using TicketShield.Domain.Enums;
 using TicketShield.Domain.Exceptions;
 
 namespace TicketShield.Application.Features.Support.Staff.Commands.ForceReleaseSupportVerification;
@@ -12,7 +11,8 @@ public sealed class ForceReleaseSupportVerificationCommandHandler(
     ITicketShieldDbContext db,
     ITicketVerificationService verificationService,
     ICurrentUserService? currentUser = null,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    ISupportRealtimeNotifier? realtimeNotifier = null)
     : IRequestHandler<ForceReleaseSupportVerificationCommand, ApiResponse<string>>
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -24,6 +24,13 @@ public sealed class ForceReleaseSupportVerificationCommandHandler(
         var staffId = currentUser?.UserId ?? Guid.Empty;
         if (staffId == Guid.Empty) throw new UnauthorizedException("Staff sign-in required.");
 
+        var isStaff = string.Equals(currentUser?.Role, "Admin", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(currentUser?.Role, "Moderator", StringComparison.OrdinalIgnoreCase);
+        if (!isStaff)
+        {
+            throw new ForbiddenAccessException("Moderator or Admin role is required.");
+        }
+
         if (string.IsNullOrWhiteSpace(request.Reason))
         {
             throw new BusinessRuleViolationException("A reason is required to force-unlock a ticket verification.");
@@ -33,56 +40,67 @@ public sealed class ForceReleaseSupportVerificationCommandHandler(
             .FirstOrDefaultAsync(r => r.Id == request.RequestId, cancellationToken)
             ?? throw new NotFoundException("Support request", request.RequestId);
 
-        if (entity.Status is SupportRequestStatus.Resolved or SupportRequestStatus.Closed)
+        if (!SupportOrderLookup.IsStaffActionableStatus(entity.Status))
         {
-            throw new BusinessRuleViolationException("Cannot unlock ticket on a resolved or closed support request.");
+            throw new BusinessRuleViolationException(
+                SupportOrderLookup.GetNonActionableReason(entity.Status)
+                ?? "Cannot unlock ticket in the current support request status.");
         }
 
-        // Guard against double-sale: refuse if any active listing or escrow exists for this request
-        if (entity.RelatedEscrowId.HasValue)
-        {
-            var activeEscrow = await db.EscrowTransactions.AsNoTracking()
-                .FirstOrDefaultAsync(e => e.Id == entity.RelatedEscrowId.Value, cancellationToken);
-            if (activeEscrow is not null && activeEscrow.Status is EscrowStatus.Pending or EscrowStatus.Locked or EscrowStatus.TransferNeedsReview or EscrowStatus.Releasing)
-            {
-                throw new BusinessRuleViolationException($"Cannot force-unlock while linked escrow is active ({activeEscrow.Status}).");
-            }
-        }
+        // Always verify ownership and active status directly against the customer's sessions,
+        // even when the client explicitly supplies a verificationId.
+        var activeSessions = await verificationService.GetActiveSessions(entity.UserId.ToString("D"), cancellationToken);
 
-        if (entity.RelatedListingId.HasValue)
-        {
-            var listing = await db.ResaleListings.AsNoTracking()
-                .FirstOrDefaultAsync(l => l.Id == entity.RelatedListingId.Value, cancellationToken);
-            if (listing is not null && listing.ListingStatus is ListingStatus.Transacting or ListingStatus.Sold)
-            {
-                throw new BusinessRuleViolationException($"Cannot force-unlock while listing is in {listing.ListingStatus} status.");
-            }
-        }
-
-        var targetVerificationId = !string.IsNullOrWhiteSpace(request.VerificationId)
+        var requestedId = !string.IsNullOrWhiteSpace(request.VerificationId)
             ? request.VerificationId.Trim()
-            : entity.RelatedVerificationId;
+            : entity.RelatedVerificationId?.Trim();
 
-        if (string.IsNullOrWhiteSpace(targetVerificationId))
+        Application.Resale.ActiveVerificationSessionDto? targetSession;
+        if (!string.IsNullOrWhiteSpace(requestedId))
         {
-            var sessions = await verificationService.GetActiveSessions(entity.UserId.ToString("D"), cancellationToken);
-            if (sessions.Count > 1)
+            targetSession = activeSessions.FirstOrDefault(
+                s => string.Equals(s.VerificationId, requestedId, StringComparison.OrdinalIgnoreCase));
+            if (targetSession is null)
             {
                 throw new BusinessRuleViolationException(
-                    "Multiple active verification sessions found for this user. Please select the exact ticket to unlock.");
+                    "The selected verification session is not an active session owned by this customer.");
             }
-            targetVerificationId = sessions.FirstOrDefault()?.VerificationId;
         }
-
-        if (string.IsNullOrWhiteSpace(targetVerificationId))
+        else if (activeSessions.Count > 1)
         {
-            throw new BusinessRuleViolationException("No active verification session found to unlock.");
+            throw new BusinessRuleViolationException(
+                "Multiple active verification sessions found for this user. Please select the exact ticket to unlock.");
+        }
+        else
+        {
+            targetSession = activeSessions.FirstOrDefault();
+            if (targetSession is null)
+            {
+                throw new BusinessRuleViolationException("No active verification session found to unlock.");
+            }
         }
 
-        await verificationService.ForceCloseByStaffAsync(targetVerificationId, staffId.ToString("D"), cancellationToken);
+        if (!SupportVerificationGuard.IsUnlockableState(targetSession.State))
+        {
+            throw new BusinessRuleViolationException(
+                $"Verification session for ticket {targetSession.TicketCode} is already in {targetSession.State} state.");
+        }
+
+        // Guard against double-sale for THIS specific ticket (listing & escrow checks right before unlock).
+        var blockingReason = await SupportVerificationGuard.GetBlockingReasonForTicketAsync(
+            db, entity, targetSession.TicketCode, cancellationToken);
+        if (blockingReason is not null)
+        {
+            throw new BusinessRuleViolationException(blockingReason);
+        }
+
+        await verificationService.ForceCloseByStaffAsync(
+            targetSession.VerificationId,
+            staffId.ToString("D"),
+            cancellationToken);
 
         var now = _clock.GetUtcNow();
-        entity.RelatedVerificationId = targetVerificationId;
+        entity.RelatedVerificationId = targetSession.VerificationId;
         entity.UpdatedAt = now;
         entity.Version++;
 
@@ -92,13 +110,18 @@ public sealed class ForceReleaseSupportVerificationCommandHandler(
             SupportRequestId = entity.Id,
             SenderId = staffId,
             SenderRole = "System",
-            Content = $"Force-unlocked verification session {targetVerificationId}. Reason: {request.Reason.Trim()}",
-            IsInternal = false,
+            Content = $"Force-unlocked verification session {targetSession.VerificationId} ({targetSession.TicketCode}). Reason: {request.Reason.Trim()}",
+            IsInternal = true,
             CreatedAt = now,
             UpdatedAt = now
         });
         await db.SaveChangesAsync(cancellationToken);
 
-        return ApiResponse<string>.SuccessResponse(targetVerificationId, "Verification session unlocked.");
+        if (realtimeNotifier is not null)
+        {
+            await realtimeNotifier.NotifyRequestUpdatedAsync(entity.Id, entity.UserId, notifyCustomer: false, cancellationToken);
+        }
+
+        return ApiResponse<string>.SuccessResponse(targetSession.VerificationId, "Verification session unlocked.");
     }
 }

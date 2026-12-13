@@ -13,7 +13,8 @@ public sealed class ReplySupportRequestCommandHandler(
     ITicketShieldDbContext db,
     ICurrentUserService? currentUser = null,
     IEmailService? emailService = null,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    ISupportRealtimeNotifier? realtimeNotifier = null)
     : IRequestHandler<ReplySupportRequestCommand, ApiResponse<SupportRequestMessageDto>>
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -61,14 +62,10 @@ public sealed class ReplySupportRequestCommandHandler(
 
         if (!request.AsStaff)
         {
-            var transitionMsg = entity.OnCustomerReply(actorId, now);
-            if (transitionMsg is not null)
-            {
-                db.SupportRequestMessages.Add(transitionMsg);
-            }
+            entity.OnCustomerReply(now);
             if (request.ConfirmDisputeConvert)
             {
-                entity.BuyerConfirmedDisputeConvert = true;
+                await SupportOrderLookup.ConfirmDisputeConversionAsync(db, entity, cancellationToken);
             }
         }
         else
@@ -91,6 +88,11 @@ public sealed class ReplySupportRequestCommandHandler(
         db.SupportRequestMessages.Add(msg);
         await db.SaveChangesAsync(cancellationToken);
 
+        if (realtimeNotifier is not null)
+        {
+            await realtimeNotifier.NotifyMessageAddedAsync(entity.Id, entity.UserId, isInternal, cancellationToken);
+        }
+
         // Send safe summary email notification (no financial/bank details) when staff sends a public reply
         if (request.AsStaff && !isInternal && emailService is not null && !string.IsNullOrWhiteSpace(entity.User?.Email))
         {
@@ -98,10 +100,13 @@ public sealed class ReplySupportRequestCommandHandler(
             var safeSubject = WebUtility.HtmlEncode(entity.Subject);
             var html = $"<p>Your support request <strong>{safeCode}</strong> ({safeSubject}) has a new reply from TicketShield Support.</p>" +
                        "<p>Please sign in and open the Support page to view the full message and reply (do not reply directly to this email).</p>";
-            await emailService.SendEmailAsync(
+            await SupportOrderLookup.SendTrackedOrFallbackAsync(
+                emailService,
                 entity.User.Email,
                 $"TicketShield Support — Update on {entity.Code}",
                 html,
+                "SupportReply",
+                entity.Id,
                 cancellationToken);
         }
 

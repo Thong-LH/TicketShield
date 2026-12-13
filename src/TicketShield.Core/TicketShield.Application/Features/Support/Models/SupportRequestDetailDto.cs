@@ -28,9 +28,12 @@ public sealed record SupportRequestDetailDto(
     string? ClosedReason,
     DateTimeOffset? ResolvedAt,
     DateTimeOffset? ClosedAt,
+    DateTimeOffset? AutoCloseAt,
+    bool CanReopen,
     int EmailResendCount,
     int ReopenCount,
     bool BuyerConfirmedDisputeConvert,
+    bool CanApproveDisputeConversion,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     IReadOnlyList<SupportRequestMessageDto> Messages);

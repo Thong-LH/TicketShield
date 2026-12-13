@@ -16,7 +16,8 @@ public sealed class ConvertSupportToDisputeCommandHandler(
     IDisputeEvidenceFileStore evidenceStore,
     ICurrentUserService? currentUser = null,
     IEmailService? emailService = null,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    ISupportRealtimeNotifier? realtimeNotifier = null)
     : IRequestHandler<ConvertSupportToDisputeCommand, ApiResponse<ConvertSupportToDisputeResponse>>
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -28,7 +29,8 @@ public sealed class ConvertSupportToDisputeCommandHandler(
         var staffId = currentUser?.UserId ?? Guid.Empty;
         if (staffId == Guid.Empty) throw new UnauthorizedException("Staff sign-in required.");
 
-        var isModeratorOrAdmin = string.Equals(currentUser?.Role, "Admin", StringComparison.OrdinalIgnoreCase)
+        var isAdmin = string.Equals(currentUser?.Role, "Admin", StringComparison.OrdinalIgnoreCase);
+        var isModeratorOrAdmin = isAdmin
                               || string.Equals(currentUser?.Role, "Moderator", StringComparison.OrdinalIgnoreCase);
         if (!isModeratorOrAdmin)
         {
@@ -45,33 +47,51 @@ public sealed class ConvertSupportToDisputeCommandHandler(
             .FirstOrDefaultAsync(r => r.Id == request.RequestId, cancellationToken)
             ?? throw new NotFoundException("Support request", request.RequestId);
 
+        if (!SupportOrderLookup.IsStaffActionableStatus(entity.Status))
+        {
+            throw new BusinessRuleViolationException(
+                SupportOrderLookup.GetNonActionableReason(entity.Status)
+                ?? "Support request cannot be converted to Dispute in its current status.");
+        }
+
         if (!entity.BuyerConfirmedDisputeConvert)
         {
             throw new BusinessRuleViolationException("Buyer confirmation is required before staff can open a Dispute on their behalf.");
         }
 
-        if (!entity.RelatedEscrowId.HasValue)
+        var eligibility = await SupportOrderLookup.EvaluateDisputeConversionAsync(
+            db, entity, preloadedEscrow: null, preloadedDispute: null, cancellationToken);
+
+        if (eligibility.Escrow is null)
         {
-            throw new BusinessRuleViolationException("Support request is not linked to an escrow order.");
+            throw new BusinessRuleViolationException("No order linked to this request.");
+        }
+
+        if (eligibility.Escrow.BuyerId != entity.UserId)
+        {
+            throw new BusinessRuleViolationException("Only the buyer's support request can be converted into a Dispute.");
+        }
+
+        if (eligibility.Escrow.DisputeWaived)
+        {
+            throw new BusinessRuleViolationException("Dispute protection has been waived for this order.");
+        }
+
+        if (eligibility.ExistingDispute is not null)
+        {
+            throw new BusinessRuleViolationException($"Order already has Dispute {eligibility.ExistingDispute.DisputeCode}.");
+        }
+
+        if (eligibility.Escrow.Status != EscrowStatus.Locked)
+        {
+            throw new BusinessRuleViolationException($"Order status is {eligibility.Escrow.Status} (must be Locked).");
         }
 
         var escrow = await db.EscrowTransactions.AsNoTracking()
             .Include(e => e.Buyer)
             .Include(e => e.Seller)
-            .FirstOrDefaultAsync(e => e.Id == entity.RelatedEscrowId.Value, cancellationToken)
-            ?? throw new NotFoundException("Escrow transaction", entity.RelatedEscrowId.Value);
-
-        if (escrow.BuyerId != entity.UserId)
-        {
-            throw new BusinessRuleViolationException("Only the buyer's support request can be converted into a Dispute.");
-        }
-
-        var existingDispute = await db.Disputes.AsNoTracking()
-            .FirstOrDefaultAsync(d => d.EscrowId == escrow.Id, cancellationToken);
-        if (existingDispute is not null)
-        {
-            throw new BusinessRuleViolationException($"Order already has Dispute {existingDispute.DisputeCode}.");
-        }
+            .FirstOrDefaultAsync(e => e.Id == eligibility.Escrow.Id, cancellationToken)
+            ?? throw new NotFoundException("Escrow transaction", eligibility.Escrow.Id);
 
         var now = _clock.GetUtcNow();
         var disputeId = Guid.NewGuid();
@@ -94,7 +114,17 @@ public sealed class ConvertSupportToDisputeCommandHandler(
                 savedKeys.Add(await evidenceStore.SaveAsync(content, extension, cancellationToken));
             }
 
+            await using var orderLock = await db.AcquireResourceLockAsync($"support-convert:{escrow.Id:D}", cancellationToken);
             await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+
+            // Re-verify inside the lock/transaction so concurrent clicks can never create two disputes.
+            var duplicateDispute = await db.Disputes.AsNoTracking()
+                .FirstOrDefaultAsync(d => d.EscrowId == escrow.Id, cancellationToken);
+            if (duplicateDispute is not null)
+            {
+                throw new BusinessRuleViolationException($"Order already has Dispute {duplicateDispute.DisputeCode}.");
+            }
+
             int frozen;
             if (db.Database.IsRelational())
             {
@@ -162,8 +192,10 @@ public sealed class ConvertSupportToDisputeCommandHandler(
                 UpdatedAt = now
             });
 
-            var audit = entity.LinkConvertedDispute(staffId, disputeId, disputeCode, request.Reason, now);
+            entity.RelatedEscrowId = escrow.Id;
+            var (audit, publicReply) = entity.LinkConvertedDispute(staffId, isAdmin, disputeId, disputeCode, request.Reason, now);
             db.SupportRequestMessages.Add(audit);
+            db.SupportRequestMessages.Add(publicReply);
 
             await db.SaveChangesAsync(cancellationToken);
             committing = true;
@@ -177,25 +209,36 @@ public sealed class ConvertSupportToDisputeCommandHandler(
             throw;
         }
 
-        // Notify both Buyer and Seller about formal Dispute creation
+        if (realtimeNotifier is not null)
+        {
+            await realtimeNotifier.NotifyRequestUpdatedAsync(entity.Id, entity.UserId, notifyCustomer: true, cancellationToken);
+        }
+
+        // Notify both Buyer and Seller about formal Dispute creation (never expose internal staff reason).
         if (emailService is not null)
         {
             var safeDispute = WebUtility.HtmlEncode(disputeCode);
             var safeSupport = WebUtility.HtmlEncode(entity.Code);
             if (!string.IsNullOrWhiteSpace(escrow.Buyer?.Email))
             {
-                await emailService.SendEmailAsync(
+                await SupportOrderLookup.SendTrackedOrFallbackAsync(
+                    emailService,
                     escrow.Buyer.Email,
                     $"TicketShield — Dispute {disputeCode} Opened",
                     $"<p>Your support request <strong>{safeSupport}</strong> has been converted into formal Dispute <strong>{safeDispute}</strong>. Escrow funds are now frozen pending review.</p>",
+                    "DisputeOpened",
+                    escrow.Id,
                     cancellationToken);
             }
             if (!string.IsNullOrWhiteSpace(escrow.Seller?.Email))
             {
-                await emailService.SendEmailAsync(
+                await SupportOrderLookup.SendTrackedOrFallbackAsync(
+                    emailService,
                     escrow.Seller.Email,
                     $"TicketShield — Dispute {disputeCode} Opened on Your Order",
                     $"<p>A formal Dispute (<strong>{safeDispute}</strong>) has been opened on your order. Payout is temporarily paused pending review.</p>",
+                    "DisputeOpened",
+                    escrow.Id,
                     cancellationToken);
             }
         }

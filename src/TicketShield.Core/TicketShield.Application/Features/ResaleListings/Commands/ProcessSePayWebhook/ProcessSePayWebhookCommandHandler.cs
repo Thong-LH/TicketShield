@@ -647,7 +647,14 @@ public class ProcessSePayWebhookCommandHandler : IRequestHandler<ProcessSePayWeb
             {
                 return;
             }
-            await _emailService.SendEmailAsync(buyerTo, subject, html, cancellationToken);
+            if (_emailService is ITrackedEmailService trackedEmail)
+            {
+                await trackedEmail.SendTrackedEmailAsync(buyerTo, subject, html, "BuyerPaymentNotice", escrow.Id, cancellationToken);
+            }
+            else
+            {
+                await _emailService.SendEmailAsync(buyerTo, subject, html, cancellationToken);
+            }
         }
         catch (Exception ex)
         {

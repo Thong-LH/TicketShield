@@ -36,9 +36,13 @@ public class StaffSupportController : ApiControllerBase
 
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(ApiResponse<StaffSupportDetailDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetDetail([FromRoute] Guid id, [FromQuery] DateTimeOffset? after, CancellationToken ct)
+    public async Task<IActionResult> GetDetail(
+        [FromRoute] Guid id,
+        [FromQuery] DateTimeOffset? after,
+        [FromQuery] Guid? afterId,
+        CancellationToken ct)
     {
-        var result = await Mediator.Send(new GetStaffSupportDetailQuery(id, after), ct);
+        var result = await Mediator.Send(new GetStaffSupportDetailQuery(id, after, afterId), ct);
         return Ok(result);
     }
 
@@ -75,13 +79,15 @@ public class StaffSupportController : ApiControllerBase
         return Ok(result);
     }
 
-    public sealed record ResendEmailBody(Guid? EmailRecordId = null);
+    public sealed record ResendEmailBody(string? Mode = null, Guid? EmailRecordId = null, Guid? EscrowId = null);
 
     [HttpPost("{id:guid}/actions/resend-email")]
     [ProducesResponseType(typeof(ApiResponse<ResendSupportEmailResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> ResendEmail([FromRoute] Guid id, [FromBody] ResendEmailBody? body, CancellationToken ct)
     {
-        var result = await Mediator.Send(new ResendSupportEmailCommand(id, body?.EmailRecordId), ct);
+        var result = await Mediator.Send(
+            new ResendSupportEmailCommand(id, body?.Mode ?? string.Empty, body?.EmailRecordId, body?.EscrowId),
+            ct);
         return Ok(result);
     }
 

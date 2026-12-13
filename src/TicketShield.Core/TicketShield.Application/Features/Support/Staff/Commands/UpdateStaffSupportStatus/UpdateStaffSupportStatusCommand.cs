@@ -8,7 +8,7 @@ namespace TicketShield.Application.Features.Support.Staff.Commands.UpdateStaffSu
 public sealed class UpdateStaffSupportStatusCommand : IRequest<ApiResponse<SupportRequestDetailDto>>
 {
     public Guid RequestId { get; set; }
-    public string Action { get; set; } = string.Empty; // Claim, Release, RequestUserInfo, Escalate, ReturnFromEscalation, Resolve, Close
+    public string Action { get; set; } = string.Empty; // Claim, Release, Escalate, ReturnFromEscalation, Resolve
     public string? Reason { get; set; }
     public SupportResolutionCode? ResolutionCode { get; set; }
 }

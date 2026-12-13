@@ -74,12 +74,26 @@ public sealed class SimulatedRefundWorker(IServiceScopeFactory scopes, ILogger<S
             if (email is null || string.IsNullOrWhiteSpace(to)) continue;
             try
             {
-                await email.SendEmailAsync(
-                    to,
-                    "TicketShield — Test refund completed",
-                    $"<p>Hello {System.Net.WebUtility.HtmlEncode(escrow.BuyerName)},</p>" +
-                    $"<p>A refund of {(escrow.ApprovedRefund ?? escrow.TotalBuyerPaid):N0} VNĐ was simulated for transaction {System.Net.WebUtility.HtmlEncode(escrow.PaymentReference)}. No money was transferred.</p>",
-                    ct);
+                var refundHtml = $"<p>Hello {System.Net.WebUtility.HtmlEncode(escrow.BuyerName)},</p>" +
+                    $"<p>A refund of {(escrow.ApprovedRefund ?? escrow.TotalBuyerPaid):N0} VNĐ was simulated for transaction {System.Net.WebUtility.HtmlEncode(escrow.PaymentReference)}. No money was transferred.</p>";
+                if (email is ITrackedEmailService trackedRefundEmail)
+                {
+                    await trackedRefundEmail.SendTrackedEmailAsync(
+                        to,
+                        "TicketShield — Test refund completed",
+                        refundHtml,
+                        "BuyerRefundCompleted",
+                        escrow.Id,
+                        ct);
+                }
+                else
+                {
+                    await email.SendEmailAsync(
+                        to,
+                        "TicketShield — Test refund completed",
+                        refundHtml,
+                        ct);
+                }
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
@@ -101,6 +115,7 @@ public sealed class SimulatedRefundWorker(IServiceScopeFactory scopes, ILogger<S
             .Select(t => new
             {
                 t.Id,
+                t.EscrowId,
                 t.BankReference,
                 t.RefundAmount,
                 t.PaymentReference,
@@ -125,14 +140,28 @@ public sealed class SimulatedRefundWorker(IServiceScopeFactory scopes, ILogger<S
             if (email is null || string.IsNullOrWhiteSpace(transfer.BuyerEmail)) continue;
             try
             {
-                await email.SendEmailAsync(
-                    transfer.BuyerEmail,
-                    "TicketShield — Test refund completed",
-                    $"<p>Hello {System.Net.WebUtility.HtmlEncode(transfer.BuyerName)},</p>" +
+                var transferRefundHtml = $"<p>Hello {System.Net.WebUtility.HtmlEncode(transfer.BuyerName)},</p>" +
                     $"<p>{transfer.RefundAmount:N0} VNĐ from your transfer {System.Net.WebUtility.HtmlEncode(transfer.BankReference)}" +
                     $"{(string.IsNullOrWhiteSpace(transfer.PaymentReference) ? "" : " for " + System.Net.WebUtility.HtmlEncode(transfer.PaymentReference))}" +
-                    " was returned to the account it came from (simulated). No money was transferred.</p>",
-                    ct);
+                    " was returned to the account it came from (simulated). No money was transferred.</p>";
+                if (email is ITrackedEmailService trackedTransferRefund)
+                {
+                    await trackedTransferRefund.SendTrackedEmailAsync(
+                        transfer.BuyerEmail,
+                        "TicketShield — Test refund completed",
+                        transferRefundHtml,
+                        "BuyerTransferRefund",
+                        transfer.EscrowId ?? transfer.Id,
+                        ct);
+                }
+                else
+                {
+                    await email.SendEmailAsync(
+                        transfer.BuyerEmail,
+                        "TicketShield — Test refund completed",
+                        transferRefundHtml,
+                        ct);
+                }
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {

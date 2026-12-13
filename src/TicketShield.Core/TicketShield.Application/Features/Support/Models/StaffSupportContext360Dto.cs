@@ -39,20 +39,35 @@ public sealed record StaffSupportIncomingTransferDto(
 public sealed record StaffSupportEmailRecordDto(
     Guid Id,
     string RecipientEmail,
+    string MaskedRecipientEmail,
     string Subject,
+    string Category,
+    string? OrderReference,
     string Status,
     int AttemptCount,
     int MaxAttempts,
     string? LastError,
     DateTimeOffset? NextRetryAt,
-    DateTimeOffset? SentAt);
+    DateTimeOffset? SentAt,
+    DateTimeOffset CreatedAt,
+    bool IsLinked,
+    bool CanResend,
+    string? ResendDisabledReason);
+
+public sealed record StaffSupportIssuedTicketTargetDto(
+    Guid EscrowId,
+    string? PaymentReference,
+    string TicketCode,
+    string MaskedRecipientEmail);
 
 public sealed record StaffSupportVerificationDto(
     string VerificationId,
     string TicketCode,
     string State,
     int AgeMinutes,
-    int MinutesUntilAutoRelease);
+    int MinutesUntilAutoRelease,
+    bool CanUnlock,
+    string? UnlockDisabledReason);
 
 public sealed record StaffSupportDisputeSummaryDto(
     Guid DisputeId,
@@ -64,8 +79,12 @@ public sealed record StaffSupportDisputeSummaryDto(
 public sealed record StaffSupportActionEligibilityDto(
     bool CanResendEmail,
     string? ResendEmailDisabledReason,
+    bool CanSendIssuedTicketEmail,
+    string? SendIssuedTicketEmailDisabledReason,
+    StaffSupportIssuedTicketTargetDto? IssuedTicketEmailTarget,
     bool CanUnlockTicket,
     string? UnlockTicketDisabledReason,
+    bool VerificationServiceUnavailable,
     bool CanConvertToDispute,
     string? ConvertToDisputeDisabledReason);
 

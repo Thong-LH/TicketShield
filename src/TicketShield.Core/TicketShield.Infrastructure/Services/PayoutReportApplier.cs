@@ -177,17 +177,32 @@ public class PayoutReportApplier : IPayoutReportApplier
             if (!string.IsNullOrWhiteSpace(sellerEmail))
             {
                 var sellerName = System.Net.WebUtility.HtmlEncode(escrow.Seller?.FullName ?? "there");
-                await _emailService!.SendEmailAsync(
-                    sellerEmail,
-                    $"TicketShield — Payout {payout.PayoutCode} failed, we will try again",
-                    $"<p>Hello {sellerName},</p>" +
+                var failedSubject = $"TicketShield — Payout {payout.PayoutCode} failed, we will try again";
+                var failedHtml = $"<p>Hello {sellerName},</p>" +
                     $"<p>We could not pay out <strong>{payout.Amount:N0} VNĐ</strong> for order {orderCode} " +
                     $"(tickets: {ticketCodes}) to your bank account.</p>" +
                     "<p>Payout status: <strong>Failed, will be retried</strong>.</p>" +
                     $"<p>Reason: {reason}</p>" +
                     $"<p>Your money is safe and stays held by TicketShield. We try again automatically every {retryMinutes:0} minutes. " +
-                    "If your bank account number is wrong, update it in your profile: we try again right away.</p>",
-                    cancellationToken);
+                    "If your bank account number is wrong, update it in your profile: we try again right away.</p>";
+                if (_emailService is ITrackedEmailService trackedFailedEmail)
+                {
+                    await trackedFailedEmail.SendTrackedEmailAsync(
+                        sellerEmail,
+                        failedSubject,
+                        failedHtml,
+                        "SellerPayoutFailed",
+                        escrow.Id,
+                        cancellationToken);
+                }
+                else
+                {
+                    await _emailService!.SendEmailAsync(
+                        sellerEmail,
+                        failedSubject,
+                        failedHtml,
+                        cancellationToken);
+                }
             }
         }
         catch (Exception ex)
@@ -285,11 +300,25 @@ public class PayoutReportApplier : IPayoutReportApplier
                 processedAt: processedAt.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm:ss")
             );
 
-            await _emailService!.SendEmailAsync(
-                sellerEmail,
-                $"[TicketShield] Payout Statement #{payout.PayoutCode} - Successful",
-                html,
-                cancellationToken);
+            var statementSubject = $"[TicketShield] Payout Statement #{payout.PayoutCode} - Successful";
+            if (_emailService is ITrackedEmailService trackedStatementEmail)
+            {
+                await trackedStatementEmail.SendTrackedEmailAsync(
+                    sellerEmail,
+                    statementSubject,
+                    html,
+                    "SellerPayoutStatement",
+                    escrow.Id,
+                    cancellationToken);
+            }
+            else
+            {
+                await _emailService!.SendEmailAsync(
+                    sellerEmail,
+                    statementSubject,
+                    html,
+                    cancellationToken);
+            }
 
             _logger.LogInformation("Payout statement email successfully sent to {Email} for PayoutCode {PayoutCode}", sellerEmail, payout.PayoutCode);
         }

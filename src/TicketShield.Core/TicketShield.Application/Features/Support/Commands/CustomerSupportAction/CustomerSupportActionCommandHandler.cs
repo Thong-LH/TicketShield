@@ -11,10 +11,13 @@ namespace TicketShield.Application.Features.Support.Commands.CustomerSupportActi
 public sealed class CustomerSupportActionCommandHandler(
     ITicketShieldDbContext db,
     ICurrentUserService? currentUser = null,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    ISupportRealtimeNotifier? realtimeNotifier = null,
+    ISupportAutoClosePolicy? autoClosePolicy = null)
     : IRequestHandler<CustomerSupportActionCommand, ApiResponse<SupportRequestDetailDto>>
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly ISupportAutoClosePolicy _autoClosePolicy = autoClosePolicy ?? SupportAutoClosePolicy.Default;
 
     public async Task<ApiResponse<SupportRequestDetailDto>> Handle(
         CustomerSupportActionCommand request,
@@ -45,11 +48,11 @@ public sealed class CustomerSupportActionCommandHandler(
 
         if (action.Equals("Cancel", StringComparison.OrdinalIgnoreCase))
         {
-            audit = entity.Close(userId, string.IsNullOrWhiteSpace(request.Reason) ? "Cancelled by customer" : request.Reason!, now);
+            audit = entity.CancelByCustomer(userId, request.Reason, now);
         }
         else if (action.Equals("ConfirmClosed", StringComparison.OrdinalIgnoreCase))
         {
-            audit = entity.Close(userId, "Confirmed resolved by customer", now);
+            audit = entity.ConfirmResolved(userId, now);
         }
         else if (action.Equals("Reopen", StringComparison.OrdinalIgnoreCase))
         {
@@ -57,7 +60,7 @@ public sealed class CustomerSupportActionCommandHandler(
         }
         else if (action.Equals("ConfirmDisputeConvert", StringComparison.OrdinalIgnoreCase))
         {
-            entity.BuyerConfirmedDisputeConvert = true;
+            await SupportOrderLookup.ConfirmDisputeConversionAsync(db, entity, cancellationToken);
             entity.UpdatedAt = now;
             entity.Version++;
             audit = new SupportRequestMessage
@@ -67,7 +70,7 @@ public sealed class CustomerSupportActionCommandHandler(
                 SenderId = userId,
                 SenderRole = "System",
                 Content = "Customer confirmed request to convert this order into a formal Dispute.",
-                IsInternal = false,
+                IsInternal = true,
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -80,9 +83,22 @@ public sealed class CustomerSupportActionCommandHandler(
         db.SupportRequestMessages.Add(audit);
         await db.SaveChangesAsync(cancellationToken);
 
+        if (realtimeNotifier is not null)
+        {
+            await realtimeNotifier.NotifyRequestUpdatedAsync(entity.Id, entity.UserId, notifyCustomer: true, cancellationToken);
+        }
+
         entity.Messages.Add(audit);
+        var disputeEligibility = await SupportOrderLookup.EvaluateDisputeConversionAsync(
+            db, entity, preloadedEscrow: null, preloadedDispute: null, cancellationToken);
         return ApiResponse<SupportRequestDetailDto>.SuccessResponse(
-            SupportMapper.ToDetail(entity, includeInternal: false),
+            SupportMapper.ToDetail(
+                entity,
+                includeInternal: false,
+                now: now,
+                autoClosePolicy: _autoClosePolicy,
+                canApproveDisputeConversion: disputeEligibility.CanBuyerApprove,
+                relatedDisputeCode: disputeEligibility.ExistingDispute?.DisputeCode),
             "Support request updated.");
     }
 }
