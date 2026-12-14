@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.IdentityModel.Tokens;
@@ -71,9 +72,14 @@ public class DisputeRealtimeTests
         hub.Setup(h => h.Clients.Group(DisputeHub.StaffGroup)).Returns(proxy.Object);
         var realtime = new DisputeRealtimeNotifier(hub.Object, NullLogger<DisputeRealtimeNotifier>.Instance);
         var services = new ServiceCollection().AddSingleton(sender.Object).BuildServiceProvider();
-        var controller = new DisputesController(realtime)
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["OrganizerGrpc:ApiKey"] = "test-organizer-key" })
+            .Build();
+        var httpContext = new DefaultHttpContext { RequestServices = services };
+        httpContext.Request.Headers["X-Organizer-Secret"] = "test-organizer-key";
+        var controller = new DisputesController(realtime, config, NullLogger<DisputesController>.Instance)
         {
-            ControllerContext = new() { HttpContext = new DefaultHttpContext { RequestServices = services } }
+            ControllerContext = new() { HttpContext = httpContext }
         };
         sender.Setup(s => s.Send(It.IsAny<SubmitOrganizerDisputeResponseCommand>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ApiResponse<OrganizerDisputeItemDto>.SuccessResponse(new OrganizerDisputeItemDto { DisputeId = disputeId }));

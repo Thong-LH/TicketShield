@@ -99,6 +99,13 @@ builder.Services.AddHttpClient<IEventCancelledNotifier, HttpEventCancelledNotifi
     client.Timeout = TimeSpan.FromSeconds(60);
 });
 
+builder.Services.AddHttpClient(MockOrganizer.API.Controllers.OrganizerDisputesController.CoreClientName, client =>
+{
+    var coreBaseUrl = builder.Configuration["CoreWebhook:BaseUrl"] ?? "http://localhost:5003";
+    client.BaseAddress = new Uri(coreBaseUrl.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(15);
+});
+
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? "Host=localhost;Port=5432;Database=organizer_db;Username=postgres;Password=12345";
 

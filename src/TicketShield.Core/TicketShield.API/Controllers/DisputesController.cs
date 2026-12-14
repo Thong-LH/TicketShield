@@ -15,7 +15,10 @@ namespace TicketShield.API.Controllers;
 
 [Authorize]
 [Route("api/v1/disputes")]
-public class DisputesController(DisputeRealtimeNotifier realtime) : ApiControllerBase
+public class DisputesController(
+    DisputeRealtimeNotifier realtime,
+    IConfiguration configuration,
+    ILogger<DisputesController> logger) : ApiControllerBase
 {
     [HttpGet]
     [Authorize(Roles = "Admin,Cskh,Moderator")]
@@ -125,8 +128,12 @@ public class DisputesController(DisputeRealtimeNotifier realtime) : ApiControlle
     [HttpGet("organizer-queue")]
     [AllowAnonymous]
     [ProducesResponseType(typeof(ApiResponse<List<OrganizerDisputeItemDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GetOrganizerQueue(CancellationToken cancellationToken)
     {
+        var denied = OrganizerSecretGuard.Check(Request, configuration, logger);
+        if (denied != null) return denied;
+
         var result = await Mediator.Send(new GetOrganizerDisputesQuery(), cancellationToken);
         return Ok(result);
     }
@@ -134,9 +141,13 @@ public class DisputesController(DisputeRealtimeNotifier realtime) : ApiControlle
     [HttpGet("organizer-queue/{id:guid}/evidence/{evidenceId:guid}")]
     [AllowAnonymous]
     [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetOrganizerEvidence(Guid id, Guid evidenceId, CancellationToken cancellationToken)
     {
+        var denied = OrganizerSecretGuard.Check(Request, configuration, logger);
+        if (denied != null) return denied;
+
         var file = await Mediator.Send(new GetOrganizerDisputeEvidenceFileQuery
         {
             DisputeId = id,
@@ -148,8 +159,12 @@ public class DisputesController(DisputeRealtimeNotifier realtime) : ApiControlle
     [HttpPost("{id:guid}/organizer-response")]
     [AllowAnonymous]
     [ProducesResponseType(typeof(ApiResponse<OrganizerDisputeItemDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> SubmitOrganizerResponse(Guid id, [FromBody] SubmitOrganizerDisputeResponseCommand command, CancellationToken cancellationToken)
     {
+        var denied = OrganizerSecretGuard.Check(Request, configuration, logger);
+        if (denied != null) return denied;
+
         command.DisputeId = id;
         var result = await Mediator.Send(command, cancellationToken);
         if (result.Success) await realtime.NotifyChangedAsync(id);
