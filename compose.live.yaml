@@ -1,10 +1,10 @@
 x-live-smtp: &live-smtp
-  Smtp__Host: ${TICKETSHIELD_SMTP_HOST:-${SMTP__HOST:-${SMTP_HOST:-}}}
-  Smtp__Port: ${TICKETSHIELD_SMTP_PORT:-${SMTP__PORT:-${SMTP_PORT:-587}}}
-  Smtp__EnableSsl: "true"
-  Smtp__Sender: ${TICKETSHIELD_SMTP_SENDER:-${SMTP__SENDER:-${SMTP_SENDER:-}}}
-  Smtp__Username: ${TICKETSHIELD_SMTP_USERNAME:-${SMTP__USERNAME:-${SMTP_USERNAME:-}}}
-  Smtp__Password: ${TICKETSHIELD_SMTP_PASSWORD:-${SMTP__PASSWORD:-${SMTP_PASSWORD:-}}}
+  Smtp__Host: &smtp-host ${TICKETSHIELD_SMTP_HOST:-${SMTP__HOST:-${SMTP_HOST:-}}}
+  Smtp__Port: &smtp-port ${TICKETSHIELD_SMTP_PORT:-${SMTP__PORT:-${SMTP_PORT:-587}}}
+  Smtp__EnableSsl: &smtp-tls "true"
+  Smtp__Sender: &smtp-sender ${TICKETSHIELD_SMTP_SENDER:-${SMTP__SENDER:-${SMTP_SENDER:-}}}
+  Smtp__Username: &smtp-username ${TICKETSHIELD_SMTP_USERNAME:-${SMTP__USERNAME:-${SMTP_USERNAME:-}}}
+  Smtp__Password: &smtp-password ${TICKETSHIELD_SMTP_PASSWORD:-${SMTP__PASSWORD:-${SMTP_PASSWORD:-}}}
 
 services:
   mailpit:
@@ -32,7 +32,12 @@ services:
 
   core-api:
     environment:
-      <<: *live-smtp
+      SmtpSettings__Host: *smtp-host
+      SmtpSettings__Port: *smtp-port
+      SmtpSettings__EnableSsl: *smtp-tls
+      SmtpSettings__SenderEmail: *smtp-sender
+      SmtpSettings__Username: *smtp-username
+      SmtpSettings__Password: *smtp-password
       AiAssistant__Gemini__ApiKey: ${TICKETSHIELD_DEMO_GEMINI_KEY:-${AIASSISTANT__GEMINI__APIKEY:-${GEMINI_API_KEY:-}}}
       Cloudinary__CloudName: ${TICKETSHIELD_DEMO_CLOUDINARY_NAME:-${CLOUDINARY__CLOUDNAME:-${CLOUDINARY_CLOUD_NAME:-}}}
       Cloudinary__ApiKey: ${TICKETSHIELD_DEMO_CLOUDINARY_KEY:-${CLOUDINARY__APIKEY:-${CLOUDINARY_API_KEY:-}}}

@@ -132,7 +132,13 @@ services:
       context: .
       dockerfile: src/TicketShield.Core/TicketShield.API/Dockerfile
     environment:
-      <<: [*app-environment, *jwt-environment, *rabbitmq-environment, *smtp-environment]
+      <<: [*app-environment, *jwt-environment, *rabbitmq-environment]
+      SmtpSettings__Host: mock-organizer-api
+      SmtpSettings__Port: "1025"
+      SmtpSettings__EnableSsl: "false"
+      SmtpSettings__SenderEmail: demo@ticketshield.test
+      SmtpSettings__Username: ""
+      SmtpSettings__Password: ""
       ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=ticketshield_db;Username=ticketshield_demo;Password=demo-postgres-local
       OrganizerGrpc__Enabled: "true"
       OrganizerGrpc__Address: http://mock-organizer-api:5004

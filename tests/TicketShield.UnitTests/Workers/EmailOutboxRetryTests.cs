@@ -195,8 +195,16 @@ public class EmailOutboxRetryTests
         using var services = provider;
         var worker = new EmailRetryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
             new ConfigurationBuilder().Build(), NullLogger<EmailRetryWorker>.Instance, clock);
+        var staffId = Guid.NewGuid();
         var buyer = new ShadowUser { Email = "buyer@test.com", FullName = "Buyer" };
-        var ticket = new SupportRequest { UserId = buyer.Id, User = buyer, Code = "SUP-RECOVERY" };
+        var ticket = new SupportRequest
+        {
+            UserId = buyer.Id,
+            User = buyer,
+            Code = "SUP-RECOVERY",
+            Status = SupportRequestStatus.InProgress,
+            AssignedStaffId = staffId
+        };
         var email = new EmailDeliveryRecord
         {
             RecipientEmail = buyer.Email, Subject = "Ticket", HtmlBody = "<p>Ticket</p>",
@@ -205,7 +213,7 @@ public class EmailOutboxRetryTests
         db.AddRange(ticket, email);
         await db.SaveChangesAsync();
         var staff = new Mock<ICurrentUserService>();
-        staff.SetupGet(s => s.UserId).Returns(Guid.NewGuid());
+        staff.SetupGet(s => s.UserId).Returns(staffId);
         staff.SetupGet(s => s.Role).Returns("Moderator");
         var interrupted = new Mock<IEmailService>();
         async Task<EmailSendResult> StopDuringSend()

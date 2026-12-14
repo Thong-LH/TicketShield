@@ -24,7 +24,7 @@
   </ItemGroup>
 
 
-  <Target Name="DopplerAutoSync" BeforeTargets="BeforeBuild" Condition="'$(SkipDopplerAutoSync)' != 'true'">
+  <Target Name="DopplerAutoSync" BeforeTargets="BeforeBuild" Condition="'$(SkipDopplerAutoSync)' != 'true' And Exists('$(MSBuildThisFileDirectory)../../../scripts/doppler_sync.py')">
     <Exec Command="python &quot;$(MSBuildThisFileDirectory)../../../scripts/doppler_sync.py&quot;" ContinueOnError="true" IgnoreExitCode="true" />
   </Target>
 

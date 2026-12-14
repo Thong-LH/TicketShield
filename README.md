@@ -2,6 +2,19 @@
 
 > Capstone Graduation Project (FA26SE261) - FPT University
 
+## Chạy bản đồ án
+
+Mở hướng dẫn cài đặt ở thư mục gốc của ZIP. Khi làm việc từ GitHub, xem [hướng dẫn Docker](/HUONG_DAN_NOP_DEMO.md).
+
+- Nếu nhận gói có sẵn `.env`, mở Docker Desktop rồi chạy lệnh bên dưới trong thư mục `TicketShield`.
+- Nếu chạy từ mã nguồn và muốn dùng dữ liệu cùng hộp thư local, xem lệnh ở mục Khởi động trong hướng dẫn Docker.
+
+```powershell
+docker compose --env-file .env -f compose.demo.yaml -f compose.live.yaml up -d --build
+```
+
+Mở [TicketShield](http://localhost:3000). Các bước .NET bên dưới dành cho thành viên phát triển từng dịch vụ.
+
 ---
 
 ## 🚀 Hướng dẫn Chạy Dự Án (Dành cho Thành viên Nhóm)
@@ -26,8 +39,6 @@ Mở 2 file `appsettings.json` sau và chỉnh lại mật khẩu `postgres` c�
   "DefaultConnection": "Host=localhost;Port=5432;Database=...;Username=postgres;Password=<mat_khau_cua_ban>"
 }
 ```
-
-*(Lưu ý: Nếu dùng Docker, chỉ cần gõ `docker compose up -d` rồi dùng mật khẩu mặc định `postgres`).*
 
 ---
 
