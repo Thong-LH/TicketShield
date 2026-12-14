@@ -243,13 +243,16 @@ builder.Services.AddHttpClient("organizer-analytics", client =>
 builder.Services.AddSingleton<ChallengeVerificationService>();
 
 var port = builder.Configuration.GetValue("HttpPort", 5006);
-builder.WebHost.ConfigureKestrel(options =>
+if (!builder.Configuration.GetSection("Kestrel:Endpoints").Exists())
 {
-    var listenAddress = builder.Environment.IsDevelopment()
-        ? System.Net.IPAddress.Loopback
-        : System.Net.IPAddress.Any;
-    options.Listen(listenAddress, port);
-});
+    builder.WebHost.ConfigureKestrel(options =>
+    {
+        var listenAddress = builder.Environment.IsDevelopment()
+            ? System.Net.IPAddress.Loopback
+            : System.Net.IPAddress.Any;
+        options.Listen(listenAddress, port);
+    });
+}
 
 // 1. CORS
 builder.Services.AddCors(options =>

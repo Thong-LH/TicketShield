@@ -1,0 +1,39 @@
+x-live-smtp: &live-smtp
+  Smtp__Host: ${TICKETSHIELD_SMTP_HOST:-${SMTP__HOST:-${SMTP_HOST:-}}}
+  Smtp__Port: ${TICKETSHIELD_SMTP_PORT:-${SMTP__PORT:-${SMTP_PORT:-587}}}
+  Smtp__EnableSsl: "true"
+  Smtp__Sender: ${TICKETSHIELD_SMTP_SENDER:-${SMTP__SENDER:-${SMTP_SENDER:-}}}
+  Smtp__Username: ${TICKETSHIELD_SMTP_USERNAME:-${SMTP__USERNAME:-${SMTP_USERNAME:-}}}
+  Smtp__Password: ${TICKETSHIELD_SMTP_PASSWORD:-${SMTP__PASSWORD:-${SMTP_PASSWORD:-}}}
+
+services:
+  mailpit:
+    profiles: [local-mail]
+
+  mock-organizer-api:
+    ports: !override
+      - "${TICKETSHIELD_DEMO_API_BIND_IP:-127.0.0.1}:${TICKETSHIELD_DEMO_MOCK_PORT:-15001}:5001"
+    environment:
+      OrganizerResale__Smtp__Host: ${TICKETSHIELD_SMTP_HOST:-${ORGANIZERRESALE__SMTP__HOST:-${SMTP__HOST:-${SMTP_HOST:-}}}}
+      OrganizerResale__Smtp__Port: ${TICKETSHIELD_SMTP_PORT:-${ORGANIZERRESALE__SMTP__PORT:-${SMTP__PORT:-${SMTP_PORT:-587}}}}
+      OrganizerResale__Smtp__EnableSsl: "true"
+      OrganizerResale__Smtp__Sender: ${TICKETSHIELD_SMTP_SENDER:-${ORGANIZERRESALE__SMTP__SENDER:-${SMTP__SENDER:-${SMTP_SENDER:-}}}}
+      OrganizerResale__Smtp__Username: ${TICKETSHIELD_SMTP_USERNAME:-${ORGANIZERRESALE__SMTP__USERNAME:-${SMTP__USERNAME:-${SMTP_USERNAME:-}}}}
+      OrganizerResale__Smtp__Password: ${TICKETSHIELD_SMTP_PASSWORD:-${ORGANIZERRESALE__SMTP__PASSWORD:-${SMTP__PASSWORD:-${SMTP_PASSWORD:-}}}}
+
+  identity-api:
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      <<: *live-smtp
+
+  core-api:
+    environment:
+      <<: *live-smtp
+      AiAssistant__Gemini__ApiKey: ${TICKETSHIELD_DEMO_GEMINI_KEY:-${AIASSISTANT__GEMINI__APIKEY:-${GEMINI_API_KEY:-}}}
+      Cloudinary__CloudName: ${TICKETSHIELD_DEMO_CLOUDINARY_NAME:-${CLOUDINARY__CLOUDNAME:-${CLOUDINARY_CLOUD_NAME:-}}}
+      Cloudinary__ApiKey: ${TICKETSHIELD_DEMO_CLOUDINARY_KEY:-${CLOUDINARY__APIKEY:-${CLOUDINARY_API_KEY:-}}}
+      Cloudinary__ApiSecret: ${TICKETSHIELD_DEMO_CLOUDINARY_SECRET:-${CLOUDINARY__APISECRET:-${CLOUDINARY_API_SECRET:-}}}

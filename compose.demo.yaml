@@ -1,0 +1,243 @@
+name: ticketshield-demo
+
+x-app-environment: &app-environment
+  ASPNETCORE_ENVIRONMENT: Development
+  Startup__DataMode: Keep
+  Cors__AllowedOrigins: http://localhost:3000,http://127.0.0.1:3000
+
+x-jwt-environment: &jwt-environment
+  JwtSettings__Secret: ${TICKETSHIELD_DEMO_JWT_SECRET:-ticketshield-local-demo-only-jwt-signing-key}
+  JwtSettings__Issuer: TicketShield
+  JwtSettings__Audience: TicketShieldApp
+
+x-rabbitmq-environment: &rabbitmq-environment
+  RabbitMQ__Host: rabbitmq
+  RabbitMQ__Port: "5672"
+  RabbitMQ__Username: ticketshield_demo
+  RabbitMQ__Password: demo-rabbitmq-local
+  RabbitMQ__UseInMemory: "false"
+
+x-smtp-environment: &smtp-environment
+  Smtp__Host: mock-organizer-api
+  Smtp__Port: "1025"
+  Smtp__EnableSsl: "false"
+  Smtp__Sender: demo@ticketshield.test
+  Smtp__Username: ""
+  Smtp__Password: ""
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ticketshield_db
+      POSTGRES_USER: ticketshield_demo
+      POSTGRES_PASSWORD: demo-postgres-local
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./deploy/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U ticketshield_demo -d ticketshield_db"]
+      start_period: 2m
+      interval: 5s
+      timeout: 8s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ticketshield_demo
+      RABBITMQ_DEFAULT_PASS: demo-rabbitmq-local
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: [CMD, su, -s, /bin/sh, rabbitmq, -c, "rabbitmq-diagnostics -q check_running"]
+      start_period: 1m
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    # Organizer OTP allows non-TLS SMTP only through development loopback.
+    network_mode: service:mock-organizer-api
+
+  mock-organizer-api:
+    build:
+      context: .
+      dockerfile: src/MockOrganizer/MockOrganizer.API/Dockerfile
+    environment:
+      <<: *app-environment
+      Kestrel__Endpoints__Http__Url: http://0.0.0.0:5001
+      Kestrel__Endpoints__Http__Protocols: Http1
+      Kestrel__Endpoints__Grpc__Url: http://0.0.0.0:5004
+      Kestrel__Endpoints__Grpc__Protocols: Http2
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=organizer_db;Username=ticketshield_demo;Password=demo-postgres-local
+      Redis__ConnectionString: redis:6379,abortConnect=false
+      Redis__Enabled: "true"
+      Redis__InstanceName: "ts:demo:organizer:"
+      SessionToken__SecretKey: ${TICKETSHIELD_DEMO_SESSION_KEY:-ticketshield-local-demo-only-session-token-key}
+      CoreWebhook__BaseUrl: http://core-api:5003
+      OrganizerResale__Enabled: "true"
+      OrganizerResale__AllowUnencryptedHttp2: "true"
+      OrganizerResale__ApiKey: ${TICKETSHIELD_DEMO_ORGANIZER_KEY:-ticketshield-demo-organizer-api-key}
+      OrganizerResale__HmacKey: ${TICKETSHIELD_DEMO_ORGANIZER_HMAC:-ticketshield-demo-organizer-hmac-key}
+      OrganizerResale__Smtp__Host: localhost
+      OrganizerResale__Smtp__Port: "1025"
+      OrganizerResale__Smtp__EnableSsl: "false"
+      OrganizerResale__Smtp__Sender: demo@ticketshield.test
+      OrganizerResale__Smtp__Username: ""
+      OrganizerResale__Smtp__Password: ""
+      AntiBotScoring__TurnstileSecretKey: ${TICKETSHIELD_DEMO_TURNSTILE_SECRET:-}
+      AntiBotScoring__RecaptchaSecretKey: ${TICKETSHIELD_DEMO_RECAPTCHA_SECRET:-}
+    ports:
+      - "${TICKETSHIELD_DEMO_API_BIND_IP:-127.0.0.1}:${TICKETSHIELD_DEMO_MOCK_PORT:-15001}:5001"
+      - "127.0.0.1:8025:8025"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  identity-api:
+    build:
+      context: .
+      dockerfile: src/TicketShield.Identity/TicketShield.Identity.API/Dockerfile
+    environment:
+      <<: [*app-environment, *jwt-environment, *rabbitmq-environment, *smtp-environment]
+      ConnectionStrings__IdentityConnection: Host=postgres;Port=5432;Database=identity_db;Username=ticketshield_demo;Password=demo-postgres-local
+      BankLookup__ApiKey: ${TICKETSHIELD_DEMO_BANKLOOKUP_KEY:-}
+      BankLookup__ApiSecret: ${TICKETSHIELD_DEMO_BANKLOOKUP_SECRET:-}
+      GoogleAuth__ClientId: ${TICKETSHIELD_DEMO_GOOGLE_WEB_CLIENT_ID:-}
+      GoogleAuth__AndroidClientId: ${TICKETSHIELD_DEMO_GOOGLE_ANDROID_CLIENT_ID:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+
+  core-api:
+    build:
+      context: .
+      dockerfile: src/TicketShield.Core/TicketShield.API/Dockerfile
+    environment:
+      <<: [*app-environment, *jwt-environment, *rabbitmq-environment, *smtp-environment]
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=ticketshield_db;Username=ticketshield_demo;Password=demo-postgres-local
+      OrganizerGrpc__Enabled: "true"
+      OrganizerGrpc__Address: http://mock-organizer-api:5004
+      OrganizerGrpc__AllowUnencryptedHttp2: "true"
+      OrganizerGrpc__ApiKey: ${TICKETSHIELD_DEMO_ORGANIZER_KEY:-ticketshield-demo-organizer-api-key}
+      OrganizerGrpc__HmacKey: ${TICKETSHIELD_DEMO_ORGANIZER_HMAC:-ticketshield-demo-organizer-hmac-key}
+      Organizer__BaseUrl: http://mock-organizer-api:5001
+      Settlement__BaseUrl: http://settlement-api:5005
+      Settlement__SharedSecret: ${TICKETSHIELD_DEMO_SETTLEMENT_KEY:-ticketshield-demo-settlement-key}
+      Frontend__BaseUrl: http://localhost:3000
+      Refunds__SimulateQueuedRefunds: "true"
+      DisputeEvidence__StoragePath: /app/data/dispute-evidence
+      Cloudinary__CloudName: ${TICKETSHIELD_DEMO_CLOUDINARY_NAME:-}
+      Cloudinary__ApiKey: ${TICKETSHIELD_DEMO_CLOUDINARY_KEY:-}
+      Cloudinary__ApiSecret: ${TICKETSHIELD_DEMO_CLOUDINARY_SECRET:-}
+      AiAssistant__Gemini__ApiKey: ${TICKETSHIELD_DEMO_GEMINI_KEY:-}
+      VietQR__ApiKey: ${TICKETSHIELD_DEMO_VIETQR_KEY:-}
+      VietQR__WebhookSecret: ${TICKETSHIELD_DEMO_VIETQR_WEBHOOK_SECRET:-}
+      VietQR__BankBin: ${TICKETSHIELD_DEMO_VIETQR_BANK_BIN:-}
+      VietQR__AccountNumber: ${TICKETSHIELD_DEMO_VIETQR_ACCOUNT_NUMBER:-}
+      VietQR__AccountName: ${TICKETSHIELD_DEMO_VIETQR_ACCOUNT_NAME:-}
+      SePay__ApiToken: ${TICKETSHIELD_DEMO_SEPAY_TOKEN:-}
+    volumes:
+      - core-data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mock-organizer-api:
+        condition: service_started
+
+  settlement-api:
+    build:
+      context: .
+      dockerfile: src/TicketShield.Settlement.API/Dockerfile
+    environment:
+      <<: *app-environment
+      ConnectionStrings__Settlement: Host=postgres;Port=5432;Database=settlement_db;Username=ticketshield_demo;Password=demo-postgres-local
+      Settlement__SharedSecret: ${TICKETSHIELD_DEMO_SETTLEMENT_KEY:-ticketshield-demo-settlement-key}
+      Settlement__CoreBaseUrl: http://core-api:5003
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  gateway:
+    build:
+      context: .
+      dockerfile: src/TicketShield.Gateway/Dockerfile
+    environment:
+      <<: *app-environment
+      ReverseProxy__Clusters__identity-cluster__Destinations__destination1__Address: http://identity-api:5002
+      ReverseProxy__Clusters__core-cluster__Destinations__destination1__Address: http://core-api:5003
+    ports:
+      - "${TICKETSHIELD_DEMO_API_BIND_IP:-127.0.0.1}:${TICKETSHIELD_DEMO_GATEWAY_PORT:-15000}:5000"
+    depends_on:
+      identity-api:
+        condition: service_started
+      core-api:
+        condition: service_started
+
+  anti-bot-gateway:
+    build:
+      context: .
+      dockerfile: src/TicketShield.AntiBot.Gateway/Dockerfile
+    environment:
+      <<: *app-environment
+      Kestrel__Endpoints__Http__Url: http://0.0.0.0:5006
+      Redis__ConnectionString: redis:6379,abortConnect=false
+      Redis__Enabled: "true"
+      Redis__InstanceName: "ts:demo:gateway:"
+      SessionToken__SecretKey: ${TICKETSHIELD_DEMO_SESSION_KEY:-ticketshield-local-demo-only-session-token-key}
+      AntiBotScoring__AdminApiKey: ${TICKETSHIELD_DEMO_ANTIBOT_ADMIN_KEY:-ticketshield-demo-antibot-admin-key}
+      AntiBotScoring__TurnstileSecretKey: ${TICKETSHIELD_DEMO_TURNSTILE_SECRET:-}
+      AntiBotScoring__RecaptchaSecretKey: ${TICKETSHIELD_DEMO_RECAPTCHA_SECRET:-}
+      ReverseProxy__Clusters__organizer-cluster__Destinations__destination1__Address: http://mock-organizer-api:5001
+    ports:
+      - "${TICKETSHIELD_DEMO_API_BIND_IP:-127.0.0.1}:${TICKETSHIELD_DEMO_ANTIBOT_PORT:-15006}:5006"
+    depends_on:
+      redis:
+        condition: service_healthy
+      mock-organizer-api:
+        condition: service_started
+
+  web:
+    build:
+      context: ${TICKETSHIELD_DEMO_FE_DIR:-../FE_CapstoneProject}
+      dockerfile: apps/web/Dockerfile.demo
+      args:
+        VITE_API_BASE_URL: http://localhost:${TICKETSHIELD_DEMO_GATEWAY_PORT:-15000}/api/v1
+        VITE_ORGANIZER_PORT: ${TICKETSHIELD_DEMO_ANTIBOT_PORT:-15006}
+        VITE_MOCK_ORGANIZER_PORT: ${TICKETSHIELD_DEMO_MOCK_PORT:-15001}
+        VITE_GOOGLE_CLIENT_ID: ${TICKETSHIELD_DEMO_GOOGLE_WEB_CLIENT_ID:-}
+        VITE_TURNSTILE_SITE_KEY: ${TICKETSHIELD_DEMO_TURNSTILE_SITE_KEY:-}
+        VITE_RECAPTCHA_SITE_KEY: ${TICKETSHIELD_DEMO_RECAPTCHA_SITE_KEY:-}
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      gateway:
+        condition: service_started
+      anti-bot-gateway:
+        condition: service_started
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
+  redis-data:
+  core-data:

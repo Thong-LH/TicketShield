@@ -12,7 +12,8 @@ builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, relo
 var allowedOrigins = (builder.Configuration["Cors:AllowedOrigins"] ?? "http://localhost:3000,http://localhost:5173")
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 var resaleEnabled = builder.Services.AddOrganizerResale(builder.Configuration);
-if (resaleEnabled && builder.Environment.IsDevelopment())
+if (resaleEnabled && builder.Environment.IsDevelopment()
+    && !builder.Configuration.GetSection("Kestrel:Endpoints").Exists())
 {
     var httpPort = builder.Configuration.GetValue("HttpPort", 5001);
     var grpcPort = builder.Configuration.GetValue("OrganizerResale:DevelopmentGrpcPort", 5004);
