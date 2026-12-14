@@ -113,43 +113,6 @@ public class OrganizerWebhooksController : ApiControllerBase
     /// (OrganizerWebhook:Secret, else OrganizerGrpc:ApiKey). No secret configured means no webhook is
     /// accepted (fail closed): there is no built-in fallback secret any more.
     /// </summary>
-    private IActionResult? CheckOrganizerSecret()
-    {
-        var secret = _configuration["OrganizerWebhook:Secret"];
-        if (string.IsNullOrWhiteSpace(secret))
-        {
-            secret = _configuration["OrganizerGrpc:ApiKey"];
-        }
-        if (string.IsNullOrWhiteSpace(secret))
-        {
-            _logger.LogError("Organizer webhook rejected: neither OrganizerWebhook:Secret nor OrganizerGrpc:ApiKey is configured.");
-            return StatusCode(StatusCodes.Status503ServiceUnavailable,
-                ApiResponse<object>.FailureResponse("Organizer webhook is not configured."));
-        }
-
-        var providedSecret = Request.Headers["X-Organizer-Secret"].FirstOrDefault()
-            ?? Request.Headers["X-Organizer-ApiKey"].FirstOrDefault();
-
-        if (string.IsNullOrWhiteSpace(providedSecret))
-        {
-            var authHeader = Request.Headers["Authorization"].FirstOrDefault();
-            if (!string.IsNullOrWhiteSpace(authHeader))
-            {
-                var token = authHeader.Trim();
-                if (token.StartsWith("Apikey ", StringComparison.OrdinalIgnoreCase)) token = token["Apikey ".Length..].Trim();
-                else if (token.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) token = token["Bearer ".Length..].Trim();
-                providedSecret = token;
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(providedSecret) ||
-            !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-                System.Text.Encoding.UTF8.GetBytes(providedSecret), System.Text.Encoding.UTF8.GetBytes(secret)))
-        {
-            _logger.LogWarning("Organizer webhook unauthorized. Missing or invalid secret.");
-            return Unauthorized(ApiResponse<object>.FailureResponse("Access denied: Invalid Organizer Webhook secret."));
-        }
-
-        return null;
-    }
+    private IActionResult? CheckOrganizerSecret() =>
+        OrganizerSecretGuard.Check(Request, _configuration, _logger);
 }
