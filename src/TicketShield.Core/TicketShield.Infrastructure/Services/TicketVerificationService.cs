@@ -5,6 +5,8 @@ using Google.Protobuf;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TicketShield.Application.Common.Interfaces;
 using TicketShield.Application.Common.Helpers;
@@ -33,6 +35,7 @@ public class TicketVerificationService : ITicketVerificationService
     private readonly ISystemSettingRepository _settingRepository;
     private readonly IEscrowBufferSettings? _bufferSettings;
     private readonly bool _allowDevelopmentProfileSync;
+    private readonly ILogger<TicketVerificationService> _logger;
 
     public TicketVerificationService(
         TicketShieldDbContext db,
@@ -41,7 +44,8 @@ public class TicketVerificationService : ITicketVerificationService
         TimeProvider clock,
         ISystemSettingRepository settingRepository,
         IHostEnvironment hostEnvironment,
-        IEscrowBufferSettings? bufferSettings = null)
+        IEscrowBufferSettings? bufferSettings = null,
+        ILogger<TicketVerificationService>? logger = null)
     {
         _db = db;
         _gateway = gateway;
@@ -50,6 +54,7 @@ public class TicketVerificationService : ITicketVerificationService
         _settingRepository = settingRepository;
         _bufferSettings = bufferSettings;
         _allowDevelopmentProfileSync = hostEnvironment.IsDevelopment();
+        _logger = logger ?? NullLogger<TicketVerificationService>.Instance;
     }
 
     private static readonly EscrowStatus[] OpenPurchaseEscrowStatuses =
@@ -1380,16 +1385,25 @@ public class TicketVerificationService : ITicketVerificationService
                 continue;
             }
 
-            var s = await Owned(op.Seller, op.SessionId, ct);
-            if (s.PendingOperationId != row.Id)
+            CoreSession? s;
+            try
+            {
+                s = await Owned(op.Seller, op.SessionId, ct);
+            }
+            catch (ResaleWorkflowException ex) when (ex.Code == "VERIFICATION_NOT_FOUND")
+            {
+                s = null;
+            }
+
+            if (s is not null && s.PendingOperationId != row.Id)
             {
                 continue;
             }
 
-            await Transaction(async () =>
+            var retryScheduled = await Transaction(async () =>
             {
-                var current = (await Read<CoreOperation>(row.Id, ct))!;
-                if (current.State != "Pending")
+                var current = await Read<CoreOperation>(row.Id, ct);
+                if (current is not { State: "Pending" })
                 {
                     return false;
                 }
@@ -1399,6 +1413,19 @@ public class TicketVerificationService : ITicketVerificationService
                 await Put(row.Id, current, ct);
                 return true;
             }, ct, row.Id);
+
+            if (!retryScheduled)
+            {
+                continue;
+            }
+
+            if (s is null)
+            {
+                _logger.LogWarning(
+                    "Skipping resale operation {OperationId} because its owned verification session {VerificationId} could not be found.",
+                    op.Id, op.SessionId);
+                continue;
+            }
 
             try
             {

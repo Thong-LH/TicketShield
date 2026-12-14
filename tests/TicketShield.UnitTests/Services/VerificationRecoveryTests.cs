@@ -166,8 +166,11 @@ public class VerificationRecoveryTests
         Assert.Equal(1_100_000, active[1].PriceCeiling);
     }
 
-    [Fact]
-    public async Task RecoverPending_AutoReleasesVerifiedSessionOlderThan30Minutes_AndKeepsRecentOnes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoverPending_AutoReleasesAbandonedSession_EvenWithAPendingOperationMissingItsSession(
+        bool includeOperationWithoutSession)
     {
         await using var db = CreateDb();
         var seller = Guid.NewGuid().ToString("D");
@@ -204,6 +207,27 @@ public class VerificationRecoveryTests
         db.CoreResaleRecords.AddRange(
             new CoreResaleRow { Id = SessionKey(staleVerified.Id), Json = JsonSerializer.Serialize(staleVerified) },
             new CoreResaleRow { Id = SessionKey(freshVerified.Id), Json = JsonSerializer.Serialize(freshVerified) });
+
+        var operationId = Guid.NewGuid().ToString("D");
+        var operationKey = $"op:{seller}:Confirm:{operationId}";
+        if (includeOperationWithoutSession)
+        {
+            var pendingOperation = new CoreOperation
+            {
+                Id = operationId,
+                SessionId = Guid.NewGuid().ToString("D"),
+                Seller = seller,
+                Kind = "Confirm",
+                NextAttemptAt = now
+            };
+
+            db.CoreResaleRecords.Add(new CoreResaleRow
+            {
+                Id = operationKey,
+                Json = JsonSerializer.Serialize(pendingOperation)
+            });
+        }
+
         await db.SaveChangesAsync();
 
         var gateway = new Mock<IOrganizerGateway>(MockBehavior.Strict);
@@ -243,6 +267,15 @@ public class VerificationRecoveryTests
 
         Assert.Equal("Closed", staleReloaded!.State);
         Assert.Equal("Verified", freshReloaded!.State);
+        if (includeOperationWithoutSession)
+        {
+            var pendingOperation = await db.ReadCoreResaleRecordAsync<CoreOperation>(operationKey);
+            Assert.NotNull(pendingOperation);
+            Assert.Equal("Pending", pendingOperation.State);
+            Assert.Equal(1, pendingOperation.Attempts);
+            Assert.True(pendingOperation.NextAttemptAt > now);
+        }
+
         gateway.VerifyAll();
     }
 
